@@ -3,9 +3,7 @@
 namespace FastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Core\Infrastructure\Database;
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
+use FastSiteSearch\Indexing\Application\DescribeIndex;
 use WP_CLI;
 
 /**
@@ -14,57 +12,91 @@ use WP_CLI;
 final readonly class IndexCommand {
 
 	/**
-	 * @param Closure(): Changes  $changes
-	 * @param Closure(): Tables   $tables
-	 * @param Closure(): Database $database
+	 * @param Closure(): DescribeIndex $describe_index
 	 */
 	public function __construct(
-		private Closure $changes,
-		private Closure $tables,
-		private Closure $database,
+		private Closure $describe_index,
 		private Worker $worker,
 	) {}
 
 	/**
-	 * Indexes every post again. Searches keep working meanwhile.
+	 * Makes a new index. The old one answers searches until the new one is ready.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp fast-site-search rebuild
 	 */
 	public function rebuild(): void {
-		$changes = ( $this->changes )();
-		$changes->add_everything();
+		$start = microtime( true );
+		$shown = $start;
 
-		$total    = $changes->count();
-		$progress = WP_CLI\Utils\make_progress_bar( "Indexing $total posts", $total );
+		$is_alone = $this->worker->rebuild(
+			function () use ( &$shown ): void {
+				if ( microtime( true ) - $shown < 5 ) {
+					return;
+				}
 
-		$this->worker->work( INF, fn ( int $handled ) => $progress->tick( $handled ) );
-		$progress->finish();
+				$shown = microtime( true );
+				$index = ( $this->describe_index )()();
+				/* translators: 1: number of posts, 2: number of posts */
+				WP_CLI::log( sprintf( __( 'Read %1$s of about %2$s posts', 'fast-site-search' ), number_format_i18n( $index->posts_read ), number_format_i18n( $index->posts_expected ) ) );
+			}
+		);
 
-		$left = $changes->count();
-
-		if ( $left ) {
-			WP_CLI::error( "$left posts are still waiting. If no other process is indexing now, the database failed." );
+		if ( ! $is_alone ) {
+			WP_CLI::error( __( 'Another process is working on the index at this moment. Try again in a few minutes.', 'fast-site-search' ) );
 		}
 
-		if ( $changes->failures() ) {
-			WP_CLI::error( 'Some posts could not be indexed. "wp fast-site-search status" tells why.' );
+		$index = ( $this->describe_index )()();
+		$this->show_failures( $index->failures );
+
+		if ( $index->stage !== null ) {
+			WP_CLI::error( __( 'Too many posts could not be indexed, so the new index is not used.', 'fast-site-search' ) );
 		}
 
-		WP_CLI::success( "Indexed $total posts." );
+		if ( $index->failures ) {
+			WP_CLI::error( __( 'Some posts could not be indexed. All others are.', 'fast-site-search' ) );
+		}
+
+		/* translators: 1: number of posts, 2: number of seconds */
+		WP_CLI::success( sprintf( __( 'Indexed %1$s posts in %2$s seconds.', 'fast-site-search' ), number_format_i18n( $index->posts ), number_format_i18n( microtime( true ) - $start, 1 ) ) );
 	}
 
 	/**
-	 * Shows what the index holds.
+	 * Shows how the index is doing. Fails when it does not answer searches or when posts could not be indexed.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp fast-site-search status
 	 */
 	public function status(): void {
-		$database = ( $this->database )();
-		$tables   = ( $this->tables )();
+		$index = ( $this->describe_index )()();
 
-		WP_CLI::line( 'Ready:   ' . ( get_option( Tables::READY_OPTION ) ? 'yes' : 'no, WordPress answers searches until the first build is done' ) );
-		WP_CLI::line( 'Posts:   ' . $database->number( "SELECT COUNT(*) FROM $tables->entries" ) );
-		WP_CLI::line( 'Terms:   ' . $database->number( "SELECT COUNT(*) FROM $tables->terms WHERE posts > 0" ) );
-		WP_CLI::line( 'Waiting: ' . ( $this->changes )()->count() );
+		WP_CLI::log( $index->is_searchable ? __( 'The index answers searches.', 'fast-site-search' ) : __( 'WordPress answers searches until the index is ready.', 'fast-site-search' ) );
+		/* translators: %s: number of posts */
+		WP_CLI::log( sprintf( __( 'Posts: %s', 'fast-site-search' ), number_format_i18n( $index->posts ) ) );
+		/* translators: %s: number of posts */
+		WP_CLI::log( sprintf( __( 'Changed and not read again yet: %s', 'fast-site-search' ), number_format_i18n( $index->waiting ) ) );
 
-		foreach ( ( $this->changes )()->failures() as $post_id => $reason ) {
-			WP_CLI::warning( "Post $post_id could not be indexed and is tried again within the hour: $reason" );
+		if ( $index->stage !== null ) {
+			/* translators: 1: number of posts, 2: number of posts */
+			WP_CLI::log( sprintf( __( 'A new index is being made. It has %1$s of about %2$s posts.', 'fast-site-search' ), number_format_i18n( $index->posts_read ), number_format_i18n( $index->posts_expected ) ) );
+		}
+
+		$this->show_failures( $index->failures );
+
+		if ( ! $index->is_searchable || $index->failures ) {
+			WP_CLI::halt( 1 );
+		}
+	}
+
+	/**
+	 * @param array<int, string> $failures
+	 */
+	private function show_failures( array $failures ): void {
+		foreach ( $failures as $post_id => $reason ) {
+			/* translators: 1: post ID, 2: reason */
+			WP_CLI::warning( sprintf( __( 'Post %1$d could not be indexed and is tried again within the hour: %2$s', 'fast-site-search' ), $post_id, $reason ) );
 		}
 	}
 }

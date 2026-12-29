@@ -3,7 +3,7 @@
 namespace FastSiteSearch\Searching\Domain;
 
 /**
- * How near a term is to the word that was typed. An occurrence of a less near term counts for less.
+ * How near a term is to the word that was typed. A post with a less near term gets less for it, however often it has it.
  */
 enum Closeness {
 
@@ -20,6 +20,16 @@ enum Closeness {
 			self::SYNONYM    => 0.8,
 			self::BEGINNING  => 0.5,
 			self::MISSPELLED => 0.5,
+		};
+	}
+
+	/**
+	 * Whether the term surely means the word. The others are guesses.
+	 */
+	public function is_certain(): bool {
+		return match ( $this ) {
+			self::SAME, self::OTHER_FORM, self::SYNONYM => true,
+			self::BEGINNING, self::MISSPELLED           => false,
 		};
 	}
 }

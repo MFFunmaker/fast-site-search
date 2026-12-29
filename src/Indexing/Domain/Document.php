@@ -8,11 +8,14 @@ namespace FastSiteSearch\Indexing\Domain;
 final readonly class Document {
 
 	/**
-	 * @param array<string, string> $fields Plain text by field name (Field).
+	 * @param string                $modified When the post was last changed, as WordPress has it.
+	 * @param array<string, string> $fields   Plain text by field name (Field).
 	 */
 	public function __construct(
 		public int $post_id,
-		public string $post_type,
+		public string $type,
+		public string $status,
+		public string $modified,
 		public array $fields,
 	) {}
 }

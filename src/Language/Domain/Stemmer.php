@@ -7,5 +7,10 @@ namespace FastSiteSearch\Language\Domain;
  */
 interface Stemmer {
 
+	/**
+	 * Names these exact rules. An index made with other rules has other stems, and has to be made again.
+	 */
+	public function name(): string;
+
 	public function stem( string $term ): string;
 }

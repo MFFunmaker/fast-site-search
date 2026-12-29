@@ -2,60 +2,98 @@
 
 namespace FastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Core\Infrastructure\Database;
 use FastSiteSearch\Indexing\Domain\Changes;
+use FastSiteSearch\Shared\Infrastructure\Database;
 use wpdb;
 
 final readonly class WpdbChanges implements Changes {
 
 	public function __construct(
 		private Database $db,
-		private Tables $tables,
 		private wpdb $wpdb,
+		private Tables $tables,
 		private SearchablePosts $searchable,
 	) {}
 
-	public function add( array $post_ids ): void {
-		if ( $post_ids ) {
-			$this->insert( 'VALUES (' . str_replace( ',', '),(', $this->db->ids( $post_ids ) ) . ')' );
-		}
-	}
-
-	public function add_everything(): void {
-		$this->insert( "SELECT p.ID FROM {$this->wpdb->posts} p WHERE {$this->searchable->condition( 'p' )}" );
-		$this->insert( "SELECT e.post_id FROM {$this->tables->entries} e" );
-	}
-
 	public function next( int $limit ): array {
-		$rows = $this->db->rows( "SELECT post_id, revision FROM {$this->tables->changes} WHERE failure IS NULL ORDER BY post_id LIMIT $limit" );
-
-		return array_map( intval( ... ), array_column( $rows, 'revision', 'post_id' ) );
+		return self::revisions( $this->db->rows( 'SELECT post_id, revision FROM %i WHERE is_failed = 0 ORDER BY post_id LIMIT %d', array( $this->tables->changes, $limit ) ) );
 	}
 
-	public function finish( array $changes ): void {
-		foreach ( array_unique( $changes ) as $revision ) {
-			$this->db->run( "DELETE FROM {$this->tables->changes} WHERE revision = $revision AND post_id IN ({$this->db->ids( array_keys( $changes, $revision, true ) )})" );
-		}
+	public function among( array $post_ids ): array {
+		return $post_ids ? self::revisions(
+			$this->db->rows(
+				'SELECT post_id, revision FROM %i WHERE is_failed = 0 AND post_id IN (' . Database::marks( $post_ids, '%d' ) . ') ORDER BY post_id',
+				array( $this->tables->changes, ...$post_ids )
+			)
+		) : array();
 	}
 
 	public function set_aside( int $post_id, int $revision, string $reason ): void {
-		$reason = $this->db->string( mb_substr( mb_scrub( $reason ), 0, 191 ) );
-		$this->db->run( "UPDATE {$this->tables->changes} SET failure = $reason WHERE post_id = $post_id AND revision = $revision" );
+		$this->db->run(
+			'UPDATE %i SET is_failed = 1, failure = %s WHERE post_id = %d AND revision = %d',
+			array( $this->tables->changes, self::shortened( $reason ), $post_id, $revision )
+		);
+	}
+
+	public function add_failure( int $post_id, string $reason ): void {
+		// If the post has changed meanwhile, it is read again anyway.
+		$this->db->run(
+			'INSERT INTO %i (post_id, is_failed, failure) VALUES (%d, 1, %s) ON DUPLICATE KEY UPDATE revision = revision',
+			array( $this->tables->changes, $post_id, self::shortened( $reason ) )
+		);
 	}
 
 	public function retry(): void {
-		$this->db->run( "UPDATE {$this->tables->changes} SET failure = NULL WHERE failure IS NOT NULL" );
+		$this->db->run( "UPDATE %i SET is_failed = 0, failure = '' WHERE is_failed = 1", array( $this->tables->changes ) );
+	}
+
+	public function add_unnoticed(): void {
+		$unnoticed = $this->db->column(
+			"SELECT p.ID FROM %i p LEFT JOIN %i x ON x.post_id = p.ID LEFT JOIN %i k ON k.id = x.kind_id
+			WHERE {$this->searchable->condition}
+				AND ( x.post_id IS NULL OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( k.post_type <> p.post_type OR k.post_status <> p.post_status ) ) )",
+			array( $this->wpdb->posts, $this->tables->posts, $this->tables->kinds, ...$this->searchable->values )
+		);
+		$gone      = $this->db->column(
+			"SELECT x.post_id FROM %i x LEFT JOIN %i p ON p.ID = x.post_id AND {$this->searchable->condition} WHERE p.ID IS NULL",
+			array( $this->tables->posts, $this->wpdb->posts, ...$this->searchable->values )
+		);
+
+		$this->db->insert(
+			'INSERT INTO %i (post_id)',
+			array( $this->tables->changes ),
+			'(%d)',
+			array_map( fn ( string $post_id ) => array( (int) $post_id ), array( ...$unnoticed, ...$gone ) ),
+			'ON DUPLICATE KEY UPDATE revision = revision'
+		);
 	}
 
 	public function count(): int {
-		return $this->db->number( "SELECT COUNT(*) FROM {$this->tables->changes} WHERE failure IS NULL" );
+		return (int) $this->db->value( 'SELECT COUNT(*) FROM %i WHERE is_failed = 0', array( $this->tables->changes ) );
 	}
 
-	public function failures(): array {
-		return array_column( $this->db->rows( "SELECT post_id, failure FROM {$this->tables->changes} WHERE failure IS NOT NULL" ), 'failure', 'post_id' );
+	public function count_failures(): int {
+		return (int) $this->db->value( 'SELECT COUNT(*) FROM %i WHERE is_failed = 1', array( $this->tables->changes ) );
 	}
 
-	private function insert( string $posts ): void {
-		$this->db->run( "INSERT INTO {$this->tables->changes} (post_id) $posts ON DUPLICATE KEY UPDATE revision = revision + 1, failure = NULL" );
+	public function failures( int $limit ): array {
+		return array_column(
+			$this->db->rows( 'SELECT post_id, failure FROM %i WHERE is_failed = 1 ORDER BY post_id LIMIT %d', array( $this->tables->changes, $limit ) ),
+			'failure',
+			'post_id'
+		);
+	}
+
+	/**
+	 * @param list<array<string, string|null>> $rows
+	 *
+	 * @return array<int, int>
+	 */
+	private static function revisions( array $rows ): array {
+		return array_map( intval( ... ), array_column( $rows, 'revision', 'post_id' ) );
+	}
+
+	private static function shortened( string $reason ): string {
+		return mb_substr( mb_scrub( $reason ), 0, 191 );
 	}
 }

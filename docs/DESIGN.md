@@ -1,165 +1,252 @@
 # Fast Site Search: design
 
-Status, 2026-12-28: `Language`, `Indexing` and `Searching` are built. `Insights`, a settings screen and the
-[relevance benchmark](#proof) are not.
+`Language`, `Indexing` and `Searching` are built. `Insights` (statistics) and a settings screen are not.
 
 ## Goal
 
-The fastest and most relevant search a WordPress site can run on its own database, with no outside service.
-"Fastest" and "most relevant" are claims to prove with the [benchmark](#proof), not adjectives.
-
-Targets, on 10,000 posts with MariaDB 10.11 and a warm cache:
-
-| | Target |
-|---|---|
-| A two-word search, in the database | under 10 ms for 95 % of searches |
-| A search with a typo, in the database | under 20 ms for 95 % of searches |
-| A page without a search | no queries, scripts or styles from this plugin |
-| Relevance (nDCG@10) | better than WordPress and Relevanssi on the same judged searches |
-
-Measured inside WordPress 7.2 with 10,000 posts of up to 250 words, on MariaDB 10.11 with a warm cache. The times are for
-the whole `WP_Query`, planning included:
-
-| Search | Median | 95 % are under | WordPress, median |
-|---|---|---|---|
-| One word | 1.1 ms | 2.8 ms | |
-| Two words | 2.1 ms | 5.3 ms | 56 ms |
-| Three words | 2.9 ms | 6.2 ms | |
-| One misspelled word | 2.3 ms | 3.8 ms | usually finds nothing |
-| Very common words ("the") | 9.0 ms | 18.6 ms | 54 ms |
-
-The first build took 11 to 13 seconds. Relevance has not been measured, so "most relevant" is still only a goal.
+The fastest and most relevant search that a WordPress site can run in its own database, without an outside service. Both
+are claims to prove, so every number here is measured, and the rules for ranking are the ones that measured best.
+`bin/benchmark` repeats the measurements on any computer.
 
 Out of scope: search forms, results templates, PDF and Office files, telemetry.
 
+## Measurements
+
+Made on 2026-12-28 with WordPress 7.2, PHP 8.5 and MariaDB 10.11 with 128 MB of memory, on a desktop computer.
+
+### Relevance
+
+nDCG@10 [1] over searches whose right answers people have judged: 1 is a perfect order, 0 finds nothing. The collections are
+from BEIR [1], with the same searches for each column.
+
+| Collection | Posts | Searches | WordPress | `FULLTEXT` of MariaDB | This plugin |
+|---|---|---|---|---|---|
+| nfcorpus, food and health | 3,633 | 250 | .174 | .273 | **.317** |
+| scifact, scientific claims | 5,183 | 250 | .008 | .541 | **.696** |
+| fiqa, questions about money | 57,638 | 250 | .005 | .092 | **.272** |
+| trec-covid, scientific abstracts | 171,332 | 50 | .424 | .309 | **.617** |
+
+WordPress asks for every word, so whole sentences rarely find anything. That is why it does so badly on scifact and fiqa.
+
+These collections have titles and texts only, in English. They say nothing about how much categories or custom fields should
+count, or about other languages. Other search plugins have not been measured.
+
+### Speed
+
+Each time is for a whole `WP_Query` of ten results without any cache, on the 171,332 posts of trec-covid:
+
+| | Median, ms | Slowest, ms | WordPress, median, ms |
+|---|---|---|---|
+| A rare word | 2.3 | 3.0 | 1,112 |
+| A word in 900 to 3,400 posts | 3.4 | 5.8 | 1,234 |
+| One of the 20 most common words | 14 | 28 | 1,239 |
+| Two of them | 17 | 20 | 1,428 |
+| A common and a rare word | 9.7 | 17 | 1,417 |
+| Eight words | 43 | 60 | 1,367 |
+| The first two letters of a word | 33 | 89 | 642 |
+| A misspelled word | 5.5 | 7.4 | 1,293 (finds nothing) |
+| Three words that nobody has | 3.0 | 3.0 | 1,119 |
+| A common word, in one category | 23 | 40 | 1,323 |
+| A common word, in one year | 31 | 48 | 488 |
+| A common word, newest first | 81 | 185 | 1,052 |
+| A common word, page 50 | 14 | 28 | 1,098 |
+| The 20 most common words together | 193 | 193 | 1,288 |
+
+The last row is the slowest search found. None of these took more than 41 MB of memory, or more than 1 MB on a site with 3,633
+posts.
+
+The first index of them takes about 135 seconds and 420 MB. For 57,638 posts it is 43 seconds, and for 3,633 it is 10.
+
 ## Bounded contexts
 
-| Context | Its job | Main ideas |
+| Context | Its job | Its language |
 |---|---|---|
-| `Language` | Turns text into terms, the same way for posts and for searches | Tokenizer, Term, Stemmer, Trigram |
-| `Indexing` | Keeps the index equal to the site's content | Document, Field, Index, change queue |
-| `Searching` | Answers a search with ranked post IDs | Engine, Weight, Query, Synonyms, typo candidates, Ranking |
-| `Insights` | Counts searches, so an owner can see what visitors look for and don't find | Search record, top and empty searches |
+| `Language` | Turns text into terms, the same way for posts and for searches | Word, term, stem, tokenizer, analysis |
+| `Indexing` | Keeps an index equal to what the site's visitors may read | Document, field, corpus, blueprint, generation, stage, change, failure |
+| `Searching` | Ranks posts for what somebody typed | Phrase, clause, reading, closeness, engine, weight, requirement, eligibility, ranking |
+| `Insights` (later) | Shows owners what visitors look for and don't find | Search record |
 
-Domain and Application are pure PHP. The database sits behind interfaces they own, so a PostgreSQL index with
-`pg_trgm` can be added later without changing a search rule.
+How they relate, from upstream to downstream:
 
-### Between `Indexing` and `Searching`
+| Upstream | Downstream | Relationship |
+|---|---|---|
+| WordPress | `Indexing` | Anticorruption layer. `Infrastructure` turns posts, terms and custom fields into documents, and what the site has registered into a corpus. |
+| `Language` | `Indexing`, `Searching` | Shared kernel. Both must cut words in exactly the same way, or nothing is found. It is small and pure, and each index remembers which analysis it was made with. |
+| `Indexing` | `Searching` | Customer and supplier, through one published contract: `Indexing\Application\Contracts\IndexReader`. Names of fields, such as `meta:_sku`, are part of it. How the index is stored is not. |
+| WordPress | `Searching` | Conformist. A search is whatever `WP_Query` says it is, and its conditions are taken as they are written. |
+| `Searching` | `Insights` | Published events, once `Insights` exists. |
 
-They are separate contexts: one speaks of documents, entries and changes, the other of engines, clauses and plans, and
-they change for different reasons. They do share one thing, the index, which `Indexing` owns.
+`Searching` has ports of its own, `Dictionary`, `Occurrences` and `Eligibility`. Their adapters translate the contract into
+its own words: an indexed term becomes a `KnownTerm`, and an occurrence gets a meaning. `Shared` holds the database
+connection and the lock. It has no rules, and Domain and Application may not use it.
 
-`Indexing` offers it through one contract, `Indexing\Application\Contracts\IndexReader`. `Searching` has an adapter for
-its own `Dictionary` port and knows no table. Ranking has to run inside `WP_Query`'s own statement, so the contract also
-gives a relation with five documented columns to select from. It may be a table, a view or a subquery.
+`Indexing` and `Searching` are separate because they change for different reasons and mean different things by the same word:
+to one a term is something that a document holds, to the other something that a visitor may have meant.
 
-The index is a projection of the posts: it can be thrown away and built again. It has no aggregates, because it has no
-rules of its own to protect. `tests/ArchitectureTest.php` checks both the layers and the borders between contexts.
+### Where the rules are
+
+- **`IndexState` is the one aggregate.** It decides which generation of the index answers searches, when a new one is needed,
+  and whether that one may take over. It is loaded and saved as a whole, through `IndexStates`.
+- **The index is a projection of the posts.** It can be thrown away and made again, so it is not an aggregate and doesn't
+  pretend to be one.
+- **`Interpreter`, `Requirement`, `Relevance` and `Spelling`** hold the rules of `Searching`. Ranking is plain PHP that needs no
+  database, so it is tested by itself.
+- **`Corpus`** says what is indexed. Reading posts and deciding whether the index can answer a search both go by it.
+- Domain and Application are pure PHP. `tests/ArchitectureTest.php` reads every file and fails when a layer or a context uses
+  what it must not, even through an import, a callable or a function's name as text.
+
+### Another database
+
+The index is behind the ports of `Indexing` (`Storage`, `Index`, `Draft`) and its contract, so one in PostgreSQL would be another
+set of adapters. That is not all: `Searching\Infrastructure` reads conditions that WordPress wrote for MySQL, and WordPress
+itself needs a translation layer to run on PostgreSQL. Nothing of this is built.
 
 ## The index
 
-An inverted index in the site's own database. Every key is an integer, and no name is repeated per row.
+Each index is a *generation* with its own tables, `wp_fast_site_search_<number>_…`:
 
 | Table | Primary key | Holds |
 |---|---|---|
-| `terms` | `id` | Each distinct word once (unique on the word), its stem, and about how many posts have it |
-| `fields` | `id` | Each field once: `title`, `content`, `meta:_sku`, `taxonomy:product_cat`. Running totals of posts and words, for average lengths |
-| `postings` | `term_id, post_id, field_id` | How often a word is in a field of a post, and how many words that field has |
-| `trigrams` | `trigram, length, term_id` | Which words, by their length, contain three letters in a row |
-| `entries` | `post_id` | Which posts are in the index |
-| `changes` | `post_id` | Which posts wait to be indexed |
+| `terms` | `term` | Every term with its stem, and how many posts have it |
+| `postings` | `term, first_post` | Where each term occurs: blocks of post IDs, fields, counts and lengths, packed |
+| `nearby` | `place` | Terms that are spelled alike, by what is left of them without a letter or two |
+| `posts` | `post_id` | What the index has of each post, so that it can be taken out again |
+| `fields`, `kinds` | `id` | Names of fields, and of post types with statuses, with totals |
+| `changes` | `post_id` | Posts that changed and wait, and those that failed with the reason |
+| `drafts` | `slice, source, part` | What a new index has read and not sorted yet |
 
-InnoDB stores a table in primary key order, so all rows of one word lie together and a search reads only those. Weights
-belong to the engine, not to the index: changing one needs no rebuild.
+**Why packed blocks.** With a row for each occurrence, a search for a common word reads hundreds of thousands of rows. Blocks
+that PHP scores were 10 to 25 times as fast as the best SQL statement found, with the same ten results, and the postings of
+the largest collection take 193 MB instead of 692.
+
+**Weights are not in the index.** They belong to the engine, so changing one works at once.
+
+### Making a new index
+
+An index is made to a *blueprint*: post types, statuses, taxonomies, custom fields, language, stemmer and layout. When the site
+wants another one, a new generation is made while the old one goes on answering:
+
+1. **Read** all posts, and write their terms to `drafts` in the order they come.
+2. **Sort** them, one slice of the alphabet at a time, and write every posting once, in the order of its key.
+3. **Catch up** with the posts that changed meanwhile.
+4. **Take over**, unless more than 1 % of the posts failed. Then the old tables go.
+
+Writing each post straight into the final tables would touch pages all over the index. With an index nine times as large as
+the database's memory, 48,536 posts were not done after 500 seconds that way. This way takes 54.
+
+It can be interrupted at any point, and goes on from there.
 
 ### Keeping up
 
-A saved post is indexed after its response is sent. Bulk changes wait in `changes`, which WP-Cron and WP-CLI work through.
+A post that is saved is indexed right after the response is sent. Many at once wait in `changes`, which WP-Cron and WP-CLI
+work through.
 
 - **An edit during indexing is not lost.** Each change has a revision, and only the revision that was read is ticked off.
-- **A post is replaced completely or not at all**, in one transaction.
-- **One process at a time** has the database's lock. It is freed even if the process dies.
-- **A post that fails holds up nothing.** If a batch fails, its posts are done one by one. The one that fails is set aside
-  with the reason, which `wp fast-site-search status` shows, and is tried again within the hour or when it is next saved.
+- **A post is replaced completely or not at all**, in one transaction. If the connection breaks at a moment that leaves this
+  in doubt, the index is made again.
+- **One process at a time** writes. It holds a lease that it keeps renewing, so a process that dies blocks others for two
+  minutes at most, and one that comes back too late notices that another has taken over.
+- **A post that fails holds up nothing.** It is set aside with the reason, which `wp fast-site-search status` shows, and is
+  tried again within the hour.
+- **Changes behind WordPress's back** (imports, SQL) are found by comparing all posts with the index once a day.
+- **If the tables are gone**, for example because the site was copied without them, WordPress answers until they are back.
 
 ## A search, step by step
 
-1. Turn the search into terms, with `Language`.
-2. Look each term up. Treat the last word as unfinished, so `reming` finds `remington`.
-3. Add the owner's synonyms.
-4. Only for a word the site never uses, look for the word that was meant.
-5. Rank the posts that have every word. If there are none, rank those that have any. A word that at least half of the
-   posts have, such as "the", is not required when there are better words.
-6. Join the ranked posts to `WP_Query`'s own query, in place of its text conditions. Everything else in the query stays,
-   so themes, filters and permissions keep working.
+1. Cut the search into words, with `Language`. At most 20 count.
+2. Look up which terms of the site each word may mean: the word itself, other forms of it, synonyms, and for the last word
+   those that begin with it. A term that is less near is worth less.
+3. For a word that the site doesn't have, look for terms that are spelled alike. If there are none, it is ignored.
+4. Rank the posts that have every word. If they are fewer than 30, rank those that have any. The very common words that
+   WordPress lists for each language are never required.
+5. Leave out what the rest of the `WP_Query` doesn't want: categories, dates, authors, custom fields.
+6. Hand the page to `WP_Query`, which checks its posts against the query once more.
+
+### What `WP_Query` decides and what the index does
+
+Everything in a query except the text keeps its meaning, whoever wrote it. Post type and status are in the index. The other
+conditions are asked, as WordPress wrote them, about the posts that were found. Up to 1,000 posts are looked up by ID. For
+more, one query brings all matching posts as a bitmap: 2.2 MB for 171,332 posts, where a list took up to 120.
+
+A condition that a joined table decides, such as a category, is answered without the posts table. That table holds the texts,
+and reading many of its rows is by far the slowest part of a search. The time for the condition alone, for 171,332 posts:
+
+| | With the posts table | As it is |
+|---|---|---|
+| One of five categories | 1,140 ms | 6 ms |
+| Not in a category | 485 ms | 53 ms |
+| One year | 405 ms | 19 ms |
+| One author | 440 ms | 26 ms |
+| A price | 830 ms | 38 ms |
 
 ### What differs from WordPress
 
-`tests/WordPress/SameAsWordPressTest.php` runs the same searches both ways, with 15 kinds of query. For whole words that
-are spelled right the results are the same posts, except:
+`tests/WordPress/SameAsWordPressTest.php` runs the same searches both ways. For whole words that are spelled right the
+results are the same posts, except:
 
-- When no post has all the words, WordPress shows nothing and this plugin shows posts with any of them.
-- Logged-in users do not find private posts or posts with a password. The index leaves both out, so that no result, count
-  or correction can give away what is in them.
+- When few posts have all the words, posts with only some of them follow. WordPress shows only the first kind.
+- WordPress finds "art" in "start". This plugin finds the beginnings of words, and only for the last word.
+- Nobody finds private posts or posts with a password, not even those who may read them. The index leaves both out, so that no
+  result, count or correction can give away what is in them.
+- Posts that the owner's filters leave out of the index are not found.
 
-WordPress still answers what the index can't: searches in the admin, for drafts or media, for a "quoted phrase" or with an
--excluded word.
+WordPress still answers what the index can't: searches in the admin and from the editor, for drafts or media, for a "quoted
+phrase", with an -excluded word, and for post types that are not indexed.
 
 ### Ranking
 
-BM25F [1]. Field weights apply to the word counts *before* they are combined, so a word in both title and content is not
-counted twice at full value, as it is when each field is scored alone and the scores are added.
+BM25F [2]: the weights apply to the counts of a word in each field *before* they are combined, so a word in both title and
+content is not counted twice at full value. What was changed because it measured better (nDCG@10):
+
+| | nfcorpus | scifact | fiqa | trec-covid |
+|---|---|---|---|---|
+| First version | .294 | .635 | .187 | .545 |
+| A title worth 5 and less preference for short ones, terms marked down for being less near after saturation, 20 words, all words only if 30 posts have them, unknown words ignored | .310 | .702 | .264 | .598 |
+
+Measured and not used:
+
+- **Porter's second stemmer** ranks .001 to .009 worse than his first, which is within chance.
+- **Posts with more of the words always first** is significantly worse on two of three collections.
 
 ### Typos
 
-About 80 % of misspellings are one wrong, missing, extra or swapped letter [2]. Two steps:
+About 80 % of misspellings are one wrong, missing, extra or swapped letter [3]. If two words are one such mistake apart, taking
+one letter out of each at most leaves the same text. `nearby` lists all terms by what is left of them, so finding those near a
+word is a few lookups by key [4]. PHP then orders them by edit distance, and by how common they are.
 
-1. The `trigrams` table finds words that share enough trigrams with the typed one, inside the database [3]. One edit
-   changes four trigrams at most, so a word within reach is never filtered out.
-2. PHP orders those few by edit distance, counting a swap as one edit, then by how common the word is on the site.
+One mistake is looked for in words of four to seven letters, up to two in longer ones, and none in words with digits. Compared
+with the trigrams of the first version, this finds the word that was meant for 81 % of made-up typos in words of four or five
+letters instead of 74 %, and as many in longer words, two to four times as fast. It takes 242 MB instead of 181.
 
-One mistake is looked for first, then two in words of eight letters or more. Words with digits are never corrected.
+## Tests
 
-The paper's erratum matters here: for short words the required number of shared trigrams falls to zero, so the method
-misses some. Sharing one trigram is always required, and that costs little. With made-up typos in 1,518 words of the
-benchmark, the word that was meant was among the corrections for:
-
-| Word | Mistakes | Found |
-|---|---|---|
-| 4 or 5 letters | 1 | 73 % |
-| 6 or 7 letters | 1 | 99 % |
-| 8 to 14 letters | 1 | 100 % |
-| 8 to 14 letters | 2 | 88 % |
-
-## Proof
-
-A benchmark in this repository, which anyone can run:
-
-- **Speed:** median and 95th percentile time, index size and rebuild time.
-- **Relevance:** nDCG@10 [4] over searches whose right answers people have judged, including typos.
-- **Against:** WordPress, MariaDB and MySQL `FULLTEXT`, and Relevanssi's free version.
-
-A change to ranking is kept only if it improves these numbers.
-
-Later, clicks can tune the weights. Visitors click the top results more whatever they are, so raw clicks mislead;
-propensity weighting corrects for that [5]. This needs enough traffic to be worth it, so it comes after the first
-release.
+- `tests/Language`, `tests/Indexing`, `tests/Searching`: rules, without WordPress or a database.
+- `tests/WordPress`: a real site. These compare results with WordPress's own, break the connection in the middle of a
+  transaction, let two processes compete, and change posts while an index is being made. CI runs them on MySQL 5.7 and 8.0
+  and MariaDB 10.11, on WordPress 6.5 and the latest, and on a network.
 
 ## Free and paid
 
 Decided 2026-12-28: this plugin is free and complete. wordpress.org does not allow locked features anyway.
 
-A separate add-on, sold elsewhere as a low-priced yearly subscription, connects it to other plugins: WooCommerce,
-FacetWP and more. The add-on uses only this plugin's public interface, which is its filters and actions. Whatever the
+A separate add-on, sold elsewhere as a low-priced yearly subscription, connects it to other plugins: WooCommerce, FacetWP and
+more. The add-on uses only this plugin's public interface, which is its [filters and actions](../README.md#hooks). Whatever the
 add-on needs from the core becomes a documented filter that anyone can use.
+
+## Later
+
+- **Phrase search** needs the positions of words, or a second look at the text of the posts that were found. Either may come
+  later without harm: a new layout is a new generation, made while the old one goes on answering.
+- **Clicks could tune the weights.** Visitors click the top results more whatever they are, so raw clicks mislead; propensity
+  weighting corrects for that [5]. It needs much traffic.
 
 ## References
 
-1. Robertson, Zaragoza, Taylor. Simple BM25 extension to multiple weighted fields. CIKM 2004.
+1. Järvelin, Kekäläinen. Cumulated gain-based evaluation of IR techniques. ACM TOIS 20(4), 2002. The collections: Thakur et
+   al. BEIR. NeurIPS 2021, <https://github.com/beir-cellar/beir>.
+2. Robertson, Zaragoza, Taylor. Simple BM25 extension to multiple weighted fields. CIKM 2004.
    <https://doi.org/10.1145/1031171.1031181>
-2. Damerau. A technique for computer detection and correction of spelling errors. CACM 7(3), 1964.
+3. Damerau. A technique for computer detection and correction of spelling errors. CACM 7(3), 1964.
    <https://doi.org/10.1145/363958.363994>. The 80 % figure is as later surveys cite it.
-3. Gravano et al. Approximate string joins in a database (almost) for free. VLDB 2001, with an erratum.
-   <https://ipeirotis.org/wp-content/uploads/2012/01/vldb2001.pdf>
-4. Järvelin, Kekäläinen. Cumulated gain-based evaluation of IR techniques. ACM TOIS 20(4), 2002.
+4. Bocek, Hunt, Stiller. Fast similarity search in large dictionaries. University of Zurich, 2007.
 5. Joachims, Swaminathan, Schnabel. Unbiased learning-to-rank with biased feedback. WSDM 2017.

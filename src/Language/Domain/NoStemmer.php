@@ -7,6 +7,10 @@ namespace FastSiteSearch\Language\Domain;
  */
 final readonly class NoStemmer implements Stemmer {
 
+	public function name(): string {
+		return 'none';
+	}
+
 	public function stem( string $term ): string {
 		return $term;
 	}

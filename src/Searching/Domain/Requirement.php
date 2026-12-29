@@ -9,8 +9,8 @@ namespace FastSiteSearch\Searching\Domain;
  */
 final readonly class Requirement {
 
-	/** A common word in more posts than this takes longer to look up than its small part in the ranking is worth. */
-	private const int MOST_POSTS_FOR_EXTRA = 5000;
+	/** A word in more posts than this takes longer to look up than its small part in the ranking is worth. */
+	private const int MOST_POSTS_FOR_EXTRA = 100_000;
 
 	/**
 	 * @param list<Clause> $needed
@@ -23,24 +23,23 @@ final readonly class Requirement {
 
 	/**
 	 * @param list<Clause> $clauses
-	 * @param int          $posts   How many posts are indexed.
 	 */
-	public static function of( array $clauses, int $posts ): self {
+	public static function of( array $clauses, Engine $engine ): self {
 		$needed = array();
-		$common = array();
+		$extras = array();
 
 		foreach ( $clauses as $clause ) {
-			if ( $clause->posts() * 2 < $posts ) {
-				$needed[] = $clause;
+			if ( $engine->is_optional( $clause->word ) ) {
+				$extras[] = $clause;
 			} else {
-				$common[] = $clause;
+				$needed[] = $clause;
 			}
 		}
 
 		if ( ! $needed ) {
-			return new self( $common, array() );
+			return new self( $extras, array() );
 		}
 
-		return new self( $needed, array_values( array_filter( $common, fn ( Clause $clause ) => $clause->posts() <= self::MOST_POSTS_FOR_EXTRA ) ) );
+		return new self( $needed, array_values( array_filter( $extras, fn ( Clause $clause ) => $clause->most_posts() <= self::MOST_POSTS_FOR_EXTRA ) ) );
 	}
 }

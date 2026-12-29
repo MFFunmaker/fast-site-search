@@ -1,0 +1,113 @@
+<?php
+
+namespace FastSiteSearch\Indexing\Infrastructure;
+
+use FastSiteSearch\Indexing\Domain\Entry;
+use FastSiteSearch\Indexing\Domain\Posting;
+use FastSiteSearch\Shared\Infrastructure\Database;
+use RuntimeException;
+
+/**
+ * An entry as it is stored: its postings in eight bytes each, and what is needed to take them out again.
+ */
+final readonly class PackedEntry {
+
+	/** The bytes of a posting: four for the post and four for the rest. See Posting. */
+	public const int BYTES = 8;
+
+	private const int HIGHEST_ID = 0xFFFFFFFF;
+
+	/**
+	 * @param array<int, int>           $lengths  By field number.
+	 * @param array<int|string, string> $postings By term, one after the other.
+	 */
+	private function __construct(
+		public int $post_id,
+		public int $kind,
+		public string $modified,
+		public string $fingerprint,
+		public array $lengths,
+		public array $postings,
+	) {}
+
+	public static function of( Entry $entry, Catalog $catalog ): self {
+		if ( $entry->post_id > self::HIGHEST_ID ) {
+			throw new RuntimeException( 'Post IDs above 4,294,967,295 can not be indexed.' );
+		}
+
+		$kind     = $catalog->kind( $entry->type, $entry->status );
+		$lengths  = array();
+		$postings = array();
+
+		foreach ( $entry->fields as $name => $field ) {
+			$number             = $catalog->field( (string) $name );
+			$lengths[ $number ] = $field->length;
+			$packed             = array();
+
+			foreach ( $field->counts as $term => $count ) {
+				$packed[ $count ] ??= pack( 'VV', $entry->post_id, Posting::code( $kind, $number, $count, $field->length ) );
+				$postings[ $term ] = ( $postings[ $term ] ?? '' ) . $packed[ $count ];
+			}
+		}
+
+		return new self( $entry->post_id, $kind, $entry->modified, $entry->fingerprint, $lengths, $postings );
+	}
+
+	/**
+	 * @param list<list<int|string>> $rows From row().
+	 */
+	public static function save( array $rows, Database $db, string $table ): void {
+		$db->insert(
+			'REPLACE INTO %i (post_id, kind_id, modified, fingerprint, lengths, terms)',
+			array( $table ),
+			'(%d,%d,%s,UNHEX(%s),UNHEX(%s),UNHEX(%s))',
+			$rows
+		);
+	}
+
+	/**
+	 * @return array<int, int> By field number.
+	 */
+	public static function lengths( string $stored ): array {
+		$lengths = array();
+
+		foreach ( $stored === '' ? array() : str_split( $stored, 6 ) as $pair ) {
+			$numbers                      = unpack( 'vfield/Vlength', $pair );
+			$lengths[ $numbers['field'] ] = $numbers['length'];
+		}
+
+		return $lengths;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public static function terms( string $stored ): array {
+		$terms = $stored[0] === '1' ? gzinflate( substr( $stored, 1 ) ) : substr( $stored, 1 );
+
+		if ( $terms === false ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
+		return $terms === '' ? array() : explode( ' ', $terms );
+	}
+
+	/**
+	 * All but the postings.
+	 *
+	 * @return list<int|string>
+	 */
+	public function row(): array {
+		$lengths = '';
+
+		foreach ( $this->lengths as $field => $length ) {
+			$lengths .= pack( 'vV', $field, $length );
+		}
+
+		$terms = implode( ' ', array_keys( $this->postings ) );
+		// Nearly every server has zlib.
+		$terms = function_exists( 'gzdeflate' ) ? '1' . gzdeflate( $terms, 1 ) : "0$terms";
+
+		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, bin2hex( $lengths ), bin2hex( $terms ) );
+	}
+}

@@ -20,20 +20,37 @@ final readonly class Spelling {
 		$length = mb_strlen( $term );
 
 		return match ( true ) {
-			$length < 4 || preg_match( '/\p{N}/u', $term ) => 0,
-			$length < 8                                    => 1,
-			default                                        => 2,
+			$length < 4 || preg_match( '/\p{N}/u', $term ) === 1 => 0,
+			$length < 8                                          => 1,
+			default                                              => 2,
 		};
 	}
 
 	/**
+	 * One mistake is far more likely than two, so a word that is further away counts only when no other is nearer.
+	 *
 	 * @param list<KnownTerm> $candidates
 	 *
-	 * @return list<KnownTerm> Those that are this many edits away, the most used first.
+	 * @return list<KnownTerm> The nearest ones, the most used first.
 	 */
-	public function corrections( string $term, array $candidates, int $edits ): array {
-		$found = array_filter( $candidates, fn ( KnownTerm $candidate ) => $this->distance( $term, $candidate->text ) === $edits );
-		usort( $found, fn ( KnownTerm $a, KnownTerm $b ) => $b->posts <=> $a->posts );
+	public function corrections( string $term, array $candidates ): array {
+		$most    = $this->most_edits( $term );
+		$nearest = array();
+
+		foreach ( $candidates as $candidate ) {
+			$distance = $this->distance( $term, $candidate->text );
+
+			if ( $distance > 0 && $distance <= $most ) {
+				$nearest[ $distance ][] = $candidate;
+			}
+		}
+
+		if ( ! $nearest ) {
+			return array();
+		}
+
+		$found = $nearest[ min( array_keys( $nearest ) ) ];
+		usort( $found, fn ( KnownTerm $a, KnownTerm $b ) => array( $b->posts, $a->text ) <=> array( $a->posts, $b->text ) );
 
 		return array_slice( $found, 0, self::MOST_CORRECTIONS );
 	}

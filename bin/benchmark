@@ -1,0 +1,27 @@
+#!/bin/sh
+# Measures how good and how fast searches are, on documents and searches that people have judged (the BEIR collections).
+#
+#   bin/benchmark <folder of a site that bin/test-site made> [nfcorpus|scifact|fiqa|trec-covid]
+#
+# They have 3,633, 5,183, 57,638 and 171,332 documents, which replace the posts of that site. A collection is downloaded
+# the first time, to BENCHMARK_DATA or .benchmark/.
+set -eu
+
+site=${1:?Give the folder of a site that bin/test-site made.}
+name=${2:-nfcorpus}
+here=$(cd "$(dirname "$0")/.." && pwd)
+data=${BENCHMARK_DATA:-$here/.benchmark}
+
+if [ ! -f "$data/$name/corpus.jsonl" ]; then
+	mkdir -p "$data"
+	curl -fL -o "$data/$name.zip" "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/$name.zip"
+	unzip -q "$data/$name.zip" -d "$data"
+fi
+
+run() { wp --path="$site" "$@"; }
+
+run eval-file "$here/benchmark/load.php" "$data/$name"
+run fast-site-search rebuild
+run eval-file "$here/benchmark/quality.php" "$data/$name"
+run eval-file "$here/benchmark/quality.php" "$data/$name" wordpress 25
+run eval-file "$here/benchmark/speed.php"

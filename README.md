@@ -11,11 +11,28 @@ composer install   # coding standards and tests
 composer lint      # WordPress standards, and compatibility with PHP 8.3 and up
 composer fix       # fix what can be fixed automatically
 composer test      # unit tests, without WordPress
-composer test:wordpress   # tests in a real WordPress; see bin/test-site
 bin/build          # dist/fast-site-search.zip, holding exactly what wordpress.org gets
 ```
 
 `.distignore` lists what stays out of the release.
+
+### Tests in a real WordPress
+
+They need WP-CLI and an empty database with "test" in its name, because they empty it:
+
+```bash
+export DB_HOST=127.0.0.1 DB_USER=root DB_PASSWORD=root DB_NAME=wp_test
+bin/test-site ../test-site          # makes the site; add a version for an older WordPress, or NETWORK=1 for a network
+WP_TESTS_PATH=../test-site composer test:wordpress
+```
+
+CI runs them on MySQL 5.7 and 8.0 and MariaDB 10.11, on WordPress 6.5 and the latest, and on a network.
+
+### Benchmark
+
+`bin/benchmark ../test-site nfcorpus` fills such a site with documents that people have judged searches for, and measures how
+good and how fast the results are, next to WordPress's own. A change to the ranking has to make them better. See
+[the measurements](docs/DESIGN.md#measurements).
 
 ## Architecture
 
@@ -32,10 +49,36 @@ src/
     WordPress/           hooks, screens, routes and commands that call the use cases
 ```
 
-A context uses another one only through `Application/Contracts/` there. `Core` and `Language/Domain` are open to all.
+A context uses another one only through `Application/Contracts/` there, and only from its `Infrastructure` or `WordPress`.
+`Language/Domain` is open to all, and `Shared` to the outer layers.
 
 `tests/ArchitectureTest.php` fails when Domain or Application uses WordPress or an outer layer, and when a context
-reaches into another. [docs/DESIGN.md](docs/DESIGN.md) explains the index and the search.
+reaches into another. [docs/DESIGN.md](docs/DESIGN.md) has the context map, and explains the index and the search.
+
+## Hooks
+
+Other plugins may rely on these and on nothing else. Each is documented where it is applied.
+
+| Filter | What it changes | From when |
+|---|---|---|
+| `fast_site_search_post_types` | Which post types are indexed | a new index, which is made at once |
+| `fast_site_search_taxonomies` | Which taxonomies are indexed | the same |
+| `fast_site_search_meta_keys` | Which custom fields are indexed | the same |
+| `fast_site_search_stemmer` | How the forms of a word are recognized | the same |
+| `fast_site_search_post_ids` | Which posts are indexed | when a post is read next |
+| `fast_site_search_batch_fields` | The fields of many posts at once, for a plugin that loads its own data | when a post is read next |
+| `fast_site_search_fields` | The fields of one post | when a post is read next |
+| `fast_site_search_weights` | What each field is worth | at once |
+| `fast_site_search_synonyms` | What else to look for when a word is typed | at once |
+| `fast_site_search_answers` | Whether the index or WordPress answers a search | at once |
+
+`do_action( 'fast_site_search_reindex', $post_ids )` has posts read again, for data that WordPress doesn't know of.
+
+There is no search function of its own, because WordPress has one. This gives the IDs of all posts, the best first:
+
+```php
+$ids = ( new WP_Query( array( 's' => 'oak cabinet', 'fields' => 'ids', 'posts_per_page' => -1 ) ) )->posts;
+```
 
 ## Release
 

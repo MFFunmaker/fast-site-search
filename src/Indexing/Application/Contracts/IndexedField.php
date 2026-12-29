@@ -2,14 +2,16 @@
 
 namespace FastSiteSearch\Indexing\Application\Contracts;
 
+/**
+ * A part of posts that is indexed on its own.
+ */
 final readonly class IndexedField {
 
 	/**
-	 * @param string $name           Such as title, content, meta:_sku or taxonomy:category.
-	 * @param float  $average_length How many terms it has on average, in the posts that have it.
+	 * @param string $name           title, content, excerpt, author, meta:<key> or taxonomy:<name>, or one that a plugin added.
+	 * @param float  $average_length In words, over the posts that have it.
 	 */
 	public function __construct(
-		public int $id,
 		public string $name,
 		public float $average_length,
 	) {}

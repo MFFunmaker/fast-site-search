@@ -1,8 +1,10 @@
 <?php
 
 /**
- * For whole words that are spelled right, a search finds the same posts as WordPress does, whatever else the query asks
- * for. Only their order and the ways to miss a word differ.
+ * For whole words that are spelled right, a search finds what WordPress finds, whatever else the query asks for.
+ *
+ * There are two differences. When few posts have all words, those with some of them follow. And the index never has
+ * anything that not every visitor may read.
  */
 
 /**
@@ -46,62 +48,80 @@ beforeEach( function () {
 dataset( 'searches', array( 'cabinet', 'walnut', 'timber walnut', 'WALNUT  Cabinet', 'brass hinges timber', 'nothinghere', 'walnut nothinghere' ) );
 
 dataset( 'queries', array(
-	'plain'                 => array( array() ),
-	'one post type'         => array( array( 'post_type' => 'page' ) ),
-	'two post types'        => array( array( 'post_type' => array( 'post', 'page' ) ) ),
-	'any post type'         => array( array( 'post_type' => 'any' ) ),
-	'media'                 => array( array( 'post_type' => 'attachment', 'post_status' => 'inherit' ) ),
-	'category'              => array( array( 'category_name' => 'furniture' ) ),
-	'not in category'       => array( array( 'tax_query' => array( array( 'taxonomy' => 'category', 'field' => 'slug', 'terms' => 'furniture', 'operator' => 'NOT IN' ) ) ) ),
-	'custom field'          => array( array( 'meta_key' => 'price', 'meta_value' => '100' ) ),
-	'dates'                 => array( array( 'date_query' => array( array( 'after' => '2020-06-01', 'before' => '2022-06-01' ) ) ) ),
-	'published'             => array( array( 'post_status' => 'publish' ) ),
-	'drafts'                => array( array( 'post_status' => 'draft' ) ),
-	'drafts and published'  => array( array( 'post_status' => array( 'publish', 'draft' ) ) ),
-	'statuses as text'      => array( array( 'post_status' => 'publish,future' ) ),
-	'any status'            => array( array( 'post_status' => 'any' ) ),
-	'without filters'       => array( array( 'suppress_filters' => true ) ),
+	'plain'                 => array( array(), true ),
+	'one post type'         => array( array( 'post_type' => 'page' ), true ),
+	'two post types'        => array( array( 'post_type' => array( 'post', 'page' ) ), true ),
+	'any post type'         => array( array( 'post_type' => 'any' ), true ),
+	'published'             => array( array( 'post_status' => 'publish' ), true ),
+	'category'              => array( array( 'category_name' => 'furniture' ), true ),
+	'not in category'       => array( array( 'tax_query' => array( array( 'taxonomy' => 'category', 'field' => 'slug', 'terms' => 'furniture', 'operator' => 'NOT IN' ) ) ), true ),
+	'custom field'          => array( array( 'meta_key' => 'price', 'meta_value' => '100' ), true ),
+	'no custom field'       => array( array( 'meta_query' => array( array( 'key' => 'price', 'compare' => 'NOT EXISTS' ) ) ), true ),
+	'dates'                 => array( array( 'date_query' => array( array( 'after' => '2020-06-01', 'before' => '2022-06-01' ) ) ), true ),
+	'year'                  => array( array( 'year' => 2021 ), true ),
+	'no password'           => array( array( 'has_password' => false ), false ),
+	'one column'            => array( array( 'search_columns' => array( 'post_title' ) ), true ),
+	'two columns'           => array( array( 'search_columns' => array( 'post_content', 'post_excerpt' ) ), true ),
+	'media'                 => array( array( 'post_type' => 'attachment', 'post_status' => 'inherit' ), false ),
+	'some media'            => array( array( 'post_type' => array( 'post', 'attachment' ), 'post_status' => array( 'publish', 'inherit' ) ), false ),
+	'drafts'                => array( array( 'post_status' => 'draft' ), false ),
+	'drafts and published'  => array( array( 'post_status' => array( 'publish', 'draft' ) ), false ),
+	'statuses as text'      => array( array( 'post_status' => 'publish,future' ), false ),
+	'any status'            => array( array( 'post_status' => 'any' ), false ),
+	'without filters'       => array( array( 'suppress_filters' => true ), false ),
 ) );
 
-it( 'finds the same posts as a visitor', function ( string $search, array $query ) {
-	$expected = found_by_wordpress( $search, $query );
-	$words    = preg_split( '/\s+/', $search );
-	$scope    = array_intersect_key( $query, array( 'post_type' => true ) );
+/**
+ * What WordPress finds for at least one of the words.
+ */
+function found_for_any( string $search, array $query ): array {
+	return array_values( array_unique( array_merge( ...array_map( fn ( string $word ) => found_by_wordpress( $word, $query ), preg_split( '/\s+/', $search ) ) ) ) );
+}
 
-	// The one difference: when no post of these types has all the words, posts with any of them are shown.
-	if ( is_answered( $query ) && count( $words ) > 1 && ! found_by_wordpress( $search, $scope ) ) {
-		$expected = array_unique( array_merge( ...array_map( fn ( string $word ) => found_by_wordpress( $word, $query ), $words ) ) );
-	}
-
-	expect( found( $search, $query ) )->toEqualCanonicalizing( $expected );
+it( 'finds the same posts by relevance, and those with some of the words', function ( string $search, array $query, bool $is_answered ) {
+	expect( is_answered( $query ) )->toBe( $is_answered )
+		->and( found( $search, $query ) )->toEqualCanonicalizing( $is_answered ? found_for_any( $search, $query ) : found_by_wordpress( $search, $query ) );
 } )->with( 'searches' )->with( 'queries' );
 
-it( 'leaves searches to WordPress that the index has no posts for', function ( array $query, bool $is_answered ) {
-	expect( is_answered( $query ) )->toBe( $is_answered );
+it( 'finds the same posts in another order', function ( string $search, array $query ) {
+	$query   += array( 'orderby' => 'date' );
+	$expected = found_by_wordpress( $search, $query );
+
+	// Only when no post has all words does it show those with some of them.
+	expect( found( $search, $query ) )->toBe( $expected || ! is_answered( $query ) ? $expected : found_by_wordpress( '', array( 'post__in' => found_for_any( $search, $query ) ? found_for_any( $search, $query ) : array( 0 ), 'post_type' => 'any' ) + $query ) );
+} )->with( 'searches' )->with( 'queries' );
+
+it( 'sorts as the query asks', function ( array $order ) {
+	expect( found( 'walnut', $order ) )->toBe( found_by_wordpress( 'walnut', $order ) );
 } )->with( array(
-	'plain'                => array( array(), true ),
-	'published'            => array( array( 'post_status' => 'publish' ), true ),
-	'pages'                => array( array( 'post_type' => 'page' ), true ),
-	'drafts'               => array( array( 'post_status' => 'draft' ), false ),
-	'drafts and published' => array( array( 'post_status' => array( 'publish', 'draft' ) ), false ),
-	'any status'           => array( array( 'post_status' => 'any' ), false ),
-	'media'                => array( array( 'post_type' => 'attachment', 'post_status' => 'inherit' ), false ),
-	'some media'           => array( array( 'post_type' => array( 'post', 'attachment' ) ), false ),
-	'exact'                => array( array( 'exact' => true ), false ),
-	'a phrase'             => array( array( 's' => '"oak cabinet"' ), false ),
-	'an excluded word'     => array( array( 's' => 'cabinet -oak' ), false ),
-	'one column'           => array( array( 'search_columns' => array( 'post_title' ) ), false ),
+	'oldest first'  => array( array( 'orderby' => 'date', 'order' => 'ASC' ) ),
+	'title'         => array( array( 'orderby' => 'title', 'order' => 'ASC' ) ),
+	'several'       => array( array( 'orderby' => array( 'post_type' => 'ASC', 'ID' => 'DESC' ) ) ),
+	'a feed'        => array( array( 'feed' => 'rss2' ) ),
 ) );
 
-it( 'leaves a search in the admin to WordPress', function () {
-	set_current_screen( 'edit.php' );
+it( 'leaves to WordPress what only WordPress can do', function ( array $query, array $names ) {
+	expect( is_answered( $query ) )->toBeFalse()
+		->and( found( '', $query ) )->toEqualCanonicalizing( array_map( fn ( string $name ) => $this->posts[ $name ], $names ) );
+} )->with( array(
+	'exact'                         => array( array( 's' => 'Bench', 'exact' => true ), array( 'excerpt' ) ),
+	'a phrase'                      => array( array( 's' => '"oak cabinet"' ), array( 'oak' ) ),
+	'a phrase without its end'      => array( array( 's' => '"oak cabinet' ), array( 'oak' ) ),
+	'a sentence'                    => array( array( 's' => 'brass hinges', 'sentence' => true ), array( 'oak' ) ),
+	'an excluded word'              => array( array( 's' => 'cabinet -oak' ), array( 'walnut' ) ),
+	'one excluded after a comma'    => array( array( 's' => 'cabinet,-oak' ), array( 'walnut' ) ),
+) );
 
-	try {
-		expect( is_answered( array() ) )->toBeFalse();
-	} finally {
-		unset( $GLOBALS['current_screen'] );
-	}
-} );
+it( 'is not confused by things that only look like that', function ( string $search, array $names ) {
+	expect( is_answered( array( 's' => $search ) ) )->toBeTrue()
+		->and( array_slice( found( $search ), 0, count( $names ) ) )->toEqualCanonicalizing( array_map( fn ( string $name ) => $this->posts[ $name ], $names ) );
+} )->with( array(
+	'one word in quotation marks' => array( '"oak"', array( 'oak', 'page' ) ),
+	'more than nine words'        => array( 'b c d e f g h j walnut cabinet', array( 'walnut' ) ),
+	'a common word and another'   => array( 'the oak', array( 'oak', 'page' ) ),
+	'a single letter'             => array( 'q oak', array( 'oak', 'page' ) ),
+	'an apostrophe'               => array( "oak's", array( 'oak', 'page' ) ),
+) );
 
 it( 'finds the same posts for one author', function ( string $search ) {
 	$query = array( 'author' => $this->author );
@@ -123,27 +143,64 @@ it( 'finds only public posts, whoever is logged in', function ( string $role, st
 	);
 
 	$hidden = array_map( fn ( string $name ) => $this->posts[ $name ], $only_wordpress );
-	expect( array( ...found( $search ), ...$hidden ) )->toEqualCanonicalizing( found_by_wordpress( $search ) );
+	expect( is_answered( array( 's' => $search ) ) )->toBeTrue()
+		->and( array( ...found( $search ), ...$hidden ) )->toEqualCanonicalizing( found_by_wordpress( $search ) );
 } )->with( array(
 	'subscriber'    => array( 'subscriber', 'cabinet', array( 'locked' ) ),
 	'author'        => array( 'author', 'walnut', array( 'locked', 'private' ) ),
 	'administrator' => array( 'administrator', 'cabinet', array( 'locked', 'private' ) ),
 ) );
 
-it( 'never shows a visitor a post that is not public', function ( string $search ) {
+it( 'never shows a visitor a post that is not public', function ( string $search, array $query ) {
 	$hidden = array_intersect_key( $this->posts, array_flip( array( 'draft', 'future', 'private', 'locked' ) ) );
 
-	expect( array_intersect( found( $search ), $hidden ) )->toBe( array() );
-} )->with( array( 'cabinet', 'walnut', 'draft', 'private cabinet', 'locked', 'lokced', 'futur' ) );
-
-it( 'sorts as the query asks', function ( array $order ) {
-	expect( found( 'walnut', $order ) )->toBe( found_by_wordpress( 'walnut', $order ) );
-} )->with( array(
-	'date'          => array( array( 'orderby' => 'date' ) ),
-	'oldest first'  => array( array( 'orderby' => 'date', 'order' => 'ASC' ) ),
-	'title'         => array( array( 'orderby' => 'title', 'order' => 'ASC' ) ),
-	'several'       => array( array( 'orderby' => array( 'post_type' => 'ASC', 'ID' => 'DESC' ) ) ),
+	expect( array_intersect( found( $search, $query ), $hidden ) )->toBe( array() );
+} )->with( array( 'cabinet', 'walnut', 'draft', 'private cabinet', 'locked', 'lokced', 'futur' ) )->with( array(
+	'by relevance' => array( array() ),
+	'by date'      => array( array( 'orderby' => 'date' ) ),
 ) );
+
+it( 'leaves editors to WordPress, who also look for what is not public', function ( Closure $is_editing ) {
+	wp_set_current_user( get_user_by( 'login', 'admin' )->ID );
+
+	expect( $is_editing( fn () => is_answered( array() ) ) )->toBeFalse();
+} )->with( array(
+	'a list in the admin'   => array(
+		function ( Closure $search ) {
+			set_current_screen( 'edit.php' );
+
+			try {
+				return $search();
+			} finally {
+				unset( $GLOBALS['current_screen'] );
+			}
+		},
+	),
+	'Ajax from the admin'   => array(
+		function ( Closure $search ) {
+			$_SERVER['HTTP_REFERER'] = admin_url( 'post.php?post=1' );
+
+			try {
+				return with_filter( 'wp_doing_ajax', '__return_true', $search );
+			} finally {
+				unset( $_SERVER['HTTP_REFERER'] );
+			}
+		},
+	),
+) );
+
+it( 'answers visitors whose search goes through Ajax', function () {
+	set_current_screen( 'edit.php' );
+	$_SERVER['HTTP_REFERER'] = home_url( '/shop/' );
+
+	try {
+		$found = with_filter( 'wp_doing_ajax', '__return_true', fn () => array( is_answered( array( 'post_status' => 'publish' ) ), found( 'wlanut', array( 'post_status' => 'publish' ) ) ) );
+	} finally {
+		unset( $GLOBALS['current_screen'], $_SERVER['HTTP_REFERER'] );
+	}
+
+	expect( $found[0] )->toBeTrue()->and( $found[1] )->toContain( $this->posts['walnut'] );
+} );
 
 it( 'answers the search of the REST API', function () {
 	$request = new WP_REST_Request( 'GET', '/wp/v2/posts' );

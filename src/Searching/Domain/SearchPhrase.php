@@ -2,6 +2,7 @@
 
 namespace FastSiteSearch\Searching\Domain;
 
+use FastSiteSearch\Language\Domain\Stemmer;
 use FastSiteSearch\Language\Domain\Word;
 
 /**
@@ -9,11 +10,8 @@ use FastSiteSearch\Language\Domain\Word;
  */
 final readonly class SearchPhrase {
 
-	/** More words only make a search slower: ten already describe one post. */
-	private const int MOST_WORDS = 10;
-
-	/** One letter begins too many words to mean any of them. */
-	private const int SHORTEST_BEGINNING = 2;
+	/** Longer searches find nothing better, only slower. */
+	private const int MOST_WORDS = 20;
 
 	/**
 	 * @param list<TypedWord> $words
@@ -23,27 +21,23 @@ final readonly class SearchPhrase {
 	) {}
 
 	/**
-	 * @param list<Word> $words
+	 * @param list<Word> $words In the order in which they were typed.
 	 */
-	public static function of( array $words ): self {
+	public static function of( array $words, Stemmer $stemmer ): self {
 		$typed = array();
 
-		foreach ( $words as $word ) {
-			foreach ( $word->terms as $term ) {
-				$typed[ $term ] ??= array( $term, $word->joined );
+		// "gun" and "guns" ask for the same thing, and it should not count twice.
+		foreach ( $words as $i => $word ) {
+			$stem = implode( ' ', array_map( $stemmer->stem( ... ), $word->terms ) );
+
+			// Results may show while someone is typing, so the last word can be the beginning of a longer one.
+			if ( $i === array_key_last( $words ) ) {
+				$typed[ $stem ] = new TypedWord( $word, true );
+			} else {
+				$typed[ $stem ] ??= new TypedWord( $word, false );
 			}
 		}
 
-		$typed = array_slice( array_values( $typed ), 0, self::MOST_WORDS );
-		$last  = count( $typed ) - 1;
-
-		return new self(
-			array_map(
-				// Results may show while someone types, so the last word can be the beginning of a longer one.
-				fn ( array $word, int $i ) => new TypedWord( $word[0], $word[1], $i === $last && mb_strlen( $word[0] ) >= self::SHORTEST_BEGINNING ),
-				$typed,
-				array_keys( $typed ),
-			)
-		);
+		return new self( array_slice( array_values( $typed ), 0, self::MOST_WORDS ) );
 	}
 }

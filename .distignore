@@ -1,4 +1,5 @@
 .*
+/benchmark
 /bin
 /dist
 /docs

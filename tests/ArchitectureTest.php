@@ -1,150 +1,148 @@
 <?php
 
 /**
- * The dependency rule: Domain and Application know nothing of WordPress or of the outer layers.
- *
- * Every class they name must be PHP's own or belong to an allowed layer, and every function they call must be PHP's own.
+ * Who may know whom. Of its own context a layer knows only those further in, and the domain and the use cases know
+ * nothing of WordPress. Of other contexts there are two open doors: the language that all share, and the contracts that
+ * another context offers.
  */
 
-const ROOT_NAMESPACE = 'FastSiteSearch';
+use Tests\Fakes\UsedNames;
 
-const ALLOWED_LAYERS = array(
-	'Domain'      => array( 'Domain' ),
-	'Application' => array( 'Domain', 'Application' ),
+const ROOT = 'FastSiteSearch\\';
+
+/** What each layer may know of its own context. */
+const LAYERS = array(
+	'Domain'         => array( 'Domain' ),
+	'Application'    => array( 'Domain', 'Application' ),
+	'Infrastructure' => array( 'Domain', 'Application', 'Infrastructure' ),
+	'WordPress'      => array( 'Domain', 'Application', 'Infrastructure', 'WordPress' ),
 );
 
-function is_native( string $name ): bool {
-	if ( in_array( strtolower( $name ), get_defined_functions()['internal'], true ) ) {
-		return true;
-	}
-
-	return ( class_exists( $name, false ) || interface_exists( $name, false ) ) && ( new ReflectionClass( $name ) )->isInternal();
-}
-
 /**
- * @return list<string> What a file of this layer uses and must not.
+ * @param string $path Of the file below src, such as Searching/Domain/Engine.php.
+ *
+ * @return list<string> What it uses and must not.
  */
-function forbidden_uses( string $code, string $layer ): array {
-	$tokens = array_values( array_filter( PhpToken::tokenize( $code ), fn ( PhpToken $token ) => ! $token->isIgnorable() ) );
-	$layers = implode( '|', ALLOWED_LAYERS[ $layer ] );
-	$names  = array();
-
-	// Imports of global names. Those with a namespace are found below.
-	preg_match_all( '/^use\s+(?:function\s+|const\s+)?(\w+)(?:\s+as\s+\w+)?\s*;/m', $code, $imports );
-
-	foreach ( $imports[1] as $name ) {
-		$names[] = $name;
-	}
-
-	foreach ( $tokens as $i => $token ) {
-		$before = $tokens[ $i - 1 ] ?? null;
-		$after  = $tokens[ $i + 1 ] ?? null;
-
-		if ( $token->is( array( T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED ) ) && ! $before?->is( T_NAMESPACE ) ) {
-			$names[] = ltrim( $token->text, '\\' );
-		} elseif ( $token->is( T_GLOBAL ) || $token->text === '$GLOBALS' ) {
-			$names[] = $token->text;
-		} elseif (
-			$token->is( T_STRING ) && $after?->text === '('
-			&& ! $before?->is( array( T_FUNCTION, T_NEW, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_ATTRIBUTE ) )
-		) {
-			$names[] = $token->text;
-		}
-	}
+function forbidden_uses( string $path, string $code ): array {
+	$parts    = explode( '/', $path );
+	$context  = count( $parts ) > 1 ? $parts[0] : null;
+	$layer    = count( $parts ) > 2 ? $parts[1] : null;
+	$is_inner = $layer === 'Domain' || $layer === 'Application';
 
 	return array_values(
 		array_filter(
-			array_unique( $names ),
-			fn ( string $name ) => ! is_native( $name ) && ! preg_match( '/^' . ROOT_NAMESPACE . '\\\\\w+\\\\(' . $layers . ')\\\\/', $name ),
+			UsedNames::in( $code ),
+			function ( string $name ) use ( $context, $layer, $is_inner ) {
+				if ( ! str_starts_with( $name, ROOT ) ) {
+					return $is_inner && ! UsedNames::is_native( $name );
+				}
+
+				[ $other, $other_layer, $rest ] = array_pad( explode( '\\', substr( $name, strlen( ROOT ) ), 3 ), 3, '' );
+
+				// src/Plugin.php puts the modules together, and a module puts its context together.
+				$is_allowed = match ( true ) {
+					$context === null                                   => $other_layer === "{$other}Module",
+					$other === $context                                 => $layer === null || in_array( $other_layer, LAYERS[ $layer ], true ),
+					$other === 'Language' && $other_layer === 'Domain'  => true,
+					$other === 'Shared'                                 => ! $is_inner,
+					str_starts_with( "$other_layer\\$rest", 'Application\\Contracts\\' ) => ! $is_inner,
+					default                                             => $layer === null && $other_layer === "{$other}Module",
+				};
+
+				return ! $is_allowed;
+			}
 		)
 	);
 }
 
-it( 'keeps WordPress and the outer layers out of the inner ones', function () {
-	$root  = dirname( __DIR__ );
+it( 'keeps layers and contexts apart', function () {
+	$root  = dirname( __DIR__ ) . '/src/';
 	$found = array();
-
-	foreach ( array_keys( ALLOWED_LAYERS ) as $layer ) {
-		foreach ( glob( "$root/src/*/$layer", GLOB_ONLYDIR ) as $directory ) {
-			foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $directory, FilesystemIterator::SKIP_DOTS ) ) as $file ) {
-				foreach ( forbidden_uses( file_get_contents( $file->getPathname() ), $layer ) as $name ) {
-					$found[] = substr( $file->getPathname(), strlen( "$root/" ) ) . " uses $name";
-				}
-			}
-		}
-	}
-
-	expect( $found )->toBe( array() );
-} );
-
-it( 'notices what an inner layer must not use', function ( string $layer, string $code, array $expected ) {
-	$code = "<?php\nnamespace " . ROOT_NAMESPACE . "\\Any\\$layer;\n" . str_replace( 'Root\\', ROOT_NAMESPACE . '\\', $code );
-
-	expect( forbidden_uses( $code, $layer ) )->toBe( str_replace( 'Root\\', ROOT_NAMESPACE . '\\', $expected ) );
-} )->with( array(
-	'a WordPress function'         => array( 'Domain', 'get_post( 1 );', array( 'get_post' ) ),
-	'a WordPress class by name'    => array( 'Domain', '$q = new \WP_Query();', array( 'WP_Query' ) ),
-	'a WordPress class by import'  => array( 'Domain', "use WP_Query;\n", array( 'WP_Query' ) ),
-	'the global $wpdb'             => array( 'Application', 'function f() { global $wpdb; }', array( 'global' ) ),
-	'Infrastructure'               => array( 'Application', "use Root\\Any\\Infrastructure\\Table;\n", array( 'Root\\Any\\Infrastructure\\Table' ) ),
-	'Application from Domain'      => array( 'Domain', "use Root\\Any\\Application\\Find;\n", array( 'Root\\Any\\Application\\Find' ) ),
-	'nothing in clean Application' => array( 'Application', "use Closure;\nuse Root\\Other\\Domain\\Id;\nfinal class A { function f( Id \$id ) { return \\count( array( trim( \$id->text() ) ) ); } }", array() ),
-) );
-
-/**
- * What a context may use of another one: the language that all share, and what the other offers in its contracts. Its
- * module is the only file that may reach for another module.
- */
-const OPEN_TO_ALL = '~^(Core/|Language/Domain/|\w+/Application/Contracts/)~';
-
-/**
- * @return list<string> What a file uses of other contexts and must not, with / between the parts of a name.
- */
-function crossed_borders( string $code, string $context, bool $is_module ): array {
-	preg_match_all( '~' . ROOT_NAMESPACE . '/((\w+)/[\w/]+)~', strtr( $code, '\\', '/' ), $names, PREG_SET_ORDER );
-	$found = array();
-
-	foreach ( $names as [ , $name, $other ] ) {
-		$is_open = preg_match( OPEN_TO_ALL, $name ) || ( $is_module && $name === "$other/{$other}Module" );
-
-		if ( $other !== $context && ! $is_open ) {
-			$found[] = $name;
-		}
-	}
-
-	return array_values( array_unique( $found ) );
-}
-
-it( 'keeps contexts apart', function () {
-	$root  = dirname( __DIR__ ) . '/src';
-	$found = array();
+	$files = 0;
 
 	foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) ) as $file ) {
-		$path    = substr( $file->getPathname(), strlen( "$root/" ) );
-		$context = strstr( $path, '/', true );
+		$path = substr( $file->getPathname(), strlen( $root ) );
+		++$files;
 
-		// src/Plugin.php puts all contexts together.
-		if ( $context ) {
-			foreach ( crossed_borders( file_get_contents( $file->getPathname() ), $context, $path === "$context/{$context}Module.php" ) as $name ) {
-				$found[] = "$path uses $name";
-			}
+		foreach ( $path === 'autoload.php' ? array() : forbidden_uses( $path, file_get_contents( $file->getPathname() ) ) as $name ) {
+			$found[] = "$path uses $name";
 		}
 	}
 
-	expect( $found )->toBe( array() );
+	expect( $found )->toBe( array() )->and( $files )->toBeGreaterThan( 50 );
 } );
 
-it( 'notices what a context must not use of another', function ( string $name, bool $is_module, bool $is_allowed ) {
-	$code = strtr( 'use ' . ROOT_NAMESPACE . "/$name;", '/', '\\' );
+it( 'notices what an inner layer must not use', function ( string $code, string $name ) {
+	$code = "<?php\nnamespace FastSiteSearch\\Searching\\Domain;\n$code";
 
-	expect( crossed_borders( $code, 'Searching', $is_module ) )->toBe( $is_allowed ? array() : array( $name ) );
+	expect( forbidden_uses( 'Searching/Domain/Any.php', $code ) )->toBe( array( $name ) );
 } )->with( array(
-	'its tables'                       => array( 'Indexing/Infrastructure/Tables', false, false ),
-	'its tables, in the module'        => array( 'Indexing/Infrastructure/Tables', true, false ),
-	'its domain'                       => array( 'Indexing/Domain/Entry', false, false ),
-	'its contracts'                    => array( 'Indexing/Application/Contracts/IndexReader', false, true ),
-	'its module, outside the module'   => array( 'Indexing/IndexingModule', false, false ),
-	'its module, in the module'        => array( 'Indexing/IndexingModule', true, true ),
-	'the shared language'              => array( 'Language/Domain/Tokenizer', false, true ),
-	'itself'                           => array( 'Searching/Domain/Plan', false, true ),
+	'a function of WordPress'             => array( 'class A { function f() { return get_post( 1 ); } }', 'get_post' ),
+	'the same, with a namespace'          => array( '\get_post( 1 );', 'get_post' ),
+	'the same, imported'                  => array( 'use function get_post;', 'get_post' ),
+	'the same, by another name'           => array( 'use function get_post as post; post( 1 );', 'get_post' ),
+	'the same, as a callable'             => array( '$f = get_post( ... );', 'get_post' ),
+	'the same, as text'                   => array( 'array_map( \'get_post\', $ids );', 'get_post' ),
+	'asking whether it exists'            => array( 'if ( function_exists( "get_post" ) ) {}', 'get_post' ),
+	'a class'                             => array( '$q = new \WP_Query();', 'WP_Query' ),
+	'a class, imported'                   => array( "use WP_Query;\n", 'WP_Query' ),
+	'a class, by another name'            => array( "use WP_Query as Query;\n\$q = new Query();", 'WP_Query' ),
+	'a class, in a type'                  => array( 'function f( \WP_Query $q ) {}', 'WP_Query' ),
+	'a constant'                          => array( '$path = ABSPATH;', 'ABSPATH' ),
+	'a constant, imported'                => array( 'use const ABSPATH;', 'ABSPATH' ),
+	'a global variable'                   => array( 'function f() { global $wpdb; }', 'global' ),
+	'all global variables'                => array( '$db = $GLOBALS["wpdb"];', '$GLOBALS' ),
+	'the request'                         => array( '$s = $_GET["s"];', '$_GET' ),
+	'another file'                        => array( 'require "x.php";', 'require' ),
+	'a use case'                          => array( "use FastSiteSearch\\Searching\\Application\\SearchPosts;\n", 'FastSiteSearch\Searching\Application\SearchPosts' ),
+	'a use case, in a group'              => array( "use FastSiteSearch\\Searching\\{Domain\\Engine, Application\\SearchPosts};\n", 'FastSiteSearch\Searching\Application\SearchPosts' ),
+	'a use case, by part of its name'     => array( "use FastSiteSearch\\Searching\\Domain;\nnew \\FastSiteSearch\\Searching\\Application\\SearchPosts();", 'FastSiteSearch\Searching\Application\SearchPosts' ),
+	'the database'                        => array( "use FastSiteSearch\\Shared\\Infrastructure\\Database;\n", 'FastSiteSearch\Shared\Infrastructure\Database' ),
+	'what another context offers'         => array( "use FastSiteSearch\\Indexing\\Application\\Contracts\\IndexReader;\n", 'FastSiteSearch\Indexing\Application\Contracts\IndexReader' ),
+) );
+
+it( 'accepts what an inner layer may use', function () {
+	$code = <<<'PHP'
+		<?php
+		namespace FastSiteSearch\Searching\Application;
+
+		use Closure;
+		use FastSiteSearch\Language\Domain\{Stemmer, Word as Written};
+		use FastSiteSearch\Searching\Domain\Engine;
+
+		final readonly class A {
+			private const int MOST = 3;
+
+			/** get_post() and WP_Query are only words here. */
+			public function f( Engine $engine, Neighbour $other, Closure $make ): ?Written {
+				$x = array_map( 'trim', array( 'get_post' ) );
+				usort( $x, fn ( string $a, string $b ): int => strlen( $a ) <=> PHP_INT_MAX );
+				$other->get_post( count: self::MOST );
+				return $make( ... )( Engine::get_post(), T_STRING, INF, __CLASS__ );
+			}
+		}
+		PHP;
+
+	expect( forbidden_uses( 'Searching/Application/A.php', $code ) )->toBe( array() );
+} );
+
+it( 'notices when a context goes past the doors of another', function ( string $path, string $name, bool $is_allowed ) {
+	$code = "<?php\nnamespace FastSiteSearch\\Any;\nuse " . ROOT . "$name;";
+
+	expect( forbidden_uses( $path, $code ) )->toBe( $is_allowed ? array() : array( ROOT . $name ) );
+} )->with( array(
+	'its tables'                         => array( 'Searching/Infrastructure/A.php', 'Indexing\Infrastructure\Tables', false ),
+	'its tables, in the module'          => array( 'Searching/SearchingModule.php', 'Indexing\Infrastructure\Tables', false ),
+	'its domain'                         => array( 'Searching/Infrastructure/A.php', 'Indexing\Domain\Entry', false ),
+	'its contracts'                      => array( 'Searching/Infrastructure/A.php', 'Indexing\Application\Contracts\IndexReader', true ),
+	'its other use cases'                => array( 'Searching/WordPress/A.php', 'Indexing\Application\IndexChanges', false ),
+	'its module, outside the module'     => array( 'Searching/WordPress/A.php', 'Indexing\IndexingModule', false ),
+	'its module, in the module'          => array( 'Searching/SearchingModule.php', 'Indexing\IndexingModule', true ),
+	'the shared language'                => array( 'Searching/Domain/A.php', 'Language\Domain\Tokenizer', true ),
+	'more than the shared language'      => array( 'Searching/Infrastructure/A.php', 'Language\Infrastructure\WordPressAccentFolder', false ),
+	'the database'                       => array( 'Searching/Infrastructure/A.php', 'Shared\Infrastructure\Database', true ),
+	'WordPress, from the database'       => array( 'Searching/Infrastructure/A.php', 'Searching\WordPress\SiteSearch', false ),
+	'a context, from what all share'     => array( 'Shared/Infrastructure/A.php', 'Indexing\Domain\Entry', false ),
+	'a module, from the plugin'          => array( 'Plugin.php', 'Indexing\IndexingModule', true ),
+	'more than a module, from the plugin' => array( 'Plugin.php', 'Indexing\Infrastructure\Tables', false ),
 ) );

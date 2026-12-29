@@ -1,0 +1,115 @@
+<?php
+
+namespace FastSiteSearch\Indexing\Infrastructure;
+
+use FastSiteSearch\Indexing\Domain\Posting;
+use FastSiteSearch\Shared\Infrastructure\Database;
+use RuntimeException;
+
+/**
+ * The numbers that stand for fields and kinds of post inside postings, and how much of each the index has. It is read
+ * before posts are added or removed, and saved in the same transaction as they are.
+ */
+final class Catalog {
+
+	/** Stands for every kind of post that came after all numbers were taken. */
+	private const int OTHER_KIND = 0;
+
+	/** @var array<int, array{string, int, int}> Name, posts and total length, by number. */
+	private array $fields = array();
+
+	/** @var array<int, array{string, string, int}> Type, status and posts, by number. */
+	private array $kinds = array();
+
+	/** @var array<string, int> */
+	private array $field_numbers = array();
+
+	/** @var array<string, int> By type and status. */
+	private array $kind_numbers = array();
+
+	public function __construct(
+		private readonly Database $db,
+		private readonly Tables $tables,
+	) {
+		foreach ( $db->rows( 'SELECT id, name, posts, length FROM %i', array( $tables->fields ) ) as $row ) {
+			$this->add_field( (int) $row['id'], $row['name'], (int) $row['posts'], (int) $row['length'] );
+		}
+
+		foreach ( $db->rows( 'SELECT id, post_type, post_status, posts FROM %i', array( $tables->kinds ) ) as $row ) {
+			$this->add_kind( (int) $row['id'], $row['post_type'], $row['post_status'], (int) $row['posts'] );
+		}
+	}
+
+	public function field( string $name ): int {
+		if ( ! isset( $this->field_numbers[ $name ] ) ) {
+			$number = count( $this->fields ) + 1;
+
+			if ( $number > Posting::MOST_FIELDS || mb_strlen( $name ) > 300 ) {
+				throw new RuntimeException( 'The post has a field with a very long name, or the site has more than 1,023 different fields.' );
+			}
+
+			$this->add_field( $number, $name, 0, 0 );
+		}
+
+		return $this->field_numbers[ $name ];
+	}
+
+	public function kind( string $type, string $status ): int {
+		if ( isset( $this->kind_numbers[ "$type $status" ] ) ) {
+			return $this->kind_numbers[ "$type $status" ];
+		}
+
+		$number = 1 + count( array_diff_key( $this->kinds, array( self::OTHER_KIND => true ) ) );
+
+		if ( $number <= Posting::MOST_KINDS ) {
+			$this->add_kind( $number, $type, $status, 0 );
+
+			return $number;
+		}
+
+		$this->kinds[ self::OTHER_KIND ] ??= array( '', '', 0 );
+
+		return self::OTHER_KIND;
+	}
+
+	/**
+	 * Counts a post, or no longer counts it.
+	 *
+	 * @param array<int, int> $lengths By field number.
+	 * @param int             $times   1 or -1.
+	 */
+	public function count( int $kind, array $lengths, int $times ): void {
+		$this->kinds[ $kind ][2] += $times;
+
+		foreach ( $lengths as $field => $length ) {
+			$this->fields[ $field ][1] += $times;
+			$this->fields[ $field ][2] += $times * $length;
+		}
+	}
+
+	public function save(): void {
+		$fields = array();
+		$kinds  = array();
+
+		foreach ( $this->fields as $number => [ $name, $posts, $length ] ) {
+			$fields[] = array( $number, $name, $posts, $length );
+		}
+
+		foreach ( $this->kinds as $number => [ $type, $status, $posts ] ) {
+			$kinds[] = array( $number, $type, $status, $posts );
+		}
+
+		$this->db->insert( 'REPLACE INTO %i (id, name, posts, length)', array( $this->tables->fields ), '(%d,%s,%d,%d)', $fields );
+		$this->db->insert( 'REPLACE INTO %i (id, post_type, post_status, posts)', array( $this->tables->kinds ), '(%d,%s,%s,%d)', $kinds );
+	}
+
+	private function add_field( int $number, string $name, int $posts, int $length ): void {
+		$this->fields[ $number ]      = array( $name, $posts, $length );
+		$this->field_numbers[ $name ] = $number;
+	}
+
+	private function add_kind( int $number, string $type, string $status, int $posts ): void {
+		$this->kinds[ $number ]                = array( $type, $status, $posts );
+		$this->kind_numbers[ "$type $status" ] = $number;
+	}
+}
