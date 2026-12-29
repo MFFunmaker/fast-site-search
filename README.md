@@ -11,6 +11,7 @@ composer install   # coding standards and tests
 composer lint      # WordPress standards, and compatibility with PHP 8.3 and up
 composer fix       # fix what can be fixed automatically
 composer test      # unit tests, without WordPress
+composer test:wordpress   # tests in a real WordPress; see bin/test-site
 bin/build          # dist/fast-site-search.zip, holding exactly what wordpress.org gets
 ```
 
@@ -31,7 +32,10 @@ src/
     WordPress/           hooks, screens, routes and commands that call the use cases
 ```
 
-`tests/ArchitectureTest.php` fails when Domain or Application uses WordPress or an outer layer.
+A context uses another one only through `Application/Contracts/` there. `Core` and `Language/Domain` are open to all.
+
+`tests/ArchitectureTest.php` fails when Domain or Application uses WordPress or an outer layer, and when a context
+reaches into another. [docs/DESIGN.md](docs/DESIGN.md) explains the index and the search.
 
 ## Release
 
