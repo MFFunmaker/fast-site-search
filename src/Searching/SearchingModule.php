@@ -4,13 +4,13 @@ namespace FastSiteSearch\Searching;
 
 use FastSiteSearch\Indexing\IndexingModule;
 use FastSiteSearch\Language\LanguageModule;
-use FastSiteSearch\Searching\Application\PlanSearch;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Spelling;
+use FastSiteSearch\Searching\Application\SearchPosts;
 use FastSiteSearch\Searching\Infrastructure\IndexDictionary;
-use FastSiteSearch\Searching\Infrastructure\RankingSql;
+use FastSiteSearch\Searching\Infrastructure\IndexOccurrences;
 use FastSiteSearch\Searching\WordPress\SearchReplacement;
 use FastSiteSearch\Searching\WordPress\SiteEngine;
+use FastSiteSearch\Searching\WordPress\SiteSearch;
+use FastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Answers searches from the index.
@@ -23,18 +23,22 @@ final readonly class SearchingModule {
 	) {}
 
 	public function boot(): void {
-		( new SearchReplacement( $this->ranking( ... ), $this->indexing->reader( ... ), new SiteEngine() ) )->boot();
+		( new SearchReplacement( $this->site( ... ), fn () => new Database( $GLOBALS['wpdb'] ) ) )->boot();
 	}
 
 	/**
-	 * @param list<string> $post_types The types that are searched; any type when empty.
-	 *
-	 * @return string|null A query for post_id and score; null when nothing can match.
+	 * @return SiteSearch|null Null as long as the current site has no index.
 	 */
-	private function ranking( string $search, Engine $engine, array $post_types ): ?string {
-		$index       = $this->indexing->reader();
-		$plan_search = new PlanSearch( $this->language->tokenizer(), $this->language->stemmer(), new IndexDictionary( $index ), new Spelling() );
+	private function site(): ?SiteSearch {
+		$index = $this->indexing->reader();
 
-		return ( new RankingSql( $index ) )->for( $plan_search( $search, $engine, $post_types ), $engine );
+		if ( ! $index ) {
+			return null;
+		}
+
+		// A search has to be read by the same rules as the posts were, also right after the site's language has changed.
+		$analysis = $this->language->analysis( $index->locale() );
+
+		return new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine() );
 	}
 }

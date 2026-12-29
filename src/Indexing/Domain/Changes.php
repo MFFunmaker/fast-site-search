@@ -8,26 +8,16 @@ namespace FastSiteSearch\Indexing\Domain;
 interface Changes {
 
 	/**
-	 * @param list<int> $post_ids
-	 */
-	public function add( array $post_ids ): void;
-
-	/**
-	 * Marks every searchable post as changed, and every post in the index, so that those now gone are removed.
-	 */
-	public function add_everything(): void;
-
-	/**
 	 * @return array<int, int> Up to $limit changed posts, without those set aside: post ID => revision.
 	 */
 	public function next( int $limit ): array;
 
 	/**
-	 * Forgets these changes. A post that changed again meanwhile has a newer revision and stays.
+	 * @param list<int> $post_ids
 	 *
-	 * @param array<int, int> $changes As next() returned them.
+	 * @return array<int, int> Those of these posts that wait: post ID => revision.
 	 */
-	public function finish( array $changes ): void;
+	public function among( array $post_ids ): array;
 
 	/**
 	 * Keeps a change that can't be indexed out of the way of the others. A post that changed again meanwhile is not set
@@ -36,9 +26,20 @@ interface Changes {
 	public function set_aside( int $post_id, int $revision, string $reason ): void;
 
 	/**
+	 * Notes that a post could not be read into a new index.
+	 */
+	public function add_failure( int $post_id, string $reason ): void;
+
+	/**
 	 * Puts all that were set aside back in line.
 	 */
 	public function retry(): void;
+
+	/**
+	 * Adds the posts that differ from what the index has of them, because something changed them without telling
+	 * WordPress.
+	 */
+	public function add_unnoticed(): void;
 
 	/**
 	 * How many wait, without those set aside.
@@ -46,7 +47,12 @@ interface Changes {
 	public function count(): int;
 
 	/**
-	 * @return array<int, string> Why each post was set aside, by post ID.
+	 * How many were set aside.
 	 */
-	public function failures(): array;
+	public function count_failures(): int;
+
+	/**
+	 * @return array<int, string> Why posts were set aside, by post ID.
+	 */
+	public function failures( int $limit ): array;
 }

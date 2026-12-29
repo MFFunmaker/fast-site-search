@@ -1,6 +1,8 @@
 <?xml version="1.0"?>
 <ruleset name="fast-site-search">
 	<file>.</file>
+	<exclude-pattern>/.benchmark/*</exclude-pattern>
+	<exclude-pattern>/benchmark/*</exclude-pattern>
 	<exclude-pattern>/dist/*</exclude-pattern>
 	<exclude-pattern>/node_modules/*</exclude-pattern>
 	<exclude-pattern>/tests/*</exclude-pattern>

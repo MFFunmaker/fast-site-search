@@ -4,6 +4,8 @@
 #   DB_HOST=127.0.0.1 DB_USER=root DB_PASSWORD=root DB_NAME=wp_test bin/test-site <folder> [WordPress version]
 #   WP_TESTS_PATH=<folder> composer test:wordpress
 #
+# With NETWORK=1 it is a network of sites, for the tests that need one.
+#
 # The database must exist and have "test" in its name, because the tests empty it.
 set -eu
 
@@ -19,6 +21,16 @@ esac
 wp core download --path="$folder" --version="$version" --skip-content
 mkdir -p "$folder/wp-content/plugins" "$folder/wp-content/themes"
 wp config create --path="$folder" --dbhost="$DB_HOST" --dbuser="$DB_USER" --dbpass="$DB_PASSWORD" --dbname="$DB_NAME" --skip-check
-wp core install --path="$folder" --url=http://example.test --title=Test --admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
+
+if [ "${NETWORK:-0}" = 1 ]; then
+	install=multisite-install
+	activate='activate --network'
+else
+	install=install
+	activate=activate
+fi
+
+wp core "$install" --path="$folder" --url=http://example.test --title=Test --admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
 ln -s "$plugin" "$folder/wp-content/plugins/fast-site-search"
-wp plugin activate fast-site-search --path="$folder"
+# shellcheck disable=SC2086
+wp plugin $activate fast-site-search --path="$folder"

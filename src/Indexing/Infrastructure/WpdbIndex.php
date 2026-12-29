@@ -2,216 +2,160 @@
 
 namespace FastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Core\Infrastructure\Database;
 use FastSiteSearch\Indexing\Domain\Entry;
 use FastSiteSearch\Indexing\Domain\Index;
 use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Language\Domain\Trigrams;
-use Throwable;
+use FastSiteSearch\Shared\Infrastructure\Database;
 
-final class WpdbIndex implements Index {
+final readonly class WpdbIndex implements Index {
 
-	/** How many rows one INSERT writes. */
-	private const int ROWS = 2000;
-
-	/** The largest number a SMALLINT column holds. */
-	private const int MOST = 65535;
-
-	/** How many term ids to remember between batches: a build meets the same words again and again. */
-	private const int REMEMBERED = 100_000;
-
-	/** @var array<int|string, int> Ids by term. */
-	private array $term_ids = array();
+	/** The object cache group whose last change is that of the index. */
+	public const string CACHE_GROUP = 'fast-site-search';
 
 	public function __construct(
-		private readonly Database $db,
-		private readonly Tables $tables,
-		private readonly Stemmer $stemmer,
+		private Database $db,
+		private Tables $tables,
+		private IndexTransaction $transaction,
+		private Stemmer $stemmer,
 	) {}
 
-	public function put( array $entries ): void {
-		if ( ! $entries ) {
+	public function apply( array $changes, array $entries ): void {
+		if ( ! $changes ) {
 			return;
 		}
 
-		try {
-			$this->db->transaction(
-				function () use ( $entries ) {
-					$this->forget( array_map( fn ( Entry $entry ) => $entry->post_id, $entries ) );
-					$this->write( $entries );
+		( $this->transaction )(
+			function () use ( $changes, $entries ): void {
+				$this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
+
+				// Last, because a request that notes one of these posts meanwhile waits from here on.
+				foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
+					$this->db->run(
+						'DELETE FROM %i WHERE ' . implode( ' OR ', array_fill( 0, count( $chunk ), '(post_id = %d AND revision = %d)' ) ),
+						array( $this->tables->changes, ...array_merge( ...array_map( null, array_keys( $chunk ), $chunk ) ) )
+					);
 				}
-			);
-		} catch ( Throwable $error ) {
-			// The ids of terms this batch added went with it.
-			$this->term_ids = array();
-			throw $error;
-		}
-	}
-
-	public function remove( array $post_ids ): void {
-		if ( $post_ids ) {
-			$this->db->transaction( fn () => $this->forget( $post_ids ) );
-		}
-	}
-
-	public function settle(): void {
-		$this->db->run(
-			"UPDATE {$this->tables->terms} t
-			LEFT JOIN ( SELECT term_id, COUNT(DISTINCT post_id) AS posts FROM {$this->tables->postings} GROUP BY term_id ) c ON c.term_id = t.id
-			SET t.posts = COALESCE( c.posts, 0 )"
+			}
 		);
-		$this->db->rows( "ANALYZE TABLE {$this->tables->terms}, {$this->tables->trigrams}, {$this->tables->postings}, {$this->tables->entries}" );
 
-		update_option( Tables::READY_OPTION, '1', true );
+		wp_cache_set_last_changed( self::CACHE_GROUP );
+	}
+
+	public function posts(): int {
+		return (int) $this->db->value( 'SELECT SUM( posts ) FROM %i', array( $this->tables->kinds ) );
 	}
 
 	/**
-	 * @param list<int> $post_ids
+	 * @param non-empty-list<int> $post_ids
+	 * @param array<int, Entry>   $entries  By post.
 	 */
-	private function forget( array $post_ids ): void {
-		$ids = $this->db->column( "SELECT post_id FROM {$this->tables->entries} WHERE post_id IN ({$this->db->ids( $post_ids )})" );
+	private function replace( array $post_ids, array $entries ): void {
+		$catalog  = new Catalog( $this->db, $this->tables );
+		$stored   = $this->stored( $post_ids );
+		$gone     = array();
+		$rows     = array();
+		$postings = array();
+		$counts   = array();
 
-		if ( ! $ids ) {
-			return;
+		foreach ( $post_ids as $post_id ) {
+			$before = $stored[ $post_id ] ?? null;
+			$after  = $entries[ $post_id ] ?? null;
+
+			if ( $before && $after && bin2hex( $before['fingerprint'] ) === $after->fingerprint ) {
+				$this->db->run( 'UPDATE %i SET modified = %s WHERE post_id = %d', array( $this->tables->posts, $after->modified, $post_id ) );
+				continue;
+			}
+
+			if ( $before ) {
+				$catalog->count( (int) $before['kind_id'], PackedEntry::lengths( $before['lengths'] ), -1 );
+
+				foreach ( PackedEntry::terms( $before['terms'] ) as $term ) {
+					$postings[ $term ][ $post_id ] = '';
+					$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) - 1;
+				}
+			}
+
+			if ( $after ) {
+				$entry  = PackedEntry::of( $after, $catalog );
+				$rows[] = $entry->row();
+				$catalog->count( $entry->kind, $entry->lengths, 1 );
+
+				foreach ( $entry->postings as $term => $of_post ) {
+					$postings[ $term ][ $post_id ] = $of_post;
+					$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) + 1;
+				}
+			} elseif ( $before ) {
+				$gone[] = $post_id;
+			}
 		}
 
-		$ids = $this->db->ids( $ids );
+		( new Blocks( $this->db, $this->tables->postings ) )->change( $postings );
+		$this->count_terms( array_filter( $counts ) );
+		PackedEntry::save( $rows, $this->db, $this->tables->posts );
 
-		$this->db->run(
-			"UPDATE {$this->tables->fields} f
-			JOIN (
-				SELECT field_id, COUNT(*) AS posts, SUM( length ) AS length
-				FROM ( SELECT field_id, post_id, MAX( length ) AS length FROM {$this->tables->postings} WHERE post_id IN ($ids) GROUP BY field_id, post_id ) AS one
-				GROUP BY field_id
-			) AS gone ON gone.field_id = f.id
-			SET f.posts = f.posts - gone.posts, f.length = f.length - gone.length"
+		if ( $gone ) {
+			$this->db->run( 'DELETE FROM %i WHERE post_id IN (' . Database::marks( $gone, '%d' ) . ')', array( $this->tables->posts, ...$gone ) );
+		}
+
+		$catalog->save();
+	}
+
+	/**
+	 * @param non-empty-list<int> $post_ids
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	private function stored( array $post_ids ): array {
+		return array_column(
+			$this->db->rows(
+				'SELECT post_id, kind_id, fingerprint, lengths, terms FROM %i WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ')',
+				array( $this->tables->posts, ...$post_ids )
+			),
+			null,
+			'post_id'
 		);
-		$this->db->run( "DELETE FROM {$this->tables->postings} WHERE post_id IN ($ids)" );
-		$this->db->run( "DELETE FROM {$this->tables->entries} WHERE post_id IN ($ids)" );
 	}
 
 	/**
-	 * @param non-empty-list<Entry> $entries
+	 * @param array<int|string, int> $counts In how many more or fewer posts each term is.
 	 */
-	private function write( array $entries ): void {
-		$term_ids  = $this->term_ids( $entries );
-		$field_ids = $this->field_ids( $entries );
-		$postings  = array();
-		$totals    = array();
+	private function count_terms( array $counts ): void {
+		$new  = array();
+		$gone = array();
 
-		foreach ( $entries as $entry ) {
-			foreach ( $entry->counts as $field => $counts ) {
-				$field_id = $field_ids[ $field ];
-				$length   = min( self::MOST, array_sum( $counts ) );
-
-				$totals[ $field_id ]['posts']  = ( $totals[ $field_id ]['posts'] ?? 0 ) + 1;
-				$totals[ $field_id ]['length'] = ( $totals[ $field_id ]['length'] ?? 0 ) + $length;
-
-				foreach ( $counts as $term => $count ) {
-					$postings[] = array( $term_ids[ $term ], $entry->post_id, $field_id, min( self::MOST, $count ), $length );
-				}
-			}
-		}
-
-		// InnoDB writes rows fastest in primary key order.
-		sort( $postings );
-
-		$this->insert( $this->tables->entries, 'post_id, post_type', array_map( fn ( Entry $entry ) => $entry->post_id . ',' . $this->db->string( $entry->post_type ), $entries ) );
-		$this->insert( $this->tables->postings, 'term_id, post_id, field_id, frequency, length', array_map( fn ( array $row ) => implode( ',', $row ), $postings ) );
-
-		foreach ( $totals as $field_id => $total ) {
-			$this->db->run( "UPDATE {$this->tables->fields} SET posts = posts + {$total['posts']}, length = length + {$total['length']} WHERE id = $field_id" );
-		}
-	}
-
-	/**
-	 * The ids of all terms in the entries, adding those that are new to the site.
-	 *
-	 * @param non-empty-list<Entry> $entries
-	 *
-	 * @return array<int|string, int>
-	 */
-	private function term_ids( array $entries ): array {
-		$terms = array();
-
-		foreach ( $entries as $entry ) {
-			foreach ( $entry->counts as $counts ) {
-				$terms += $counts;
-			}
-		}
-
-		if ( count( $this->term_ids ) > self::REMEMBERED ) {
-			$this->term_ids = array();
-		}
-
-		$this->remember( array_keys( array_diff_key( $terms, $this->term_ids ) ) );
-
-		$new = array_keys( array_diff_key( $terms, $this->term_ids ) );
-
-		if ( $new ) {
-			$this->insert(
-				$this->tables->terms,
-				'term, stem',
-				array_map( fn ( int|string $term ) => $this->db->string( $term ) . ',' . $this->db->string( $this->stemmer->stem( (string) $term ) ), $new ),
+		foreach ( array_chunk( $counts, 1000, true ) as $chunk ) {
+			$terms  = array_map( strval( ... ), array_keys( $chunk ) );
+			$before = array_column(
+				$this->db->rows( 'SELECT term, posts FROM %i WHERE term IN (' . Database::marks( $terms, '%s' ) . ')', array( $this->tables->terms, ...$terms ) ),
+				'posts',
+				'term'
 			);
-			$this->remember( $new );
+			$rows   = array();
+			$unused = array();
 
-			$trigrams = array();
+			foreach ( $terms as $term ) {
+				$posts = ( $before[ $term ] ?? 0 ) + $chunk[ $term ];
 
-			foreach ( $new as $term ) {
-				$length = mb_strlen( (string) $term );
+				if ( $posts <= 0 ) {
+					$unused[] = $term;
+					continue;
+				}
 
-				foreach ( Trigrams::of( (string) $term ) as $trigram ) {
-					$trigrams[] = $this->db->string( $trigram ) . ",$length," . $this->term_ids[ $term ];
+				$rows[] = array( $term, $this->stemmer->stem( $term ), $posts );
+
+				if ( ! isset( $before[ $term ] ) ) {
+					$new[] = $term;
 				}
 			}
 
-			sort( $trigrams );
-			$this->insert( $this->tables->trigrams, 'trigram, length, term_id', $trigrams );
-		}
+			$this->db->insert( 'INSERT INTO %i (term, stem, posts)', array( $this->tables->terms ), '(%s,%s,%d)', $rows, 'ON DUPLICATE KEY UPDATE posts = VALUES( posts )' );
 
-		// A search skips terms without posts, so one that is used again must not wait for settle().
-		$this->db->run( "UPDATE {$this->tables->terms} SET posts = 1 WHERE posts = 0 AND id IN ({$this->db->ids( array_intersect_key( $this->term_ids, $terms ) )})" );
-
-		return $this->term_ids;
-	}
-
-	/**
-	 * @param list<int|string> $terms
-	 */
-	private function remember( array $terms ): void {
-		foreach ( array_chunk( $terms, self::ROWS ) as $chunk ) {
-			foreach ( $this->db->rows( "SELECT id, term FROM {$this->tables->terms} WHERE term IN ({$this->db->strings( $chunk )})" ) as $row ) {
-				$this->term_ids[ $row['term'] ] = (int) $row['id'];
+			if ( $unused ) {
+				$this->db->run( 'DELETE FROM %i WHERE term IN (' . Database::marks( $unused, '%s' ) . ')', array( $this->tables->terms, ...$unused ) );
+				array_push( $gone, ...$unused );
 			}
 		}
-	}
 
-	/**
-	 * @param non-empty-list<Entry> $entries
-	 *
-	 * @return array<string, int>
-	 */
-	private function field_ids( array $entries ): array {
-		$names = array_keys( array_merge( ...array_map( fn ( Entry $entry ) => $entry->counts, $entries ) ) );
-		$sql   = "SELECT id, name FROM {$this->tables->fields} WHERE name IN ({$this->db->strings( $names )})";
-		$ids   = array_column( $this->db->rows( $sql ), 'id', 'name' );
-		$new   = array_diff( $names, array_keys( $ids ) );
-
-		if ( $new ) {
-			$this->insert( $this->tables->fields, 'name', array_map( $this->db->string( ... ), $new ) );
-			$ids = array_column( $this->db->rows( $sql ), 'id', 'name' );
-		}
-
-		return array_map( intval( ... ), $ids );
-	}
-
-	/**
-	 * @param array<string> $rows Each row's values, ready for SQL.
-	 */
-	private function insert( string $table, string $columns, array $rows ): void {
-		foreach ( array_chunk( $rows, self::ROWS ) as $chunk ) {
-			$this->db->run( "INSERT INTO $table ($columns) VALUES (" . implode( '),(', $chunk ) . ')' );
-		}
+		( new NearbyWords( $this->db, $this->tables->nearby ) )->change( $new, $gone );
 	}
 }

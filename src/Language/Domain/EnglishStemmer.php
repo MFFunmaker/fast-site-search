@@ -9,8 +9,14 @@ namespace FastSiteSearch\Language\Domain;
  *
  * The steps have the paper's numbers. A word's "measure" is how often a vowel is followed by a consonant in it, roughly
  * its number of syllables: a suffix is removed only when enough of the word is left.
+ *
+ * Porter's later algorithm, "English" or Porter 2, was tried as well. Over four collections of judged searches it ranked
+ * no better, so the smaller one stayed.
  */
 final readonly class EnglishStemmer implements Stemmer {
+
+	/** They look like plurals and are not: "news" is not more than one "new". */
+	private const array AS_THEY_ARE = array( 'andes', 'atlas', 'aws', 'bias', 'cosmos', 'gas', 'howe', 'ios', 'lens', 'news' );
 
 	/** Longer suffixes come before the ones they end in. */
 	private const array STEP_2 = array(
@@ -34,7 +40,6 @@ final readonly class EnglishStemmer implements Stemmer {
 		'aliti'   => 'al',
 		'iviti'   => 'ive',
 		'biliti'  => 'ble',
-		'logi'    => 'log',
 	);
 
 	private const array STEP_3 = array(
@@ -70,13 +75,18 @@ final readonly class EnglishStemmer implements Stemmer {
 		'ize',
 	);
 
+	public function name(): string {
+		return 'english-2';
+	}
+
 	public function stem( string $term ): string {
-		if ( strlen( $term ) < 3 || ! ctype_lower( $term ) ) {
+		if ( strlen( $term ) < 3 || preg_match( '/[^a-z]/', $term ) || in_array( $term, self::AS_THEY_ARE, true ) ) {
 			return $term;
 		}
 
 		$word = $this->step_1( $term );
-		$word = $this->replace_suffix( $word, self::STEP_2 );
+		// Porter's own rule leaves "biology" and "biological" apart, because "bio" is too short for it.
+		$word = str_ends_with( $word, 'logi' ) && $this->has_vowel( substr( $word, 0, -4 ) ) ? substr( $word, 0, -1 ) : $this->replace_suffix( $word, self::STEP_2 );
 		$word = $this->replace_suffix( $word, self::STEP_3 );
 		$word = $this->step_4( $word );
 

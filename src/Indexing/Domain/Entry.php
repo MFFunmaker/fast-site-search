@@ -2,6 +2,7 @@
 
 namespace FastSiteSearch\Indexing\Domain;
 
+use FastSiteSearch\Language\Domain\TermCounts;
 use FastSiteSearch\Language\Domain\Tokenizer;
 
 /**
@@ -10,18 +11,29 @@ use FastSiteSearch\Language\Domain\Tokenizer;
 final readonly class Entry {
 
 	/**
-	 * @param array<string, non-empty-array<int|string, int>> $counts Occurrences by field, then by term. PHP turns a
-	 *     term such as "1911" into an integer key.
+	 * @param array<string, TermCounts> $fields      By name, those with any text.
+	 * @param string                    $fingerprint The same as before when nothing in the entry has changed.
 	 */
 	private function __construct(
 		public int $post_id,
-		public string $post_type,
-		public array $counts,
+		public string $type,
+		public string $status,
+		public string $modified,
+		public array $fields,
+		public string $fingerprint,
 	) {}
 
 	public static function of( Document $document, Tokenizer $tokenizer ): self {
-		$counts = array_map( fn ( string $text ) => array_count_values( $tokenizer->terms( $text ) ), $document->fields );
+		$fields = array_filter( array_map( $tokenizer->count( ... ), $document->fields ), fn ( TermCounts $terms ) => $terms->length > 0 );
+		$prints = array_map( fn ( TermCounts $terms ) => array( $terms->length, $terms->counts ), $fields );
 
-		return new self( $document->post_id, $document->post_type, array_filter( $counts ) );
+		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, md5( serialize( array( $document->type, $document->status, $prints ) ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the fingerprint. It is never unserialized.
+	}
+
+	/**
+	 * About how much work it is to index.
+	 */
+	public function size(): int {
+		return array_sum( array_map( fn ( TermCounts $terms ) => count( $terms->counts ), $this->fields ) );
 	}
 }

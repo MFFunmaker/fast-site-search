@@ -2,121 +2,185 @@
 
 namespace FastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Core\Infrastructure\Database;
+use FastSiteSearch\Indexing\Domain\Corpus;
 use FastSiteSearch\Indexing\Domain\Document;
 use FastSiteSearch\Indexing\Domain\Documents;
 use FastSiteSearch\Indexing\Domain\Field;
+use FastSiteSearch\Shared\Infrastructure\Database;
 use wpdb;
 
 /**
- * Reads many posts in three queries, without filling WordPress's object cache with them.
+ * Reads many posts with a few queries, and without filling WordPress's object cache.
  */
 final readonly class WpdbDocuments implements Documents {
+
+	/** So much text is read at once at most, or a few very long posts would take all memory. */
+	private const int MOST_BYTES = 2_000_000;
+
+	private SearchablePosts $searchable;
 
 	public function __construct(
 		private Database $db,
 		private wpdb $wpdb,
-		private SearchablePosts $searchable,
-	) {}
+		private Corpus $corpus,
+		private PostText $text,
+	) {
+		$this->searchable = new SearchablePosts( $corpus );
+	}
 
-	public function read( array $post_ids ): array {
-		$posts = $this->db->rows(
-			"SELECT p.ID, p.post_type, p.post_title, p.post_content, p.post_excerpt, u.display_name
-			FROM {$this->wpdb->posts} p LEFT JOIN {$this->wpdb->users} u ON u.ID = p.post_author
-			WHERE p.ID IN ({$this->db->ids( $post_ids )}) AND {$this->searchable->condition( 'p' )}"
+	public function read( array $post_ids ): iterable {
+		$sizes = $post_ids ? array_column(
+			$this->db->rows(
+				'SELECT p.ID, LENGTH( p.post_content ) AS size FROM %i p WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
+				array( $this->wpdb->posts, ...$post_ids, ...$this->searchable->values )
+			),
+			'size',
+			'ID'
+		) : array();
+
+		/**
+		 * Filters which of some posts are indexed. Leave out those that no search should find.
+		 *
+		 * A post is only looked at again when it changes. If something else decides this, do_action(
+		 * 'fast_site_search_reindex', $post_ids ) has the posts looked at.
+		 *
+		 * @param list<int> $post_ids Posts that every visitor may read, of the types that are indexed.
+		 */
+		$wanted = (array) apply_filters( 'fast_site_search_post_ids', array_keys( $sizes ) );
+		$sizes  = array_intersect_key( $sizes, array_flip( array_map( intval( ... ), $wanted ) ) );
+		$group  = array();
+		$size   = 0;
+
+		foreach ( $sizes as $post_id => $bytes ) {
+			if ( $group && $size + $bytes > self::MOST_BYTES ) {
+				yield from $this->read_together( $group );
+				$group = array();
+				$size  = 0;
+			}
+
+			$group[] = $post_id;
+			$size   += $bytes;
+		}
+
+		if ( $group ) {
+			yield from $this->read_together( $group );
+		}
+	}
+
+	public function after( int $post_id, int $limit ): array {
+		return array_map(
+			intval( ... ),
+			$this->db->column(
+				"SELECT p.ID FROM %i p FORCE INDEX (PRIMARY) WHERE p.ID > %d AND {$this->searchable->condition} ORDER BY p.ID LIMIT %d",
+				array( $this->wpdb->posts, $post_id, ...$this->searchable->values, $limit )
+			)
 		);
+	}
 
-		if ( ! $posts ) {
-			return array();
-		}
-
-		$found     = array_map( intval( ... ), array_column( $posts, 'ID' ) );
-		$more      = array_replace_recursive( $this->taxonomy_terms( $found ), $this->meta( $found ) );
-		$documents = array();
-
-		foreach ( $posts as $post ) {
-			$id     = (int) $post['ID'];
-			$fields = array(
-				Field::TITLE   => $this->text( $post['post_title'] ),
-				Field::CONTENT => $this->text( $post['post_content'] ),
-				Field::EXCERPT => $this->text( $post['post_excerpt'] ),
-				Field::AUTHOR  => (string) $post['display_name'],
-				...$more[ $id ] ?? array(),
-			);
-
-			/**
-			 * Filters the text indexed for a post. Add a field of your own, or change what a field holds.
-			 *
-			 * @param array<string, string> $fields  Plain text by field name: title, content, excerpt, author, meta:<key>
-			 *     and taxonomy:<name>.
-			 * @param int                   $post_id The post.
-			 */
-			$fields = (array) apply_filters( 'fast_site_search_fields', $fields, $id );
-
-			$documents[] = new Document( $id, $post['post_type'], array_map( strval( ... ), $fields ) );
-		}
-
-		return $documents;
+	public function count(): int {
+		return (int) $this->db->value( "SELECT COUNT(*) FROM %i p WHERE {$this->searchable->condition}", array( $this->wpdb->posts, ...$this->searchable->values ) );
 	}
 
 	/**
-	 * @param list<int> $post_ids
+	 * @param non-empty-list<int> $post_ids
+	 *
+	 * @return iterable<Document>
+	 */
+	private function read_together( array $post_ids ): iterable {
+		$posts = $this->db->rows(
+			'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, u.display_name
+			FROM %i p LEFT JOIN %i u ON u.ID = p.post_author
+			WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
+			array( $this->wpdb->posts, $this->wpdb->users, ...$post_ids, ...$this->searchable->values )
+		);
+
+		$fields = array_replace_recursive( array_fill_keys( $post_ids, array() ), $this->taxonomy_terms( $post_ids ), $this->meta( $post_ids ) );
+
+		/**
+		 * Filters text to index beside what WordPress has of some posts. With this a plugin can load its own data for all
+		 * of them at once.
+		 *
+		 * @param array<int, array<string, string>> $fields   HTML or plain text by post ID and field name.
+		 * @param list<int>                         $post_ids The posts.
+		 */
+		$fields = (array) apply_filters( 'fast_site_search_batch_fields', $fields, $post_ids );
+
+		foreach ( $posts as $post ) {
+			$id   = (int) $post['ID'];
+			$text = array(
+				Field::TITLE   => $post['post_title'],
+				Field::CONTENT => $post['post_content'],
+				Field::EXCERPT => $post['post_excerpt'],
+				Field::AUTHOR  => (string) $post['display_name'],
+				...(array) ( $fields[ $id ] ?? array() ),
+			);
+
+			/**
+			 * Filters the text to index for a post. Add a field of your own, or change what a field holds.
+			 *
+			 * @param array<string, string> $text    HTML or plain text by field name: title, content, excerpt, author,
+			 *     meta:<key> and taxonomy:<name>.
+			 * @param int                   $post_id The post.
+			 */
+			$text = array_filter( (array) apply_filters( 'fast_site_search_fields', $text, $id ), is_scalar( ... ) );
+
+			yield new Document( $id, $post['post_type'], $post['post_status'], $post['post_modified'], array_map( fn ( mixed $html ) => $this->text->of( (string) $html ), $text ) );
+		}
+	}
+
+	/**
+	 * @param non-empty-list<int> $post_ids
 	 *
 	 * @return array<int, array<string, string>> Term names by post and field.
 	 */
 	private function taxonomy_terms( array $post_ids ): array {
-		$fields = array();
-
-		foreach ( $this->db->rows(
-			"SELECT r.object_id, x.taxonomy, t.name FROM {$this->wpdb->term_relationships} r
-			JOIN {$this->wpdb->term_taxonomy} x ON x.term_taxonomy_id = r.term_taxonomy_id
-			JOIN {$this->wpdb->terms} t ON t.term_id = x.term_id
-			WHERE r.object_id IN ({$this->db->ids( $post_ids )}) AND x.taxonomy IN ({$this->db->strings( $this->searchable->taxonomies() )})"
-		) as $row ) {
-			$text = &$fields[ (int) $row['object_id'] ][ Field::taxonomy( $row['taxonomy'] ) ];
-			$text = trim( $text . ' ' . $this->text( $row['name'] ) );
-			unset( $text );
-		}
-
-		return $fields;
+		return $this->corpus->taxonomies ? self::joined(
+			$this->db->rows(
+				'SELECT r.object_id AS post_id, x.taxonomy AS name, t.name AS text FROM %i r
+				JOIN %i x ON x.term_taxonomy_id = r.term_taxonomy_id
+				JOIN %i t ON t.term_id = x.term_id
+				WHERE r.object_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND x.taxonomy IN (' . Database::marks( $this->corpus->taxonomies, '%s' ) . ')
+				ORDER BY r.object_id, r.term_order, t.term_id',
+				array( $this->wpdb->term_relationships, $this->wpdb->term_taxonomy, $this->wpdb->terms, ...$post_ids, ...$this->corpus->taxonomies )
+			),
+			Field::taxonomy( ... )
+		) : array();
 	}
 
 	/**
-	 * @param list<int> $post_ids
+	 * @param non-empty-list<int> $post_ids
 	 *
 	 * @return array<int, array<string, string>> Custom fields by post and field.
 	 */
 	private function meta( array $post_ids ): array {
-		$fields = array();
-		$keys   = $this->searchable->meta_keys();
-
-		foreach ( $keys ? $this->db->rows(
-			"SELECT post_id, meta_key, meta_value FROM {$this->wpdb->postmeta}
-			WHERE post_id IN ({$this->db->ids( $post_ids )}) AND meta_key IN ({$this->db->strings( $keys )})"
-		) : array() as $row ) {
-			// A serialized value is data for a program. The plugin that wrote it can add its text with the filter above.
-			if ( ! is_serialized( $row['meta_value'] ) ) {
-				$text = &$fields[ (int) $row['post_id'] ][ Field::meta( $row['meta_key'] ) ];
-				$text = trim( $text . ' ' . $this->text( $row['meta_value'] ) );
-				unset( $text );
-			}
+		if ( ! $this->corpus->meta_keys ) {
+			return array();
 		}
 
-		return $fields;
+		$rows = $this->db->rows(
+			'SELECT post_id, meta_key AS name, meta_value AS text FROM %i
+			WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $this->corpus->meta_keys, '%s' ) . ')
+			ORDER BY meta_id',
+			array( $this->wpdb->postmeta, ...$post_ids, ...$this->corpus->meta_keys )
+		);
+
+		// A serialized value is data for a program. The plugin that wrote it can add its text with a filter.
+		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'] ) ), Field::meta( ... ) );
 	}
 
 	/**
-	 * The words a reader sees. Shortcodes lose their tags but keep what is between them, which page builders need.
+	 * @param array<array{post_id: string, name: string, text: string|null}> $rows
+	 * @param callable(string): string                                       $field Makes the field's name.
+	 *
+	 * @return array<int, array<string, string>>
 	 */
-	private function text( ?string $html ): string {
-		$html = (string) $html;
+	private static function joined( array $rows, callable $field ): array {
+		$fields = array();
 
-		if ( str_contains( $html, '[' ) && $GLOBALS['shortcode_tags'] ) {
-			$names = implode( '|', array_map( preg_quote( ... ), array_keys( $GLOBALS['shortcode_tags'] ) ) );
-			$html  = preg_replace( "~\[/?(?:$names)(?![\w-])[^\]]*\]~", ' ', $html ) ?? $html;
+		foreach ( $rows as $row ) {
+			$fields[ (int) $row['post_id'] ][ $field( $row['name'] ) ][] = $row['text'];
 		}
 
-		// Tags become spaces, so the words of two table cells don't run together.
-		return html_entity_decode( wp_strip_all_tags( str_replace( '<', ' <', $html ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		return array_map( fn ( array $of_post ) => array_map( fn ( array $texts ) => implode( ' ', $texts ), $of_post ), $fields );
 	}
 }

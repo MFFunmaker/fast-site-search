@@ -12,57 +12,121 @@ final readonly class Tokenizer {
 	public const int LONGEST = 64;
 
 	/** "a-b-c-d-e" is a list or an address, not a word with several spellings. */
-	private const int MOST_JOINED = 4;
+	private const int MOST_PARTS = 4;
+
+	/** "3006" is another way to write "30-06", but "32" is not one of "3-2". */
+	private const int SHORTEST_JOINED_NUMBER = 4;
 
 	/** Scripts written without spaces between words. */
 	private const string UNSPACED = '\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}';
 
-	public function __construct(
-		private AccentFolder $accents,
-	) {}
+	/** Articles and pronouns that lose their vowel before another: "l'homme" is "le homme". */
+	private const array ELISIONS = array(
+		'fr' => '[cdjlmnst]|qu|jusqu|lorsqu|puisqu|quoiqu',
+		'it' => '[cdlmnstv]|un|gl|all|coll|dall|dell|nell|sull|quell|quest',
+		'ca' => '[dlmnst]',
+	);
+
+	/** Letters that many people write in either of two ways. */
+	private const array SAME_LETTERS = array(
+		'ά' => 'α',
+		'έ' => 'ε',
+		'ή' => 'η',
+		'ί' => 'ι',
+		'ϊ' => 'ι',
+		'ΐ' => 'ι',
+		'ό' => 'ο',
+		'ύ' => 'υ',
+		'ϋ' => 'υ',
+		'ΰ' => 'υ',
+		'ώ' => 'ω',
+		'ς' => 'σ',
+		'أ' => 'ا',
+		'إ' => 'ا',
+		'آ' => 'ا',
+		'ى' => 'ي',
+		'ة' => 'ه',
+		'‐' => '-',
+		'‑' => '-',
+	);
 
 	/**
-	 * @return list<string> Every term to index, in order, repeats included.
+	 * Accents and vowel signs that are often left out, in Latin, Greek, Cyrillic, Hebrew and Arabic, and characters that
+	 * are not seen. In other scripts the signs are part of the word.
 	 */
-	public function terms( string $text ): array {
-		$terms = array();
+	private const string UNWRITTEN = '/[\x{0300}-\x{036F}\x{0591}-\x{05BD}\x{05BF}\x{05C1}\x{05C2}\x{05C4}\x{05C5}\x{05C7}\x{0640}\x{064B}-\x{065F}\x{0670}\x{00AD}\x{200C}\x{200D}\x{2060}\x{FEFF}]/u';
 
-		foreach ( $this->words( $text ) as $word ) {
-			foreach ( $word->terms as $term ) {
-				$terms[] = $term;
-			}
+	/** @var array<string, string> Regular expressions and what to put in place of what they find. */
+	private array $rules;
 
-			if ( $word->joined !== null ) {
-				$terms[] = $word->joined;
-			}
-		}
+	public function __construct(
+		private AccentFolder $accents,
+		string $locale = 'en_US',
+	) {
+		$elisions = self::ELISIONS[ substr( $locale, 0, 2 ) ] ?? null;
 
-		return $terms;
+		$this->rules = array(
+			...( $elisions ? array( "/(?<![\p{L}\p{N}])(?:$elisions)['’ʼ](?=\p{L})/u" => ' ' ) : array() ),
+			// "Browning's" is "browning", and "don't" is "dont".
+			"/['’ʼ]s\b/u"                 => '',
+			"/(?<=\p{L})['’ʼ](?=\p{L})/u" => '',
+			// "1,500" is "1500".
+			'/(?<=\d),(?=\d{3}(?!\d))/'   => '',
+		);
 	}
 
 	/**
+	 * Names these exact rules. An index made with other rules has other terms, and has to be made again.
+	 */
+	public function name(): string {
+		return 'words-2';
+	}
+
+	/**
+	 * Every term under which a text can be found.
+	 */
+	public function count( string $text ): TermCounts {
+		$counts = array();
+		$length = 0;
+
+		foreach ( $this->written_words( $text ) as $written ) {
+			// Most words are like this, and need no more work.
+			if ( ! preg_match( '/[^a-z0-9]/', $written ) ) {
+				$groups = array( new Word( array( $written ) ) );
+			} else {
+				$groups = $this->split( $written, false );
+			}
+
+			foreach ( $groups as $word ) {
+				foreach ( $word->terms as $term ) {
+					if ( $this->is_word_length( $term ) ) {
+						$counts[ $term ] = ( $counts[ $term ] ?? 0 ) + 1;
+						++$length;
+					}
+				}
+
+				if ( $word->whole !== null && $this->is_word_length( $word->whole ) ) {
+					$counts[ $word->whole ] = ( $counts[ $word->whole ] ?? 0 ) + 1;
+				}
+			}
+		}
+
+		return new TermCounts( $counts, $length );
+	}
+
+	/**
+	 * What to look for when this is searched.
+	 *
 	 * @return list<Word>
 	 */
 	public function words( string $text ): array {
-		$text = mb_strtolower( $this->accents->fold( mb_scrub( $text ) ) );
-		// "Browning's" is "browning", and "don't" is "dont".
-		$text  = preg_replace( array( "/['’ʼ]s\b/u", "/(?<=\p{L})['’ʼ](?=\p{L})/u" ), '', $text );
 		$words = array();
 
-		preg_match_all( '~[\p{L}\p{N}\p{M}]+(?:[-_./][\p{L}\p{N}\p{M}]+)*~u', $text, $matches );
-
-		foreach ( $matches[0] as $written ) {
-			$parts = preg_split( '~[-_./]~', $written );
-			$terms = array();
-
-			foreach ( $parts as $part ) {
-				array_push( $terms, ...$this->split_unspaced( $part ) );
-			}
-
-			$terms = array_values( array_filter( $terms, $this->is_word_length( ... ) ) );
-
-			if ( $terms ) {
-				$words[] = new Word( $terms, $this->joined( $written, $parts ) );
+		foreach ( $this->written_words( $text ) as $written ) {
+			foreach ( $this->split( $written, true ) as $word ) {
+				if ( ! array_filter( $word->terms, fn ( string $term ) => ! $this->is_word_length( $term ) ) ) {
+					$words[] = $word;
+				}
 			}
 		}
 
@@ -70,50 +134,115 @@ final readonly class Tokenizer {
 	}
 
 	/**
-	 * @param list<string> $parts
+	 * @return list<string> Letters and digits, with single - _ . / between them.
 	 */
-	private function joined( string $written, array $parts ): ?string {
-		if ( count( $parts ) < 2 || count( $parts ) > self::MOST_JOINED ) {
-			return null;
+	private function written_words( string $text ): array {
+		$text = mb_strtolower( $this->accents->fold( mb_scrub( $text ) ) );
+
+		if ( preg_match( '/[^\x00-\x7F]/', $text ) ) {
+			$text = strtr( preg_replace( self::UNWRITTEN, '', $text ), self::SAME_LETTERS );
 		}
 
-		// "3.5" and "12/70" are one thing, but "end.Next" and "and/or" are two words.
-		if ( preg_match( '~[./]~', $written ) && ! preg_match( '/\d/', $written ) ) {
-			return null;
-		}
+		$text = preg_replace( array_keys( $this->rules ), array_values( $this->rules ), $text );
 
-		$joined = implode( '', $parts );
+		preg_match_all( '~[\p{L}\p{N}\p{M}]+(?:[-_./][\p{L}\p{N}\p{M}]+)*~u', $text, $matches );
 
-		return $this->is_word_length( $joined ) ? $joined : null;
+		return $matches[0];
 	}
 
 	/**
-	 * Without spaces nothing shows where a word ends, so such text becomes every two characters in a row.
-	 *
-	 * @return list<string>
+	 * @return list<Word> More than one when the punctuation separates words: "and/or".
 	 */
-	private function split_unspaced( string $part ): array {
-		if ( ! preg_match( '/[' . self::UNSPACED . ']/u', $part ) ) {
-			return array( $part );
+	private function split( string $written, bool $is_search ): array {
+		$parts = preg_split( '/[-_]/', $written );
+		$words = array();
+
+		foreach ( $parts as $part ) {
+			array_push( $words, ...$this->split_part( $part, $is_search ) );
 		}
 
-		preg_match_all( '/[' . self::UNSPACED . ']+|[^' . self::UNSPACED . ']+/u', $part, $runs );
-		$terms = array();
+		$is_one_word = count( $parts ) > 1 && count( $parts ) <= self::MOST_PARTS && count( $words ) === count( $parts )
+			&& ! preg_match( '/[' . self::UNSPACED . ']/u', $written );
+
+		if ( ! $is_one_word ) {
+			return $words;
+		}
+
+		$whole  = implode( '', $parts );
+		$number = strlen( $whole ) < self::SHORTEST_JOINED_NUMBER && ! preg_match( '/\D/', $whole );
+
+		return array( new Word( $parts, $number ? $written : $whole, $number ) );
+	}
+
+	/**
+	 * @return list<Word>
+	 */
+	private function split_part( string $part, bool $is_search ): array {
+		// "3.5" and "3.5mm" have one meaning, and neither 3 nor 5 is part of it.
+		if ( preg_match( '~^\d+\.\d+\p{L}*$~u', $part ) ) {
+			return array( new Word( array( $part ) ) );
+		}
+
+		// "5.56/223" are two numbers, and the first one has a decimal point.
+		$pieces = preg_split( preg_match( '~^\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)+$~', $part ) ? '~/~' : '~[./]~', $part );
+
+		// "12/70" and "2.0.1" are one thing with parts, but "end.next" and "example.com/2026" are separate words.
+		if ( count( $pieces ) > 1 && count( $pieces ) <= self::MOST_PARTS && ! preg_match( '~(?<!\d)[./]|[./](?!\d)~', $part ) ) {
+			return array( new Word( $pieces, $part, true ) );
+		}
+
+		$words = array();
+
+		foreach ( $pieces as $piece ) {
+			array_push( $words, ...$this->split_unspaced( $piece, $is_search ) );
+		}
+
+		return $words;
+	}
+
+	/**
+	 * Without spaces nothing shows where a word ends, so such text becomes every two characters in a row. The last one is
+	 * also indexed alone, so that every character starts some term and can be found by itself.
+	 *
+	 * @return list<Word>
+	 */
+	private function split_unspaced( string $piece, bool $is_search ): array {
+		if ( ! preg_match( '/[' . self::UNSPACED . ']/u', $piece ) ) {
+			return array( new Word( array( $piece ) ) );
+		}
+
+		preg_match_all( '/[' . self::UNSPACED . '\p{M}]+|[^' . self::UNSPACED . ']+/u', $piece, $runs );
+		$words = array();
 
 		foreach ( $runs[0] as $run ) {
-			$letters = mb_str_split( $run );
-
-			if ( count( $letters ) < 3 || ! preg_match( '/^[' . self::UNSPACED . ']/u', $run ) ) {
-				$terms[] = $run;
+			if ( ! preg_match( '/^[' . self::UNSPACED . '\p{M}]/u', $run ) ) {
+				$words[] = new Word( array( $run ) );
 				continue;
 			}
 
-			for ( $i = 0, $last = count( $letters ) - 1; $i < $last; $i++ ) {
-				$terms[] = $letters[ $i ] . $letters[ $i + 1 ];
+			// With its vowel and tone marks, a letter is one character to its readers.
+			preg_match_all( '/\X/u', $run, $matches );
+			$characters = $matches[0];
+			$last       = count( $characters ) - 1;
+
+			if ( $is_search && $last === 0 ) {
+				$words[] = new Word( $characters, is_start: true );
+				continue;
+			}
+
+			// A search needs only as many pairs as cover all of it.
+			for ( $i = 0; $i < $last; $i += $is_search ? 2 : 1 ) {
+				$words[] = new Word( array( $characters[ $i ] . $characters[ $i + 1 ] ) );
+			}
+
+			if ( ! $is_search ) {
+				$words[] = new Word( array( $characters[ $last ] ) );
+			} elseif ( $last % 2 === 0 ) {
+				$words[] = new Word( array( $characters[ $last - 1 ] . $characters[ $last ] ) );
 			}
 		}
 
-		return $terms;
+		return $words;
 	}
 
 	private function is_word_length( string $term ): bool {

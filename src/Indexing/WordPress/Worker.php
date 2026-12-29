@@ -3,124 +3,208 @@
 namespace FastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Core\Infrastructure\Lock;
+use FastSiteSearch\Indexing\Application\CheckIndex;
 use FastSiteSearch\Indexing\Application\IndexChanges;
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Indexing\Domain\Index;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
+use FastSiteSearch\Indexing\Application\KeepIndex;
+use FastSiteSearch\Indexing\Application\RebuildIndex;
+use FastSiteSearch\Indexing\Domain\Blueprint;
+use FastSiteSearch\Indexing\Domain\DamagedIndex;
+use FastSiteSearch\Shared\Infrastructure\Lock;
 use Throwable;
 
 /**
- * Indexes changed posts while it has time, in one process at a time. What is left waits for the next WP-Cron run.
+ * Decides when there is work on the index, and does it in one process at a time.
  */
 final readonly class Worker {
 
-	public const string HOOK        = 'fast_site_search_index';
-	public const string RETRY_HOOK  = 'fast_site_search_retry';
-	public const string SETTLE_HOOK = 'fast_site_search_settle';
+	/** The event for work that is known to be there. */
+	public const string WORK = 'fast_site_search_work';
 
-	private const int BATCH = 50;
+	/** The hourly event that looks for work. */
+	public const string CHECK = 'fast_site_search_check';
+
+	/** When every post was last compared with the index. */
+	public const string CHECKED_OPTION = 'fast_site_search_checked';
+
+	/** Seconds after a response, when a process of the web server is kept busy. */
+	private const float AFTER_RESPONSE = 2;
+
+	/** Seconds in the background. */
+	private const float AT_ONCE = 50;
 
 	/**
-	 * The services are made when there is work, since most requests have none.
+	 * The services are for the current site, and made only when there is work.
 	 *
-	 * @param Closure(): Lock         $lock
-	 * @param Closure(): IndexChanges $index_changes
-	 * @param Closure(): Changes      $changes
-	 * @param Closure(): Index        $index
+	 * @param Closure(): Lock          $lock
+	 * @param Closure(): Blueprint     $wanted
+	 * @param Closure(): KeepIndex     $keep_index
+	 * @param Closure(): CheckIndex    $check_index
+	 * @param Closure(): RebuildIndex  $rebuild_index
+	 * @param Closure(): ?IndexChanges $index_changes Of the index that searches use, if there is one.
 	 */
 	public function __construct(
 		private Closure $lock,
+		private Closure $wanted,
+		private Closure $keep_index,
+		private Closure $check_index,
+		private Closure $rebuild_index,
 		private Closure $index_changes,
-		private Closure $changes,
-		private Closure $index,
 	) {}
 
 	public function boot(): void {
-		add_action( self::HOOK, fn () => $this->work( 20 ) );
-		add_action( self::RETRY_HOOK, $this->retry( ... ) );
-		add_action( self::SETTLE_HOOK, $this->settle( ... ) );
+		add_action( self::WORK, fn () => $this->attempt( $this->keep( ... ) ) );
+		add_action( self::CHECK, fn () => $this->attempt( $this->check( ... ) ) );
+		// This is all that a visitor's request does, also on a new site of a network. The event does the rest.
+		add_action( 'init', $this->schedule_checks( ... ) );
 	}
 
 	/**
-	 * @param float                     $seconds When to stop. It finishes at least one batch.
-	 * @param (Closure(int): void)|null $report  Told how many posts each batch handled.
+	 * Has the index brought up to date in the background, soon.
 	 */
-	public function work( float $seconds, ?Closure $report = null ): void {
+	public function continue_later( int $seconds = 0 ): void {
+		if ( ! wp_next_scheduled( self::WORK ) ) {
+			wp_schedule_single_event( time() + $seconds, self::WORK );
+		}
+	}
+
+	/**
+	 * Indexes posts that this request has changed.
+	 *
+	 * @param list<int> $post_ids
+	 */
+	public function index( array $post_ids ): void {
+		$this->attempt(
+			function () use ( $post_ids ): void {
+				$index_changes = ( $this->index_changes )();
+				$end           = microtime( true ) + self::AFTER_RESPONSE;
+
+				foreach ( $index_changes ? array_chunk( $post_ids, 50 ) : array() as $chunk ) {
+					if ( microtime( true ) >= $end ) {
+						$this->continue_later();
+						return;
+					}
+
+					$index_changes( $chunk );
+				}
+			}
+		);
+	}
+
+	/**
+	 * Makes a new index from start to end.
+	 *
+	 * @param Closure(): void $report Called often.
+	 *
+	 * @return bool False when another process is at work.
+	 */
+	public function rebuild( Closure $report ): bool {
+		return $this->alone(
+			function () use ( $report ): void {
+				( $this->rebuild_index )()( ( $this->wanted )() );
+				( $this->keep_index )()(
+					( $this->wanted )(),
+					function () use ( $report ): bool {
+						$this->free_memory();
+						$report();
+
+						return true;
+					}
+				);
+			}
+		);
+	}
+
+	public function unschedule(): void {
+		wp_unschedule_hook( self::WORK );
+		wp_unschedule_hook( self::CHECK );
+	}
+
+	private function schedule_checks(): void {
+		if ( ! wp_next_scheduled( self::CHECK ) ) {
+			wp_schedule_event( time(), 'hourly', self::CHECK );
+		}
+	}
+
+	private function keep(): void {
+		// Servers often stop PHP after 30 seconds.
+		$limit = (int) ini_get( 'max_execution_time' );
+		$end   = microtime( true ) + ( $limit > 0 ? min( self::AT_ONCE, $limit / 2 ) : self::AT_ONCE );
+		$done  = ( $this->keep_index )()(
+			( $this->wanted )(),
+			function () use ( $end ): bool {
+				$this->free_memory();
+
+				return microtime( true ) < $end;
+			}
+		);
+
+		if ( ! $done ) {
+			$this->continue_later();
+		}
+	}
+
+	private function check(): void {
+		$is_thorough = (int) get_option( self::CHECKED_OPTION ) < time() - DAY_IN_SECONDS;
+
+		( $this->check_index )()( $is_thorough );
+
+		if ( $is_thorough ) {
+			update_option( self::CHECKED_OPTION, time(), false );
+		}
+
+		$this->keep();
+	}
+
+	/**
+	 * Tries again later when it fails or when another process is at work.
+	 *
+	 * @param Closure(): void $work
+	 */
+	private function attempt( Closure $work ): void {
+		try {
+			if ( ! $this->alone( $work ) ) {
+				$this->continue_later( 30 );
+			}
+		} catch ( Throwable $error ) {
+			// A post that fails is set aside, so it is the database or a mistake in a plugin's filter.
+			$this->continue_later( MINUTE_IN_SECONDS );
+			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+		}
+	}
+
+	/**
+	 * @param Closure(): void $work
+	 *
+	 * @return bool Whether no other process was at work.
+	 */
+	private function alone( Closure $work ): bool {
 		$lock = ( $this->lock )();
 
 		if ( ! $lock->acquire() ) {
-			$this->schedule( self::HOOK, 30 );
-			return;
+			return false;
 		}
 
 		try {
-			$this->index_until( microtime( true ) + $seconds, $report );
-		} catch ( Throwable $error ) {
-			// One post that fails is set aside, so this is the database itself. The changes are still waiting.
-			$this->schedule( self::HOOK, MINUTE_IN_SECONDS );
-			wp_trigger_error( __METHOD__, $error->getMessage(), E_USER_WARNING );
+			$work();
+		} catch ( DamagedIndex $error ) {
+			// The old one still is better than none until then.
+			( $this->rebuild_index )()( ( $this->wanted )() );
+			throw $error;
 		} finally {
 			$lock->release();
 		}
+
+		return true;
 	}
 
-	public function continue_later(): void {
-		$this->schedule( self::HOOK, 0 );
-	}
+	/**
+	 * Plugins that add their text to the index may load a lot of posts, and WordPress would keep them all.
+	 */
+	private function free_memory(): void {
+		$GLOBALS['wpdb']->queries = array();
 
-	private function index_until( float $end, ?Closure $report ): void {
-		$index_changes = ( $this->index_changes )();
-		$total         = 0;
-
-		do {
-			$handled = $index_changes( self::BATCH );
-			$total  += $handled;
-
-			if ( $handled && $report ) {
-				$report( $handled );
-			}
-		} while ( $handled === self::BATCH && microtime( true ) < $end );
-
-		if ( $total ) {
-			// WordPress may have cached results from before.
-			wp_cache_set_posts_last_changed();
-
-			if ( ( $this->changes )()->failures() ) {
-				$this->schedule( self::RETRY_HOOK, HOUR_IN_SECONDS );
-			}
-		}
-
-		if ( $handled === self::BATCH ) {
-			$this->continue_later();
-		} elseif ( $total >= self::BATCH || ! get_option( Tables::READY_OPTION ) ) {
-			( $this->index )()->settle();
-		} elseif ( $total ) {
-			// A few posts hardly change how common each word is, so one count a day is enough.
-			$this->schedule( self::SETTLE_HOOK, DAY_IN_SECONDS );
-		}
-	}
-
-	private function retry(): void {
-		( $this->changes )()->retry();
-		$this->work( 20 );
-	}
-
-	private function settle(): void {
-		$lock = ( $this->lock )();
-
-		if ( $lock->acquire() ) {
-			try {
-				( $this->index )()->settle();
-			} finally {
-				$lock->release();
-			}
-		}
-	}
-
-	private function schedule( string $hook, int $seconds ): void {
-		if ( ! wp_next_scheduled( $hook ) ) {
-			wp_schedule_single_event( time() + $seconds, $hook );
+		if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_runtime' ) ) {
+			wp_cache_flush_runtime();
 		}
 	}
 }

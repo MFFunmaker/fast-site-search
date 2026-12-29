@@ -1,30 +1,67 @@
 <?php
 
+use FastSiteSearch\Indexing\Application\DescribeIndex;
+use FastSiteSearch\Indexing\Application\IndexDescription;
+use FastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
+use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
+use FastSiteSearch\Language\Domain\EnglishStemmer;
+use FastSiteSearch\Plugin;
+use FastSiteSearch\Shared\Infrastructure\Database;
+use FastSiteSearch\Shared\Infrastructure\Lock;
+
 /**
  * An empty site with an empty index that is ready.
  */
 function empty_site(): void {
 	global $wpdb;
 
-	foreach ( array( $wpdb->posts, $wpdb->postmeta, $wpdb->term_relationships ) as $table ) {
+	foreach ( array( $wpdb->posts, $wpdb->postmeta, $wpdb->term_relationships, $wpdb->comments, $wpdb->commentmeta ) as $table ) {
 		$wpdb->query( "DELETE FROM $table" );
 	}
 
 	$wpdb->query( "DELETE t, x FROM $wpdb->terms t JOIN $wpdb->term_taxonomy x USING ( term_id ) WHERE t.slug <> 'uncategorized'" );
 	$wpdb->query( "DELETE FROM $wpdb->users WHERE user_login <> 'admin'" );
+	// A test that failed may still have it.
+	$wpdb->query( "DELETE FROM $wpdb->options WHERE option_name = 'fast_site_search_lock'" );
 	wp_cache_flush();
 	wp_set_current_user( 0 );
 	_set_cron_array( array() );
+	new_request();
+	check_everything();
 
-	// Notes left by the test before are for posts that are gone.
-	do_action( 'shutdown' );
-
-	foreach ( array( 'terms', 'trigrams', 'fields', 'entries', 'postings', 'changes' ) as $table ) {
-		$wpdb->query( "DELETE FROM {$wpdb->prefix}fast_site_search_$table" );
+	// The test before this one may have left a half-made index, which is finished first and compared with the site next time.
+	if ( index()->posts > 0 ) {
+		check_everything();
 	}
 
-	do_action( 'fast_site_search_index' );
+	if ( ! index()->is_searchable || index()->posts > 0 || index()->waiting > 0 || index()->stage !== null ) {
+		throw new RuntimeException( 'The index did not get ready: ' . wp_json_encode( index() ) );
+	}
+
 	$wpdb->last_error = '';
+}
+
+/**
+ * The plugin as it is at the start of a request: it remembers nothing of the one before.
+ */
+function new_request(): void {
+	take_plugin_away();
+	( new Plugin() )->boot( WP_PLUGIN_DIR . '/fast-site-search/fast-site-search.php' );
+}
+
+/**
+ * From here on it is as if the plugin was not there.
+ */
+function take_plugin_away(): void {
+	foreach ( $GLOBALS['wp_filter'] as $hook => $listeners ) {
+		foreach ( $listeners->callbacks as $priority => $callbacks ) {
+			foreach ( array_column( $callbacks, 'function' ) as $callback ) {
+				if ( $callback instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback ) )->getClosureScopeClass()?->getName(), 'FastSiteSearch\\' ) ) {
+					remove_filter( $hook, $callback, $priority );
+				}
+			}
+		}
+	}
 }
 
 /**
@@ -32,6 +69,126 @@ function empty_site(): void {
  */
 function end_request(): void {
 	do_action( 'shutdown' );
+	new_request();
+}
+
+/**
+ * The work that was left for the background, in a request of its own.
+ */
+function background_work(): void {
+	expect( wp_next_scheduled( 'fast_site_search_work' ) )->not->toBeFalse();
+	wp_clear_scheduled_hook( 'fast_site_search_work' );
+	new_request();
+	do_action( 'fast_site_search_work' );
+}
+
+/**
+ * What happens every hour.
+ */
+function hourly_check(): void {
+	new_request();
+	do_action( 'fast_site_search_check' );
+}
+
+/**
+ * What happens once a day: every post is compared with the index.
+ */
+function check_everything(): void {
+	delete_option( 'fast_site_search_checked' );
+	hourly_check();
+}
+
+function index(): IndexDescription {
+	$db = new Database( $GLOBALS['wpdb'] );
+
+	return ( new DescribeIndex(
+		new OptionIndexStates( $db, $GLOBALS['wpdb']->options ),
+		new WpdbStorage( $db, $GLOBALS['wpdb'], index_lock( $db ), fn () => new EnglishStemmer() )
+	) )();
+}
+
+/**
+ * The lock that whoever works on the index has to have.
+ */
+function index_lock( ?Database $db = null ): Lock {
+	return new Lock( $db ?? new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb']->options, 'fast_site_search_lock' );
+}
+
+/**
+ * Another process, with a connection of its own.
+ */
+function another_connection(): wpdb {
+	$wpdb = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
+	$wpdb->set_prefix( $GLOBALS['wpdb']->base_prefix );
+	$wpdb->set_blog_id( get_current_blog_id() );
+
+	return $wpdb;
+}
+
+/**
+ * Does something while a filter is there.
+ *
+ * @template T
+ *
+ * @param Closure(): T $work
+ *
+ * @return T
+ */
+function with_filter( string $hook, callable $filter, Closure $work, int $priority = 10 ): mixed {
+	add_filter( $hook, $filter, $priority, 4 );
+
+	try {
+		return $work();
+	} finally {
+		remove_filter( $hook, $filter, $priority );
+	}
+}
+
+/**
+ * Does something while the statements that match fail, as those on a damaged table would.
+ */
+function while_failing( string $pattern, Closure $work ): void {
+	$errors   = $GLOBALS['wpdb']->suppress_errors();
+	$is_tried = false;
+	$break    = function ( string $sql ) use ( $pattern, &$is_tried ) {
+		$fails    = (bool) preg_match( $pattern, $sql );
+		$is_tried = $is_tried || $fails;
+
+		return $fails ? 'SELECT nothing FROM no_such_table' : $sql;
+	};
+
+	try {
+		with_filter( 'query', $break, fn () => warnings_of( $work ) );
+	} finally {
+		$GLOBALS['wpdb']->suppress_errors( $errors );
+	}
+
+	expect( $is_tried )->toBeTrue( "Nothing like $pattern was asked." );
+}
+
+/**
+ * Does something that makes the plugin warn.
+ *
+ * @return list<string> The warnings.
+ */
+function warnings_of( Closure $work ): array {
+	$warnings = array();
+
+	set_error_handler(
+		function ( int $level, string $message ) use ( &$warnings ) {
+			$warnings[] = $message;
+			return true;
+		},
+		E_USER_WARNING
+	);
+
+	try {
+		$work();
+	} finally {
+		restore_error_handler();
+	}
+
+	return $warnings;
 }
 
 /**
@@ -59,6 +216,11 @@ function a_post( string $title, string $content = '', array $more = array() ): i
 	return $id;
 }
 
+function rename_post( int $id, string $title ): void {
+	wp_update_post( array( 'ID' => $id, 'post_title' => $title ) );
+	end_request();
+}
+
 /**
  * @return list<int> Post IDs in order.
  */
@@ -76,18 +238,23 @@ function found( string $search, array $more = array() ): array {
 }
 
 /**
- * The same search, answered by WordPress itself.
+ * The same, answered by WordPress itself.
  *
+ * @template T
+ *
+ * @param Closure(): T $work
+ *
+ * @return T
+ */
+function by_wordpress( Closure $work ): mixed {
+	return with_filter( 'fast_site_search_answers', '__return_false', $work );
+}
+
+/**
  * @return list<int>
  */
 function found_by_wordpress( string $search, array $more = array() ): array {
-	add_filter( 'fast_site_search_answers', '__return_false' );
-
-	try {
-		return found( $search, $more );
-	} finally {
-		remove_filter( 'fast_site_search_answers', '__return_false' );
-	}
+	return by_wordpress( fn () => found( $search, $more ) );
 }
 
 /**
@@ -95,22 +262,33 @@ function found_by_wordpress( string $search, array $more = array() ): array {
  */
 function is_answered( array $query ): bool {
 	$is_answered = false;
-	$listen      = function ( bool $answers ) use ( &$is_answered ) {
-		return $is_answered = $answers;
-	};
 
-	add_filter( 'fast_site_search_answers', $listen );
-	found( $query['s'] ?? 'cabinet', $query );
-	remove_filter( 'fast_site_search_answers', $listen );
+	with_filter(
+		'fast_site_search_answers',
+		function ( bool $answers ) use ( &$is_answered ) {
+			return $is_answered = $answers;
+		},
+		fn () => found( $query['s'] ?? 'cabinet', $query ),
+		PHP_INT_MAX
+	);
 
 	return $is_answered;
 }
 
 /**
- * How many posts wait to be indexed, those set aside included.
+ * @return list<string> The statements about the index that something needs.
  */
-function waiting(): int {
-	global $wpdb;
+function own_statements( Closure $work ): array {
+	$statements = array();
+	$listen     = function ( string $sql ) use ( &$statements ) {
+		if ( str_contains( $sql, 'fast_site_search' ) ) {
+			$statements[] = $sql;
+		}
 
-	return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}fast_site_search_changes" );
+		return $sql;
+	};
+
+	with_filter( 'query', $listen, $work );
+
+	return $statements;
 }

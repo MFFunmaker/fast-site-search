@@ -1,0 +1,121 @@
+<?php
+
+namespace FastSiteSearch\Indexing\Infrastructure;
+
+use FastSiteSearch\Indexing\Domain\Blueprint;
+use FastSiteSearch\Indexing\Domain\Corpus;
+use FastSiteSearch\Indexing\Domain\Generation;
+use FastSiteSearch\Indexing\Domain\IndexState;
+use FastSiteSearch\Indexing\Domain\IndexStates;
+use FastSiteSearch\Indexing\Domain\Stage;
+use FastSiteSearch\Shared\Infrastructure\Database;
+use FastSiteSearch\Shared\Infrastructure\DatabaseError;
+use TypeError;
+
+/**
+ * Keeps the state in one option, which WordPress reads with all others at the start of a request.
+ */
+final class OptionIndexStates implements IndexStates {
+
+	public const string OPTION = 'fast_site_search_index';
+
+	/** What was in the database when it was last looked at. */
+	private ?string $stored = null;
+
+	/**
+	 * @param string $options The site's options table.
+	 */
+	public function __construct(
+		private readonly Database $db,
+		private readonly string $options,
+	) {}
+
+	public function current(): IndexState {
+		return self::decoded( get_option( self::OPTION ) );
+	}
+
+	public function latest(): IndexState {
+		$this->stored = $this->db->value( 'SELECT option_value FROM %i WHERE option_name = %s', array( $this->options, self::OPTION ) );
+
+		return self::decoded( $this->stored );
+	}
+
+	/**
+	 * Fails when another process has changed the state since latest() was asked, for example because the plugin was turned
+	 * off meanwhile.
+	 */
+	public function save( IndexState $state ): void {
+		$new = self::encoded( $state );
+
+		if ( $new === $this->stored ) {
+			return;
+		}
+
+		$saved = $this->stored === null
+			? $this->db->run( "INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'yes') ON DUPLICATE KEY UPDATE option_name = option_name", array( $this->options, self::OPTION, $new ) )
+			: $this->db->run( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND CAST( option_value AS BINARY ) = CAST( %s AS BINARY )', array( $this->options, $new, self::OPTION, $this->stored ) );
+
+		// Also "notoptions", where WordPress remembers that an option did not exist.
+		wp_cache_delete_multiple( array( 'alloptions', 'notoptions', self::OPTION ), 'options' );
+
+		if ( ! $saved ) {
+			throw new DatabaseError( 'Fast Site Search: another process has changed the state of the index' );
+		}
+
+		$this->stored = $new;
+		wp_cache_set_last_changed( WpdbIndex::CACHE_GROUP );
+	}
+
+	private static function encoded( IndexState $state ): string {
+		return wp_json_encode(
+			array(
+				'live'   => self::encoded_generation( $state->live() ),
+				'next'   => self::encoded_generation( $state->next() ),
+				'missed' => $state->has_missed_changes(),
+			),
+			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+		);
+	}
+
+	/**
+	 * @return array<string, mixed>|null
+	 */
+	private static function encoded_generation( ?Generation $generation ): ?array {
+		return $generation ? array(
+			'number'     => $generation->number,
+			'stage'      => $generation->stage->value,
+			'layout'     => $generation->blueprint->layout,
+			'locale'     => $generation->blueprint->locale,
+			'analysis'   => $generation->blueprint->analysis,
+			'types'      => $generation->blueprint->corpus->types,
+			'statuses'   => $generation->blueprint->corpus->statuses,
+			'taxonomies' => $generation->blueprint->corpus->taxonomies,
+			'meta_keys'  => $generation->blueprint->corpus->meta_keys,
+		) : null;
+	}
+
+	private static function decoded( mixed $stored ): IndexState {
+		$state = is_string( $stored ) ? json_decode( $stored, true ) : null;
+
+		return new IndexState( self::decoded_generation( $state['live'] ?? null ), self::decoded_generation( $state['next'] ?? null ), (bool) ( $state['missed'] ?? false ) );
+	}
+
+	/**
+	 * @return Generation|null Null also for one that this version can't read, so that a new one is made.
+	 */
+	private static function decoded_generation( mixed $stored ): ?Generation {
+		if ( ! is_array( $stored ) || ( $stored['layout'] ?? null ) !== Tables::LAYOUT ) {
+			return null;
+		}
+
+		try {
+			return new Generation(
+				$stored['number'],
+				new Blueprint( $stored['layout'], $stored['locale'], $stored['analysis'], new Corpus( $stored['types'], $stored['statuses'], $stored['taxonomies'], $stored['meta_keys'] ) ),
+				Stage::from( $stored['stage'] ),
+			);
+		} catch ( TypeError | \ValueError ) {
+			return null;
+		}
+	}
+}

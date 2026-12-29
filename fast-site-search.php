@@ -19,18 +19,22 @@ defined( 'ABSPATH' ) || exit;
 
 const VERSION = '0.1.0';
 
-spl_autoload_register(
-	static function ( string $class_name ): void {
-		if ( ! str_starts_with( $class_name, __NAMESPACE__ . '\\' ) ) {
-			return;
+if ( ! extension_loaded( 'mbstring' ) ) {
+	add_action(
+		'admin_notices',
+		static function (): void {
+			if ( current_user_can( 'activate_plugins' ) ) {
+				wp_admin_notice(
+					esc_html__( 'Fast Site Search needs the PHP extension "mbstring", which this server does not have. Until your host turns it on, WordPress answers searches.', 'fast-site-search' ),
+					array( 'type' => 'error' )
+				);
+			}
 		}
+	);
 
-		$file = __DIR__ . '/src/' . strtr( substr( $class_name, strlen( __NAMESPACE__ ) + 1 ), '\\', '/' ) . '.php';
+	return;
+}
 
-		if ( is_file( $file ) ) {
-			require $file;
-		}
-	}
-);
+require __DIR__ . '/src/autoload.php';
 
-( new Plugin() )->boot();
+( new Plugin() )->boot( __FILE__ );

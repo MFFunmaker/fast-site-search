@@ -2,23 +2,25 @@
 
 namespace FastSiteSearch\Indexing\Domain;
 
+/**
+ * An index that searches use, or will soon.
+ */
 interface Index {
 
 	/**
-	 * Adds the entries, each in place of what the index had for its post.
+	 * Brings the index up to date with these changes and forgets them, all or nothing. A post that changed again
+	 * meanwhile has a newer revision, and stays among the changes.
 	 *
-	 * @param list<Entry> $entries
+	 * @param array<int, int> $changes Post ID => revision, as Changes gives them.
+	 * @param list<Entry>     $entries What the index should have for those posts. A post without an entry is removed.
+	 *
+	 * @throws DamagedIndex When a small part of it may have been done.
+	 * @throws TakenOver When another process may write to the index now.
 	 */
-	public function put( array $entries ): void;
+	public function apply( array $changes, array $entries ): void;
 
 	/**
-	 * @param list<int> $post_ids Those the index does not have are ignored.
+	 * How many posts it has.
 	 */
-	public function remove( array $post_ids ): void;
-
-	/**
-	 * Every change so far is in: counts again in how many posts each term is, and lets searches use the index if this
-	 * was its first build.
-	 */
-	public function settle(): void;
+	public function posts(): int;
 }

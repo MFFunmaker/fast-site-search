@@ -2,14 +2,18 @@
 
 namespace FastSiteSearch\Searching\Domain;
 
+use FastSiteSearch\Language\Domain\Word;
+
+/**
+ * A word of a search, with what its place in the search tells about it.
+ */
 final readonly class TypedWord {
 
 	/**
-	 * @param string|null $joined What it is a part of, written as one: "wifi" for the "wi" of "wi-fi".
+	 * @param bool $may_be_unfinished Whether it may be the beginning of a longer word.
 	 */
 	public function __construct(
-		public string $text,
-		public ?string $joined,
+		public Word $word,
 		public bool $may_be_unfinished,
 	) {}
 }

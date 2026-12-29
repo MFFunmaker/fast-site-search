@@ -3,14 +3,21 @@
 namespace FastSiteSearch\Indexing\Domain;
 
 /**
- * The site's searchable posts.
+ * The posts that belong in the index.
  */
 interface Documents {
 
 	/**
 	 * @param list<int> $post_ids
 	 *
-	 * @return list<Document> Those that visitors may find. A draft, a private or a deleted post is left out.
+	 * @return iterable<Document> Those that every visitor may read. A draft, a private or a deleted post is left out.
 	 */
-	public function read( array $post_ids ): array;
+	public function read( array $post_ids ): iterable;
+
+	/**
+	 * @return list<int> The posts with the next higher IDs.
+	 */
+	public function after( int $post_id, int $limit ): array;
+
+	public function count(): int;
 }

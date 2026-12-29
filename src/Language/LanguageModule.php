@@ -2,6 +2,7 @@
 
 namespace FastSiteSearch\Language;
 
+use FastSiteSearch\Language\Domain\Analysis;
 use FastSiteSearch\Language\Domain\EnglishStemmer;
 use FastSiteSearch\Language\Domain\NoStemmer;
 use FastSiteSearch\Language\Domain\Stemmer;
@@ -13,11 +14,32 @@ use FastSiteSearch\Language\Infrastructure\WordPressAccentFolder;
  */
 final readonly class LanguageModule {
 
-	public function tokenizer(): Tokenizer {
-		return new Tokenizer( new WordPressAccentFolder() );
+	/**
+	 * The language that the current site is written in. This is the site's setting, and not get_locale(), which plugins
+	 * change for each request and which stays the same after switch_to_blog().
+	 */
+	public function site_locale(): string {
+		$locale = get_option( 'WPLANG' );
+
+		// A network may set one language for all of its sites, and wp-config.php for one site.
+		if ( $locale === false && is_multisite() ) {
+			$locale = get_site_option( 'WPLANG' );
+		}
+
+		return (string) ( $locale ? $locale : ( defined( 'WPLANG' ) && WPLANG ? WPLANG : 'en_US' ) );
 	}
 
-	public function stemmer(): Stemmer {
-		return str_starts_with( get_locale(), 'en' ) ? new EnglishStemmer() : new NoStemmer();
+	public function analysis( string $locale ): Analysis {
+		$stemmer = str_starts_with( $locale, 'en' ) ? new EnglishStemmer() : new NoStemmer();
+
+		/**
+		 * Filters how the forms of a word are reduced to one stem. The index is made again when the stemmer's name changes.
+		 *
+		 * @param Stemmer $stemmer English has one. Other languages get one that leaves every word as it is.
+		 * @param string  $locale  Such as "en_US".
+		 */
+		$filtered = apply_filters( 'fast_site_search_stemmer', $stemmer, $locale );
+
+		return new Analysis( $locale, new Tokenizer( new WordPressAccentFolder( $locale ), $locale ), $filtered instanceof Stemmer ? $filtered : $stemmer );
 	}
 }

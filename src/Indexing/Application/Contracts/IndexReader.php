@@ -3,29 +3,39 @@
 namespace FastSiteSearch\Indexing\Application\Contracts;
 
 /**
- * All that other contexts may know about the index. Its tables are not part of it, and may change.
+ * All that other contexts may know about the index. How it is stored is not part of it, and may change.
  */
 interface IndexReader {
 
 	/**
-	 * Whether the first build is complete. Before that the index misses posts.
+	 * The language that the posts were read in. A search has to be read in the same one.
 	 */
-	public function is_ready(): bool;
+	public function locale(): string;
 
 	/**
-	 * @return list<string> The post types it has. Of these it has only what every visitor may read.
+	 * @return list<string> The post types that it covers. Of these it has only what every visitor may read.
 	 */
 	public function post_types(): array;
 
 	/**
-	 * About how many posts it has.
+	 * @return list<string> The post statuses that it covers.
+	 */
+	public function post_statuses(): array;
+
+	/**
+	 * How many posts it has.
 	 */
 	public function posts(): int;
 
 	/**
-	 * @return list<IndexedField> Those with text in some post.
+	 * @return array<int, IndexedField> By the number that occurrences have.
 	 */
 	public function fields(): array;
+
+	/**
+	 * @return array<int, IndexedKind> By the number that occurrences have.
+	 */
+	public function kinds(): array;
 
 	/**
 	 * @param list<string> $stems
@@ -35,33 +45,35 @@ interface IndexReader {
 	public function terms_with_stems( array $stems ): array;
 
 	/**
-	 * @return list<IndexedTerm> The most used terms that start so.
+	 * @return list<IndexedTerm> The terms that start so, or the most used ones when there are more than the limit.
 	 */
 	public function terms_starting_with( string $beginning, int $limit ): array;
 
 	/**
-	 * @param int $edits How many letters may be added, removed, replaced or swapped.
+	 * @param int $edits How many letters may be added, removed, replaced or swapped: 1 or 2.
 	 *
-	 * @return list<IndexedTerm> The terms most like it, with all that are so near unless that is more than the limit. Some
-	 *     may be further away.
+	 * @return list<IndexedTerm> All terms that are so near and have no digits. Some may be further away.
 	 */
-	public function terms_resembling( string $term, int $edits, int $limit ): array;
+	public function terms_near( string $term, int $edits ): array;
 
 	/**
-	 * Whether some post has a term of every group.
+	 * Gets the occurrences of several terms at once, which is quicker than one by one.
 	 *
-	 * @param non-empty-list<non-empty-list<int>> $term_groups Term ids. It is quickest with the rarest group first.
-	 * @param list<int>                           $field_ids   Only terms in these fields count.
-	 * @param list<string>                        $post_types  Only posts of these types; any type when empty.
+	 * @param list<string> $terms
 	 */
-	public function has_post_with( array $term_groups, array $field_ids, array $post_types ): bool;
+	public function load( array $terms ): void;
 
 	/**
-	 * Every occurrence in the index, to rank posts by. Ranking has to happen inside WP_Query's own query, so this is not
-	 * the rows but what to write after FROM.
+	 * In which posts a term is. This is all that a ranking needs, and there can be hundreds of thousands, so it is lists
+	 * of plain numbers: a post ID, the code of an occurrence in it, the next post ID and so on. The post IDs go up, and a
+	 * post with the term in several fields is there several times.
 	 *
-	 * It has the columns term_id, post_id, field_id, frequency (how often the term is in the field) and length (how many
-	 * terms the field has). A term has one row for each field of each post, and is quick to look up by term_id.
+	 * @return iterable<array<int, int>> Each list starts at key 1.
 	 */
-	public function postings(): string;
+	public function occurrences( string $term ): iterable;
+
+	/**
+	 * What a code means. The same code always means the same, and there are far fewer codes than occurrences.
+	 */
+	public function occurrence( int $code ): IndexedOccurrence;
 }
