@@ -4,21 +4,38 @@ namespace FastSiteSearch\Indexing\Infrastructure;
 
 use FastSiteSearch\Indexing\Domain\Deletions;
 use FastSiteSearch\Shared\Infrastructure\Database;
+use RuntimeException;
 
 /**
  * The terms, filed under what is left of them when letters are taken out, so that a misspelled word leads to those that
- * may have been meant. What is left becomes a number. A few others have the same one, but whoever looks for a word has
- * to compare what comes back in any case.
+ * may have been meant. What is left becomes a number. Each entry packs a 26-bit term ID and 6-bit character length (1..64)
+ * into four bytes so buckets stay compact and length filtering needs no mb_strlen() at search time.
  */
 final readonly class NearbyWords {
 
 	/** The numbers have twenty bits. */
 	public const int PLACES = 1 << 20;
 
+	/** Highest term ID that fits in 26 bits (67,108,863 unique terms). */
+	public const int MAX_TERM_ID = 0x3FFFFFF;
+
 	public function __construct(
 		private Database $db,
 		private string $table,
 	) {}
+
+	/**
+	 * Packs a term ID (1..67,108,863) and character length (1..64) into one 32-bit unsigned integer.
+	 */
+	public static function encode( int $term_id, string $term ): int {
+		if ( $term_id < 1 || $term_id > self::MAX_TERM_ID ) {
+			throw new RuntimeException( 'Too many unique terms to pack into the typo index.' );
+		}
+
+		$length = min( 64, max( 1, mb_strlen( $term ) ) );
+
+		return ( $term_id << 6 ) | ( $length - 1 );
+	}
 
 	/**
 	 * @return list<int> Where the term is filed.
@@ -30,24 +47,33 @@ final readonly class NearbyWords {
 	}
 
 	/**
-	 * @param list<string> $added   Terms that the index did not have.
-	 * @param list<string> $removed Terms that it no longer has.
+	 * @param array<string, int> $added   New terms by text => term ID.
+	 * @param array<string, int> $removed Removed terms by text => term ID.
 	 */
 	public function change( array $added, array $removed ): void {
-		$added   = self::by_place( $added );
-		$removed = self::by_place( $removed );
+		$added_places   = self::by_place( $added );
+		$removed_places = self::by_place( $removed );
 
-		foreach ( array_chunk( $added + $removed, 1000, true ) as $chunk ) {
-			$before = array_column( $this->rows( array_keys( $chunk ) ), 'terms', 'place' );
+		foreach ( array_chunk( $added_places + $removed_places, 1000, true ) as $chunk ) {
+			$before = array_column( $this->rows( array_keys( $chunk ) ), 'entries', 'place' );
 			$rows   = array();
 			$empty  = array();
 
 			foreach ( array_keys( $chunk ) as $place ) {
-				$terms = isset( $before[ $place ] ) ? explode( ' ', $before[ $place ] ) : array();
-				$terms = array_unique( array( ...array_diff( $terms, $removed[ $place ] ?? array() ), ...$added[ $place ] ?? array() ) );
+				$entries = isset( $before[ $place ] ) && $before[ $place ] !== ''
+					? array_fill_keys( array_values( unpack( 'V*', $before[ $place ] ) ), true )
+					: array();
 
-				if ( $terms ) {
-					$rows[ $place ] = implode( ' ', $terms );
+				foreach ( $removed_places[ $place ] ?? array() as $packed ) {
+					unset( $entries[ $packed ] );
+				}
+
+				foreach ( $added_places[ $place ] ?? array() as $packed ) {
+					$entries[ $packed ] = true;
+				}
+
+				if ( $entries ) {
+					$rows[ $place ] = pack( 'V*', ...array_keys( $entries ) );
 				} else {
 					$empty[] = $place;
 				}
@@ -62,28 +88,45 @@ final readonly class NearbyWords {
 	}
 
 	/**
-	 * @param array<int, string> $places Terms with spaces between them, by place.
+	 * Writes fresh binary buckets during bulk index build.
+	 *
+	 * @param array<int, string> $places Packed uint32 entry blobs by place.
 	 */
-	public function save( array $places ): void {
-		$this->db->insert( 'REPLACE INTO %i (place, terms)', array( $this->table ), '(%d,%s)', array_map( null, array_keys( $places ), array_values( $places ) ) );
+	public function add( array $places ): void {
+		$this->db->insert( 'INSERT INTO %i (place, entries)', array( $this->table ), '(%d,%b)', array_map( null, array_keys( $places ), array_values( $places ) ) );
 	}
 
 	/**
-	 * @return list<string> All terms within so many edits, and some others.
+	 * @param array<int, string> $places Packed uint32 entry blobs by place.
 	 */
-	public function near( string $term, int $edits ): array {
-		$length = mb_strlen( $term );
-		$terms  = array();
+	public function save( array $places ): void {
+		$this->db->insert( 'REPLACE INTO %i (place, entries)', array( $this->table ), '(%d,%b)', array_map( null, array_keys( $places ), array_values( $places ) ) );
+	}
+
+	/**
+	 * @return list<int> IDs of all terms within so many edits, and some others.
+	 */
+	public function near_ids( string $term, int $edits ): array {
+		$length  = mb_strlen( $term );
+		$min_len = max( 1, $length - $edits );
+		$max_len = min( 64, $length + $edits );
+		$ids     = array();
 
 		foreach ( $this->rows( self::places_within( $term, $edits ) ) as $row ) {
-			foreach ( explode( ' ', $row['terms'] ) as $near ) {
-				if ( abs( mb_strlen( $near ) - $length ) <= $edits ) {
-					$terms[ $near ] = $near;
+			if ( $row['entries'] === '' ) {
+				continue;
+			}
+
+			foreach ( unpack( 'V*', $row['entries'] ) as $packed ) {
+				$entry_len = ( $packed & 63 ) + 1;
+
+				if ( $entry_len >= $min_len && $entry_len <= $max_len ) {
+					$ids[ $packed >> 6 ] = true;
 				}
 			}
 		}
 
-		return array_values( $terms );
+		return array_keys( $ids );
 	}
 
 	/**
@@ -92,20 +135,29 @@ final readonly class NearbyWords {
 	 * @return list<array<string, string>>
 	 */
 	private function rows( array $places ): array {
-		return $this->db->rows( 'SELECT place, terms FROM %i WHERE place IN (' . Database::marks( $places, '%d' ) . ')', array( $this->table, ...$places ) );
+		return $this->db->rows( 'SELECT place, entries FROM %i WHERE place IN (' . Database::marks( $places, '%d' ) . ')', array( $this->table, ...$places ) );
 	}
 
 	/**
-	 * @param list<string> $terms
+	 * @param array<string, int> $terms By text => term ID.
 	 *
-	 * @return array<int, list<string>>
+	 * @return array<int, list<int>> Packed uint32 entries by place.
 	 */
 	private static function by_place( array $terms ): array {
 		$places = array();
 
-		foreach ( $terms as $term ) {
-			foreach ( self::places( $term ) as $place ) {
-				$places[ $place ][] = $term;
+		foreach ( $terms as $term => $term_id ) {
+			$word   = (string) $term;
+			$bucket = self::places( $word );
+
+			if ( ! $bucket ) {
+				continue;
+			}
+
+			$packed = self::encode( $term_id, $word );
+
+			foreach ( $bucket as $place ) {
+				$places[ $place ][] = $packed;
 			}
 		}
 
@@ -116,6 +168,6 @@ final readonly class NearbyWords {
 	 * @return non-empty-list<int>
 	 */
 	private static function places_within( string $term, int $edits ): array {
-		return array_values( array_unique( array_map( fn ( string $left ) => crc32( $left ) % self::PLACES, Deletions::of( $term, $edits ) ) ) );
+		return array_values( array_unique( array_map( fn ( string $left ) => crc32( $left ) & ( self::PLACES - 1 ), Deletions::of( $term, $edits ) ) ) );
 	}
 }

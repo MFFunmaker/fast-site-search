@@ -18,6 +18,15 @@ const LAYERS = array(
 	'WordPress'      => array( 'Domain', 'Application', 'Infrastructure', 'WordPress' ),
 );
 
+/** Which upstream contexts each context may depend on (the context map is a DAG). */
+const CONTEXTS = array(
+	'Shared'         => array(),
+	'Language'       => array(),
+	'Indexing'       => array( 'Language', 'Shared' ),
+	'Searching'      => array( 'Language', 'Shared', 'Indexing' ),
+	'Administration' => array( 'Language', 'Shared', 'Indexing', 'Searching' ),
+);
+
 /**
  * @param string $path Of the file below src, such as Searching/Domain/Engine.php.
  *
@@ -39,14 +48,17 @@ function forbidden_uses( string $path, string $code ): array {
 
 				[ $other, $other_layer, $rest ] = array_pad( explode( '\\', substr( $name, strlen( ROOT ) ), 3 ), 3, '' );
 
+				$is_upstream = $context !== null && in_array( $other, CONTEXTS[ $context ] ?? array(), true );
+
 				// src/Plugin.php puts the modules together, and a module puts its context together.
 				$is_allowed = match ( true ) {
-					$context === null                                   => $other_layer === "{$other}Module",
-					$other === $context                                 => $layer === null || in_array( $other_layer, LAYERS[ $layer ], true ),
-					$other === 'Language' && $other_layer === 'Domain'  => true,
-					$other === 'Shared'                                 => ! $is_inner,
-					str_starts_with( "$other_layer\\$rest", 'Application\\Contracts\\' ) => ! $is_inner,
-					default                                             => $layer === null && $other_layer === "{$other}Module",
+					$context === null                                                      => $other_layer === "{$other}Module",
+					$other === $context                                                    => $layer === null || in_array( $other_layer, LAYERS[ $layer ] ?? array(), true ),
+					! $is_upstream                                                         => false,
+					$other === 'Language' && $other_layer === 'Domain'                     => true,
+					$other === 'Shared'                                                    => ! $is_inner,
+					str_starts_with( "$other_layer\\$rest", 'Application\\Contracts\\' )   => ! $is_inner,
+					default                                                                => $layer === null && $other_layer === "{$other}Module",
 				};
 
 				return ! $is_allowed;
@@ -61,6 +73,10 @@ it( 'keeps layers and contexts apart', function () {
 	$files = 0;
 
 	foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) ) as $file ) {
+		if ( $file->getExtension() !== 'php' ) {
+			continue;
+		}
+
 		$path = substr( $file->getPathname(), strlen( $root ) );
 		++$files;
 
@@ -83,6 +99,10 @@ it( 'notices what an inner layer must not use', function ( string $code, string 
 	'the same, by another name'           => array( 'use function get_post as post; post( 1 );', 'get_post' ),
 	'the same, as a callable'             => array( '$f = get_post( ... );', 'get_post' ),
 	'the same, as text'                   => array( 'array_map( \'get_post\', $ids );', 'get_post' ),
+	'the same, through leading backslash' => array( '\array_map( \'get_post\', $ids );', 'get_post' ),
+	'the same, through an aliased caller' => array( "use function array_map as m;\nm( 'get_post', \$ids );", 'get_post' ),
+	'a class in an array callable'        => array( 'call_user_func( array( \'WP_Query\', \'x\' ) );', 'WP_Query' ),
+	'a WordPress translation function'    => array( '__( \'Oak\', \'fast-site-search\' );', '__' ),
 	'asking whether it exists'            => array( 'if ( function_exists( "get_post" ) ) {}', 'get_post' ),
 	'a class'                             => array( '$q = new \WP_Query();', 'WP_Query' ),
 	'a class, imported'                   => array( "use WP_Query;\n", 'WP_Query' ),
@@ -143,6 +163,9 @@ it( 'notices when a context goes past the doors of another', function ( string $
 	'the database'                       => array( 'Searching/Infrastructure/A.php', 'Shared\Infrastructure\Database', true ),
 	'WordPress, from the database'       => array( 'Searching/Infrastructure/A.php', 'Searching\WordPress\SiteSearch', false ),
 	'a context, from what all share'     => array( 'Shared/Infrastructure/A.php', 'Indexing\Domain\Entry', false ),
+	'a contract, from what all share'    => array( 'Shared/Infrastructure/A.php', 'Indexing\Application\Contracts\IndexReader', false ),
+	'downstream contract, from upstream' => array( 'Indexing/Infrastructure/A.php', 'Searching\Application\Contracts\SearchTuning', false ),
+	'downstream module, from upstream'   => array( 'Indexing/IndexingModule.php', 'Searching\SearchingModule', false ),
 	'a module, from the plugin'          => array( 'Plugin.php', 'Indexing\IndexingModule', true ),
 	'more than a module, from the plugin' => array( 'Plugin.php', 'Indexing\Infrastructure\Tables', false ),
 ) );

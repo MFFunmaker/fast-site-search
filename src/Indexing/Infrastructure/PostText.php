@@ -16,8 +16,10 @@ final readonly class PostText {
 	/** Up to the end of a tag, or of a shortcode with "]". An end inside quotes is not one. */
 	private const string ATTRIBUTES = '(?:[^"\'%1$s]++|"[^"]*+"|\'[^\']*+\'|["\'])*+';
 
-	/** @var array<string, string> Regular expressions and what to put in place of what they find. */
-	private array $rules;
+	/** @var array<string, string> Tag-stripping regular expressions that run whenever HTML tags are present. */
+	private array $tag_rules;
+
+	private string $invisible_rule;
 
 	private ?string $shortcode;
 
@@ -25,20 +27,19 @@ final readonly class PostText {
 	 * @param array<string> $shortcodes The names of those that exist. "[sic]" is text.
 	 */
 	public function __construct( array $shortcodes ) {
-		$attributes  = sprintf( self::ATTRIBUTES, '>' );
-		$this->rules = array(
-			"~<(script|style|template)\b$attributes>.*?</\\1\s*+>~is" => ' ',
-			'~<!--.*?-->~s'            => '',
+		$attributes           = sprintf( self::ATTRIBUTES, '>' );
+		$this->invisible_rule = "~<(script|style|template)\b$attributes>.*?</\\1\s*+>~is";
+		$this->tag_rules      = array(
 			'~</?+(?:' . self::INLINE . ")(?![\w:-])$attributes>~i" => '',
 			"~</?+[a-z]$attributes>~i" => ' ',
 			'~<[!?][^>]*+>~'           => ' ',
 		);
 
-		$names           = implode( '|', array_map( fn ( string $name ) => preg_quote( $name, '~' ), $shortcodes ) );
+		$names           = implode( '|', array_map( fn ( string $name ) => preg_quote( $name, '~' ), array_filter( $shortcodes, fn ( string $name ) => $name !== '' ) ) );
 		$this->shortcode = $names === '' ? null : "~\[/?+(?:$names)(?![\w-])(" . sprintf( self::ATTRIBUTES, '\]' ) . ')\]~';
 	}
 
-	public function of( ?string $html ): string {
+	public function of( ?string $html, bool $with_blocks = true ): string {
 		$text = (string) $html;
 
 		// Most titles and names are only text.
@@ -46,17 +47,30 @@ final readonly class PostText {
 			return $text;
 		}
 
+		// Extract ACF block JSON before shortcodes are rewritten so attributes can't break the JSON.
+		$fields = $with_blocks && str_contains( $text, '<' ) ? $this->block_fields( $text ) : '';
+
 		if ( $this->shortcode !== null && str_contains( $text, '[' ) ) {
 			$text = preg_replace_callback( $this->shortcode, fn ( array $found ) => ' ' . self::shown_attributes( $found[1] ) . ' ', $text ) ?? $text;
 		}
 
 		if ( str_contains( $text, '<' ) ) {
-			$fields = self::block_fields( $text );
-			$text   = preg_replace( array_keys( $this->rules ), array_values( $this->rules ), $text ) ?? wp_strip_all_tags( $text );
-			$text   = $fields === '' ? $text : "$text $fields";
+			if ( stripos( $text, '<script' ) !== false || stripos( $text, '<style' ) !== false || stripos( $text, '<template' ) !== false ) {
+				$text = preg_replace( $this->invisible_rule, ' ', $text ) ?? $text;
+			}
+
+			if ( str_contains( $text, '<!--' ) ) {
+				$text = preg_replace( '~<!--.*?-->~s', '', $text ) ?? $text;
+			}
+
+			$text = preg_replace( array_keys( $this->tag_rules ), array_values( $this->tag_rules ), $text ) ?? wp_strip_all_tags( str_replace( '<', ' <', $text ) );
 		}
 
-		return html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		if ( str_contains( $text, '&' ) ) {
+			$text = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		}
+
+		return $fields === '' ? $text : "$text $fields";
 	}
 
 	private static function shown_attributes( string $attributes ): string {
@@ -68,19 +82,19 @@ final readonly class PostText {
 	/**
 	 * Advanced Custom Fields keeps what is entered into its blocks in the comment that marks the block.
 	 */
-	private static function block_fields( string $html ): string {
+	private function block_fields( string $html ): string {
 		if ( ! str_contains( $html, '<!-- wp:acf/' ) ) {
 			return '';
 		}
 
-		preg_match_all( '~<!-- wp:acf/\S+ (\{.*?\}) /?-->~s', $html, $blocks );
+		preg_match_all( '~<!-- wp:acf/\S+ (\{.*?\})\s*/?-->~s', $html, $blocks );
 		$texts = array();
 
 		foreach ( $blocks[1] as $block ) {
 			foreach ( (array) ( json_decode( $block, true )['data'] ?? array() ) as $name => $value ) {
 				// "_heading" says which field "heading" is.
 				if ( is_string( $value ) && ! is_numeric( $value ) && ! str_starts_with( (string) $name, '_' ) ) {
-					$texts[] = wp_strip_all_tags( str_replace( '<', ' <', $value ) );
+					$texts[] = $this->of( $value, false );
 				}
 			}
 		}

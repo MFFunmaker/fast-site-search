@@ -15,7 +15,7 @@ final class UsedNames {
 	private const array SUPERGLOBALS = array( '$GLOBALS', '$_SERVER', '$_GET', '$_POST', '$_FILES', '$_COOKIE', '$_SESSION', '$_REQUEST', '$_ENV' );
 
 	/** Functions that call another one by its name. */
-	private const array CALLERS = array( 'array_map', 'array_filter', 'array_reduce', 'array_walk', 'usort', 'uasort', 'uksort', 'array_udiff', 'array_uintersect', 'preg_replace_callback', 'iterator_apply', 'call_user_func', 'call_user_func_array', 'is_callable', 'function_exists', 'class_exists', 'defined', 'constant' );
+	private const array CALLERS = array( 'array_map', 'array_filter', 'array_reduce', 'array_walk', 'usort', 'uasort', 'uksort', 'array_udiff', 'array_uintersect', 'preg_replace_callback', 'iterator_apply', 'call_user_func', 'call_user_func_array', 'is_callable', 'function_exists', 'class_exists', 'interface_exists', 'trait_exists', 'enum_exists', 'method_exists', 'property_exists', 'defined', 'constant', 'register_shutdown_function', 'set_error_handler' );
 
 	/** What PHP itself means by these. */
 	private const array RESERVED = array( 'self', 'parent', 'static', 'true', 'false', 'null', 'int', 'float', 'string', 'bool', 'mixed', 'void', 'never', 'iterable', 'object', 'enum' );
@@ -62,7 +62,15 @@ final class UsedNames {
 			} elseif ( $token->is( array( T_EVAL, T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE ) ) ) {
 				$this->add( $token->text );
 			} elseif ( $token->is( T_NAME_FULLY_QUALIFIED ) ) {
-				$this->add( ltrim( $token->text, '\\' ) );
+				$name = ltrim( $token->text, '\\' );
+				$this->add( $name );
+
+				if ( $this->is( $i + 1, '(' ) && in_array( strtolower( $name ), self::CALLERS, true ) ) {
+					$this->read_called_names( $i + 2 );
+				}
+			} elseif ( $token->is( T_NAME_RELATIVE ) ) {
+				$rest = substr( $token->text, strlen( 'namespace\\' ) );
+				$this->add( $this->namespace !== '' ? "$this->namespace\\$rest" : $rest );
 			} elseif ( $token->is( T_NAME_QUALIFIED ) ) {
 				[ $first, $rest ] = explode( '\\', $token->text, 2 );
 				$this->add( ( $this->imports[ strtolower( $first ) ] ?? "$this->namespace\\$first" ) . "\\$rest" );
@@ -115,9 +123,10 @@ final class UsedNames {
 		}
 
 		if ( $this->is( $i + 1, '(' ) && ! $this->tokens[ $i - 1 ]->is( T_NEW ) ) {
-			$this->add( $this->imports[ strtolower( $word ) ] ?? $word );
+			$called = $this->imports[ strtolower( $word ) ] ?? $word;
+			$this->add( $called );
 
-			if ( in_array( strtolower( $word ), self::CALLERS, true ) ) {
+			if ( in_array( strtolower( $called ), self::CALLERS, true ) ) {
 				$this->read_called_names( $i + 2 );
 			}
 
@@ -142,15 +151,25 @@ final class UsedNames {
 	}
 
 	/**
-	 * Names of functions as text: array_map( 'trim', $texts ).
+	 * Names of functions or classes as text: array_map( 'trim', $texts ) or call_user_func( array( 'WP_Query', 'x' ) ).
 	 */
 	private function read_called_names( int $i ): void {
-		for ( $depth = 1; $depth > 0; $i++ ) {
+		for ( $depth = 1, $end = count( $this->tokens ); $depth > 0 && $i < $end; $i++ ) {
 			$text   = $this->tokens[ $i ]->text;
 			$depth += array( '(' => 1, '[' => 1, ')' => -1, ']' => -1 )[ $text ] ?? 0;
 
-			if ( $depth === 1 && $this->tokens[ $i ]->is( T_CONSTANT_ENCAPSED_STRING ) && preg_match( '/^.\\\\?([a-z_]\w*).$/i', $text, $found ) ) {
-				$this->add( $found[1] );
+			if ( $depth >= 1 && $depth <= 2 && $this->tokens[ $i ]->is( T_CONSTANT_ENCAPSED_STRING ) ) {
+				// Direct string callable at depth 1, or first element of a two-item array callable ['Class', 'method'].
+				$is_array_callable  = $depth === 2
+					&& ( $this->is( $i - 1, '[' ) || ( $this->is( $i - 1, '(' ) && $this->tokens[ $i - 2 ]->is( T_ARRAY ) ) )
+					&& $this->is( $i + 1, ',' )
+					&& ( $this->tokens[ $i + 2 ] ?? null )?->is( T_CONSTANT_ENCAPSED_STRING )
+					&& ( $this->is( $i + 3, ']' ) || $this->is( $i + 3, ')' ) );
+				$is_callable_target = $depth === 1 || $is_array_callable;
+
+				if ( $is_callable_target && preg_match( '/^([\'"])\\\\?([a-z_]\w*(?:\\\\{1,2}[a-z_]\w*)*)\1$/i', $text, $found ) ) {
+					$this->add( str_replace( '\\\\', '\\', $found[2] ) );
+				}
 			}
 		}
 	}
@@ -172,7 +191,7 @@ final class UsedNames {
 		$functions ??= array_flip( get_defined_functions()['internal'] );
 		$constants ??= array_merge( ...array_values( array_diff_key( get_defined_constants( true ), array( 'user' => true ) ) ) );
 
-		if ( isset( $functions[ strtolower( $name ) ] ) || array_key_exists( $name, $constants ) || str_starts_with( $name, '__' ) ) {
+		if ( isset( $functions[ strtolower( $name ) ] ) || array_key_exists( $name, $constants ) ) {
 			return true;
 		}
 

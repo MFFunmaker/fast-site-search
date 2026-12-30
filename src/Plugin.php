@@ -3,6 +3,7 @@
 namespace FastSiteSearch;
 
 use Closure;
+use FastSiteSearch\Administration\AdministrationModule;
 use FastSiteSearch\Indexing\IndexingModule;
 use FastSiteSearch\Language\LanguageModule;
 use FastSiteSearch\Searching\SearchingModule;
@@ -14,16 +15,19 @@ final readonly class Plugin {
 
 	private IndexingModule $indexing;
 	private SearchingModule $searching;
+	private AdministrationModule $administration;
 
 	public function __construct() {
-		$language        = new LanguageModule();
-		$this->indexing  = new IndexingModule( $language );
-		$this->searching = new SearchingModule( $language, $this->indexing );
+		$language             = new LanguageModule();
+		$this->indexing       = new IndexingModule( $language );
+		$this->searching      = new SearchingModule( $language, $this->indexing );
+		$this->administration = new AdministrationModule( $this->indexing, $this->searching );
 	}
 
 	public function boot( string $file ): void {
 		$this->indexing->boot();
 		$this->searching->boot();
+		$this->administration->boot( $file );
 
 		// While the plugin is off nobody notes what changes. The index is stopped at both ends, because WordPress doesn't
 		// always tell a plugin that it is turned off.
@@ -34,7 +38,13 @@ final readonly class Plugin {
 	}
 
 	public function uninstall(): void {
-		$this->on_sites( $this->indexing->uninstall( ... ), true );
+		$this->on_sites(
+			function (): void {
+				$this->indexing->uninstall();
+				$this->searching->uninstall();
+			},
+			true
+		);
 	}
 
 	/**
@@ -61,8 +71,12 @@ final readonly class Plugin {
 
 			foreach ( $sites as $site_id ) {
 				switch_to_blog( $site_id );
-				$work();
-				restore_current_blog();
+
+				try {
+					$work();
+				} finally {
+					restore_current_blog();
+				}
 			}
 
 			$offset += 100;

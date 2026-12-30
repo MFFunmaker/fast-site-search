@@ -1,6 +1,6 @@
 <?php
 /**
- * Removes the index when the plugin is deleted.
+ * Removes the index and the settings when the plugin is deleted.
  *
  * @package FastSiteSearch
  */

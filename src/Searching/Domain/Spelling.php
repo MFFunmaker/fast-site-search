@@ -2,6 +2,8 @@
 
 namespace FastSiteSearch\Searching\Domain;
 
+use FastSiteSearch\Language\Domain\Typos;
+
 /**
  * Finds the word that was meant by a misspelled one.
  *
@@ -13,17 +15,10 @@ final readonly class Spelling {
 	private const int MOST_CORRECTIONS = 3;
 
 	/**
-	 * How many mistakes to expect in a word. None in a number, because "1917" is not a misspelled "1911", and none in a
-	 * word so short that many others are near it.
+	 * How many mistakes to expect in a word.
 	 */
 	public function most_edits( string $term ): int {
-		$length = mb_strlen( $term );
-
-		return match ( true ) {
-			$length < 4 || preg_match( '/\p{N}/u', $term ) === 1 => 0,
-			$length < 8                                          => 1,
-			default                                              => 2,
-		};
+		return Typos::allowed_for( $term );
 	}
 
 	/**
@@ -34,14 +29,29 @@ final readonly class Spelling {
 	 * @return list<KnownTerm> The nearest ones, the most used first.
 	 */
 	public function corrections( string $term, array $candidates ): array {
-		$most    = $this->most_edits( $term );
+		$most = $this->most_edits( $term );
+
+		if ( ! $most || ! $candidates ) {
+			return array();
+		}
+
+		$letters = mb_str_split( $term );
+		$length  = count( $letters );
+		$limit   = $most;
 		$nearest = array();
 
 		foreach ( $candidates as $candidate ) {
-			$distance = $this->distance( $term, $candidate->text );
+			$other = mb_str_split( $candidate->text );
 
-			if ( $distance > 0 && $distance <= $most ) {
+			if ( abs( count( $other ) - $length ) > $limit ) {
+				continue;
+			}
+
+			$distance = self::edits_between( $letters, $other );
+
+			if ( $distance > 0 && $distance <= $limit ) {
 				$nearest[ $distance ][] = $candidate;
+				$limit                  = $distance;
 			}
 		}
 
@@ -49,7 +59,7 @@ final readonly class Spelling {
 			return array();
 		}
 
-		$found = $nearest[ min( array_keys( $nearest ) ) ];
+		$found = $nearest[ $limit ];
 		usort( $found, fn ( KnownTerm $a, KnownTerm $b ) => array( $b->posts, $a->text ) <=> array( $a->posts, $b->text ) );
 
 		return array_slice( $found, 0, self::MOST_CORRECTIONS );
@@ -59,8 +69,14 @@ final readonly class Spelling {
 	 * How many letters to add, remove, replace or swap to get from one word to the other (optimal string alignment).
 	 */
 	public function distance( string $from, string $to ): int {
-		$a        = mb_str_split( $from );
-		$b        = mb_str_split( $to );
+		return self::edits_between( mb_str_split( $from ), mb_str_split( $to ) );
+	}
+
+	/**
+	 * @param list<string> $a
+	 * @param list<string> $b
+	 */
+	private static function edits_between( array $a, array $b ): int {
 		$previous = array();
 		$current  = range( 0, count( $b ) );
 

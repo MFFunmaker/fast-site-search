@@ -11,10 +11,16 @@ composer install   # coding standards and tests
 composer lint      # WordPress standards, and compatibility with PHP 8.3 and up
 composer fix       # fix what can be fixed automatically
 composer test      # unit tests, without WordPress
+node --test tests/scripts/*.test.js   # the ranking in the browser; needs only Node.js
 bin/build          # dist/fast-site-search.zip, holding exactly what wordpress.org gets
 ```
 
-`.distignore` lists what stays out of the release.
+`bin/build` copies an explicit allowlist (`fast-site-search.php`, `uninstall.php`, `readme.txt`, `LICENSE`, `src/`,
+`assets/`) into the release archive so stray local files never ship.
+
+The settings page ranks results in the browser too, and both rankings have to agree. After a change to the formula in
+`Relevance.php`, run `WRITE_RANKINGS=1 composer test` to write what it says to `tests/scripts/rankings.json`, then change
+`assets/settings/ranking.js` until its tests pass.
 
 ### Tests in a real WordPress
 
@@ -53,7 +59,10 @@ A context uses another one only through `Application/Contracts/` there, and only
 `Language/Domain` is open to all, and `Shared` to the outer layers.
 
 `tests/ArchitectureTest.php` fails when Domain or Application uses WordPress or an outer layer, and when a context
-reaches into another. [docs/DESIGN.md](docs/DESIGN.md) has the context map, and explains the index and the search.
+reaches into another. [docs/DESIGN.md](docs/DESIGN.md) has the context map, and explains the index, the search and the
+settings page.
+
+`assets/` has that page's style and scripts. The browser gets them as they are written, so there is nothing to build.
 
 ## Hooks
 
@@ -61,15 +70,15 @@ Other plugins may rely on these and on nothing else. Each is documented where it
 
 | Filter | What it changes | From when |
 |---|---|---|
-| `fast_site_search_post_types` | Which post types are indexed | a new index, which is made at once |
+| `fast_site_search_post_types` | Which post types are indexed (overrides the settings page) | the next index, started on the hourly check or a manual rebuild |
 | `fast_site_search_taxonomies` | Which taxonomies are indexed | the same |
-| `fast_site_search_meta_keys` | Which custom fields are indexed | the same |
+| `fast_site_search_meta_keys` | Which custom fields are indexed (overrides the settings page) | the same |
 | `fast_site_search_stemmer` | How the forms of a word are recognized | the same |
 | `fast_site_search_post_ids` | Which posts are indexed | when a post is read next |
 | `fast_site_search_batch_fields` | The fields of many posts at once, for a plugin that loads its own data | when a post is read next |
 | `fast_site_search_fields` | The fields of one post | when a post is read next |
 | `fast_site_search_weights` | What each field is worth | at once |
-| `fast_site_search_synonyms` | What else to look for when a word is typed | at once |
+| `fast_site_search_synonyms` | What else to look for when a word is typed (one-directional) | at once |
 | `fast_site_search_answers` | Whether the index or WordPress answers a search | at once |
 
 `do_action( 'fast_site_search_reindex', $post_ids )` has posts read again, for data that WordPress doesn't know of.

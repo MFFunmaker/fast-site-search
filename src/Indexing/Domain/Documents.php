@@ -19,5 +19,8 @@ interface Documents {
 	 */
 	public function after( int $post_id, int $limit ): array;
 
+	/**
+	 * About how many there are. A few of them may turn out not to be for everyone.
+	 */
 	public function count(): int;
 }

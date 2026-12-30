@@ -21,9 +21,20 @@ WordPress looks through every post for the exact letters that a visitor typed. P
 * **More is searched:** categories, tags and other public taxonomies, excerpts, authors' names and product codes (SKUs), besides titles and texts.
 * **It stays fast on large sites.** With 171,332 posts on a desktop computer, a search for a usual word took about 3 milliseconds and one for a whole question about 44. WordPress itself took more than a second.
 
-There is nothing to set up. Your theme's search form, results page and filters go on working, because the plugin answers WordPress's own searches. If something is ever wrong with the index, WordPress answers instead.
+It works as soon as it is active. Your theme's search form, results page and filters go on working, because the plugin answers WordPress's own searches. If something is ever wrong with the index, WordPress answers instead.
 
 Everything stays in your own database. The plugin sends nothing anywhere, and adds no scripts or styles to your pages.
+
+= Set it your way =
+
+Under Settings > Fast Site Search you choose:
+
+* how much a word counts in the title, the text, each category or tag, the author and so on, or that a place isn't searched at all;
+* synonyms, so that whoever types "sofa" finds "couch" too;
+* which kinds of content visitors can find;
+* which custom fields are searched as well. Each one is listed with what is in it, so you don't have to know its name in the database.
+
+Next to that you try a search on your own site. It shows the results that visitors would get, why each one is found, and how far it moves up or down. They move along while you drag a slider. Nothing changes for visitors until you save, and until then you can undo each change.
 
 = What stays with WordPress =
 
@@ -35,7 +46,7 @@ Private posts, drafts and posts with a password are not in the index, so nobody 
 
 These filters change what is indexed. A new index is made after a change, while the old one goes on answering:
 
-* `fast_site_search_post_types`, `fast_site_search_taxonomies` and `fast_site_search_meta_keys`: which are indexed.
+* `fast_site_search_post_types`, `fast_site_search_taxonomies` and `fast_site_search_meta_keys`: which are indexed. They have the last word over the settings page.
 * `fast_site_search_stemmer`: how the forms of a word are recognized, for languages other than English.
 
 These change what is indexed of a post, from the next time that it is read:
@@ -51,10 +62,13 @@ These work at once:
 
 `do_action( 'fast_site_search_reindex', $post_ids )` has posts read again.
 
-This makes titles count for more, and finds "trousers" for "pants":
+This makes titles count for more than the settings page says, and finds "trousers" when "pants" is typed (filters are one-directional, so add both directions if you want both):
 
 `add_filter( 'fast_site_search_weights', fn ( $weights ) => array( 'title' => 8 ) + $weights );
-add_filter( 'fast_site_search_synonyms', fn ( $synonyms ) => $synonyms + array( 'pants' => array( 'trousers' ) ) );`
+add_filter( 'fast_site_search_synonyms', function ( $synonyms ) {
+	$synonyms['pants'][] = 'trousers';
+	return $synonyms;
+} );`
 
 With WP-CLI:
 
@@ -65,8 +79,9 @@ With WP-CLI:
 
 1. Install the plugin from the Plugins screen and activate it.
 2. The index is made in the background. That takes seconds on a small site and a few minutes on a very large one. Until it is ready, WordPress answers searches as before.
+3. Settings > Fast Site Search shows how far it is. There you can also try searches, and change what counts.
 
-The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, run `wp fast-site-search rebuild` or let your server run WP-Cron.
+The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp fast-site-search rebuild`, or let your server run WP-Cron.
 
 It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5.7 and 8.0 and with MariaDB 10.11.
 
@@ -90,13 +105,19 @@ Yes. Each site has its own index.
 
 = Does it search custom fields? =
 
-Only `_sku` unless you name others, because custom fields often hold things that visitors must not see:
+Only `_sku` unless you add others under Settings > Fast Site Search, because custom fields often hold things that visitors must not see. A theme or plugin can add them too:
 
 `add_filter( 'fast_site_search_meta_keys', fn ( $keys ) => array( ...$keys, 'isbn' ) );`
 
 = A post is not found. Why? =
 
-`wp fast-site-search status` shows whether the index is ready and which posts it could not read. A post of a type that is left out of searches, a private post and one with a password are never in it.
+Settings > Fast Site Search shows whether the index is ready and which posts it could not read, and so does `wp fast-site-search status`. If you try a search there, you also see where its words are found. A post of a type that is left out of searches, a private post and one with a password are never in it.
+
+== Screenshots ==
+
+1. The settings page. The results on the right show at once what a change does to your own site.
+2. Adding a custom field. The list shows what is in each one, and which are worth searching.
+3. The same page on a phone.
 
 == Changelog ==
 

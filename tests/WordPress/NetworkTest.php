@@ -100,6 +100,26 @@ it( 'searches each site in its own language', function () {
 		->and( on_site( $this->other, fn () => found( 'muller42' ) ) )->toBe( array() );
 } );
 
+it( 'lets each site have settings of its own', function () {
+	$here  = array( a_post( 'Oak cabinet', 'Made of pine.' ), a_post( 'Cabinet', 'Made of oak.' ) );
+	$there = on_site( $this->other, function () {
+		update_option( 'fast_site_search_tuning', array( 'weights' => array( 'title' => 0 ), 'synonyms' => array( array( 'oak', 'elm' ) ) ) );
+		update_option( 'fast_site_search_selection', array( 'left_out_types' => array( 'page' ), 'meta_keys' => array() ) );
+		hourly_check();
+		a_post( 'Oak guide', 'About elm.', array( 'post_type' => 'page' ) );
+
+		return array( a_post( 'Oak cabinet', 'Made of pine.' ), a_post( 'Cabinet', 'Made of elm.' ) );
+	} );
+
+	expect( found( 'oak' ) )->toBe( $here )
+		->and( on_site( $this->other, fn () => found( 'oak' ) ) )->toBe( array( $there[1] ) );
+
+	// Also in one request that prepares the plugin before it goes to the other site.
+	take_plugin_away();
+	( new Plugin() )->uninstall();
+	expect( on_site( $this->other, fn () => array( get_option( 'fast_site_search_tuning' ), get_option( 'fast_site_search_selection' ) ) ) )->toBe( array( false, false ) );
+} );
+
 it( 'renames an author on every site', function () {
 	$author = wp_insert_user( array( 'user_login' => 'thessaly', 'user_pass' => 'x', 'display_name' => 'Thessaly' ) );
 	add_user_to_blog( $this->other, $author, 'author' );

@@ -163,8 +163,6 @@ final readonly class EnglishStemmer implements Stemmer {
 	 * A final -e and a double l.
 	 */
 	private function step_5( string $word ): string {
-		$measure = $this->measure( $word );
-
 		if ( str_ends_with( $word, 'e' ) ) {
 			$stem = substr( $word, 0, -1 );
 			$left = $this->measure( $stem );
@@ -174,7 +172,7 @@ final readonly class EnglishStemmer implements Stemmer {
 			}
 		}
 
-		return $measure > 1 && str_ends_with( $word, 'll' ) ? substr( $word, 0, -1 ) : $word;
+		return str_ends_with( $word, 'll' ) && $this->measure( $word ) > 1 ? substr( $word, 0, -1 ) : $word;
 	}
 
 	private function measure( string $word ): int {
@@ -186,7 +184,7 @@ final readonly class EnglishStemmer implements Stemmer {
 	}
 
 	private function ends_in_double_consonant( string $word ): bool {
-		return strlen( $word ) > 1 && $word[-1] === $word[-2] && str_ends_with( $this->shape( $word ), 'c' );
+		return strlen( $word ) > 1 && $word[-1] === $word[-2] && str_ends_with( $this->shape( $word ), 'cc' );
 	}
 
 	/**

@@ -24,9 +24,11 @@ final readonly class WpdbIndex implements Index {
 			return;
 		}
 
+		$changed = false;
+
 		( $this->transaction )(
-			function () use ( $changes, $entries ): void {
-				$this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
+			function () use ( $changes, $entries, &$changed ): void {
+				$changed = $this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
 
 				// Last, because a request that notes one of these posts meanwhile waits from here on.
 				foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
@@ -38,7 +40,9 @@ final readonly class WpdbIndex implements Index {
 			}
 		);
 
-		wp_cache_set_last_changed( self::CACHE_GROUP );
+		if ( $changed && function_exists( 'wp_cache_set_last_changed' ) ) {
+			wp_cache_set_last_changed( self::CACHE_GROUP );
+		}
 	}
 
 	public function posts(): int {
@@ -49,7 +53,7 @@ final readonly class WpdbIndex implements Index {
 	 * @param non-empty-list<int> $post_ids
 	 * @param array<int, Entry>   $entries  By post.
 	 */
-	private function replace( array $post_ids, array $entries ): void {
+	private function replace( array $post_ids, array $entries ): bool {
 		$catalog  = new Catalog( $this->db, $this->tables );
 		$stored   = $this->stored( $post_ids );
 		$gone     = array();
@@ -61,8 +65,11 @@ final readonly class WpdbIndex implements Index {
 			$before = $stored[ $post_id ] ?? null;
 			$after  = $entries[ $post_id ] ?? null;
 
-			if ( $before && $after && bin2hex( $before['fingerprint'] ) === $after->fingerprint ) {
-				$this->db->run( 'UPDATE %i SET modified = %s WHERE post_id = %d', array( $this->tables->posts, $after->modified, $post_id ) );
+			if ( $before && $after && $before['fingerprint'] === $after->fingerprint ) {
+				if ( $before['modified'] !== $after->modified ) {
+					$this->db->run( 'UPDATE %i SET modified = %s WHERE post_id = %d', array( $this->tables->posts, $after->modified, $post_id ) );
+				}
+
 				continue;
 			}
 
@@ -89,6 +96,10 @@ final readonly class WpdbIndex implements Index {
 			}
 		}
 
+		if ( ! $postings && ! $rows && ! $gone ) {
+			return false;
+		}
+
 		( new Blocks( $this->db, $this->tables->postings ) )->change( $postings );
 		$this->count_terms( array_filter( $counts ) );
 		PackedEntry::save( $rows, $this->db, $this->tables->posts );
@@ -98,6 +109,8 @@ final readonly class WpdbIndex implements Index {
 		}
 
 		$catalog->save();
+
+		return true;
 	}
 
 	/**
@@ -108,7 +121,7 @@ final readonly class WpdbIndex implements Index {
 	private function stored( array $post_ids ): array {
 		return array_column(
 			$this->db->rows(
-				'SELECT post_id, kind_id, fingerprint, lengths, terms FROM %i WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ')',
+				'SELECT post_id, kind_id, modified, fingerprint, lengths, terms FROM %i WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ')',
 				array( $this->tables->posts, ...$post_ids )
 			),
 			null,
@@ -120,39 +133,52 @@ final readonly class WpdbIndex implements Index {
 	 * @param array<int|string, int> $counts In how many more or fewer posts each term is.
 	 */
 	private function count_terms( array $counts ): void {
-		$new  = array();
-		$gone = array();
+		$new    = array();
+		$gone   = array();
+		$max_id = null;
 
 		foreach ( array_chunk( $counts, 1000, true ) as $chunk ) {
 			$terms  = array_map( strval( ... ), array_keys( $chunk ) );
 			$before = array_column(
-				$this->db->rows( 'SELECT term, posts FROM %i WHERE term IN (' . Database::marks( $terms, '%s' ) . ')', array( $this->tables->terms, ...$terms ) ),
-				'posts',
+				$this->db->rows( 'SELECT id, term, posts FROM %i WHERE term IN (' . Database::marks( $terms, '%s' ) . ')', array( $this->tables->terms, ...$terms ) ),
+				null,
 				'term'
 			);
 			$rows   = array();
 			$unused = array();
 
 			foreach ( $terms as $term ) {
-				$posts = ( $before[ $term ] ?? 0 ) + $chunk[ $term ];
+				$posts = ( isset( $before[ $term ] ) ? (int) $before[ $term ]['posts'] : 0 ) + $chunk[ $term ];
 
 				if ( $posts <= 0 ) {
-					$unused[] = $term;
+					if ( isset( $before[ $term ] ) ) {
+						$unused[]      = $term;
+						$gone[ $term ] = (int) $before[ $term ]['id'];
+					}
+
 					continue;
 				}
 
-				$rows[] = array( $term, $this->stemmer->stem( $term ), $posts );
-
-				if ( ! isset( $before[ $term ] ) ) {
-					$new[] = $term;
+				if ( isset( $before[ $term ] ) ) {
+					$rows[] = array( (int) $before[ $term ]['id'], $term, '', '', $posts );
+				} else {
+					$max_id     ??= (int) $this->db->value( 'SELECT COALESCE( MAX( id ), 0 ) FROM %i', array( $this->tables->terms ) );
+					$id           = ++$max_id;
+					$new[ $term ] = $id;
+					$rows[]       = array( $id, $term, $this->stemmer->stem( $term ), mb_substr( $term, 0, 2 ), $posts );
 				}
 			}
 
-			$this->db->insert( 'INSERT INTO %i (term, stem, posts)', array( $this->tables->terms ), '(%s,%s,%d)', $rows, 'ON DUPLICATE KEY UPDATE posts = VALUES( posts )' );
+			$this->db->insert(
+				'INSERT INTO %i (id, term, stem, prefix, posts)',
+				array( $this->tables->terms ),
+				'(%d,%s,%s,%s,%d)',
+				$rows,
+				'ON DUPLICATE KEY UPDATE posts = VALUES( posts )'
+			);
 
 			if ( $unused ) {
 				$this->db->run( 'DELETE FROM %i WHERE term IN (' . Database::marks( $unused, '%s' ) . ')', array( $this->tables->terms, ...$unused ) );
-				array_push( $gone, ...$unused );
 			}
 		}
 

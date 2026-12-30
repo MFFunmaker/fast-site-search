@@ -32,6 +32,13 @@ final readonly class Corpus {
 		$this->meta_keys  = self::sorted( $meta_keys );
 	}
 
+	public function equals( self $other ): bool {
+		return $this->types === $other->types
+			&& $this->statuses === $other->statuses
+			&& $this->taxonomies === $other->taxonomies
+			&& $this->meta_keys === $other->meta_keys;
+	}
+
 	/**
 	 * Two sites that name the same things in another order have the same corpus.
 	 *

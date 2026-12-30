@@ -2,6 +2,8 @@
 
 namespace FastSiteSearch\Indexing\Domain;
 
+use InvalidArgumentException;
+
 /**
  * That a term is in a field of a post, and how often. The index has one for each term, post and field, so it has to be
  * small: beside the post it takes 32 bits.
@@ -28,10 +30,14 @@ final readonly class Posting {
 	) {}
 
 	public static function code( int $kind, int $field, int $frequency, int $length ): int {
-		return $kind << 26 | $field << 16 | min( self::MOST_FREQUENT, $frequency ) << 8 | min( 255, (int) round( self::LENGTH_STEPS * log( $length + 1, 2 ) ) );
+		if ( $kind < 0 || $kind > self::MOST_KINDS || $field < 0 || $field > self::MOST_FIELDS ) {
+			throw new InvalidArgumentException( 'A posting kind or field is out of range.' );
+		}
+
+		return $kind << 26 | $field << 16 | min( self::MOST_FREQUENT, max( 0, $frequency ) ) << 8 | min( 255, (int) round( self::LENGTH_STEPS * log( max( 0, $length ) + 1, 2 ) ) );
 	}
 
 	public static function from( int $code ): self {
-		return new self( $code >> 26, $code >> 16 & self::MOST_FIELDS, $code >> 8 & self::MOST_FREQUENT, 2 ** ( ( $code & 255 ) / self::LENGTH_STEPS ) - 1 );
+		return new self( ( $code >> 26 ) & self::MOST_KINDS, ( $code >> 16 ) & self::MOST_FIELDS, ( $code >> 8 ) & self::MOST_FREQUENT, 2 ** ( ( $code & 255 ) / self::LENGTH_STEPS ) - 1 );
 	}
 }

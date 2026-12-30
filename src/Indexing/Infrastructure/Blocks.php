@@ -35,14 +35,14 @@ final readonly class Blocks {
 
 			foreach ( $changed as $term => $starts ) {
 				foreach ( $starts as $start => $posts ) {
-					$before = $blocks[ $term ][ $start ] ?? '';
+					$before = isset( $blocks[ $term ][ $start ] ) ? PostingBlock::decode_raw_pairs( $blocks[ $term ][ $start ] ) : '';
 					$after  = self::merge( $before, $posts );
 
 					if ( $after === '' && $before !== '' ) {
 						$gone[] = array( (string) $term, $start );
 					} elseif ( $after !== $before ) {
 						foreach ( self::cut( $after, $start, $start === ( $last[ $term ] ?? 0 ) ) as $first_post => $postings ) {
-							$new[] = array( (string) $term, $first_post, bin2hex( $postings ) );
+							$new[] = array( (string) $term, $first_post, PostingBlock::encode( $postings ) );
 						}
 					}
 				}
@@ -65,19 +65,19 @@ final readonly class Blocks {
 		$rows = function () use ( $terms ) {
 			foreach ( $terms as $term => $postings ) {
 				foreach ( self::cut( $postings, 0, true ) as $first_post => $block ) {
-					yield array( (string) $term, $first_post, bin2hex( $block ) );
+					yield array( (string) $term, $first_post, PostingBlock::encode( $block ) );
 				}
 			}
 		};
 
-		$this->save( $rows() );
+		$this->db->insert( 'INSERT INTO %i (term, first_post, postings)', array( $this->table ), '(%s,%d,%b)', $rows() );
 	}
 
 	/**
 	 * @param iterable<array{string, int, string}> $rows
 	 */
 	private function save( iterable $rows ): void {
-		$this->db->insert( 'REPLACE INTO %i (term, first_post, postings)', array( $this->table ), '(%s,%d,UNHEX(%s))', $rows );
+		$this->db->insert( 'REPLACE INTO %i (term, first_post, postings)', array( $this->table ), '(%s,%d,%b)', $rows );
 	}
 
 	/**
@@ -182,34 +182,52 @@ final readonly class Blocks {
 	 * @param list<array{string, int}> $keys
 	 */
 	private function is_one_of( array $keys ): string {
-		return implode( ' OR ', array_fill( 0, count( $keys ), '(term = %s AND first_post = %d)' ) );
+		return '(term, first_post) IN (' . implode( ',', array_fill( 0, count( $keys ), '(%s,%d)' ) ) . ')';
 	}
 
 	/**
+	 * Linear two-pointer merge of sorted replacement postings into a sorted packed 8-byte block.
+	 *
 	 * @param non-empty-array<int, string> $posts The postings that some posts should have now.
 	 */
 	private static function merge( string $block, array $posts ): string {
 		ksort( $posts );
+		$length = strlen( $block );
 
 		// Mostly a new post comes after all others.
-		if ( $block === '' || self::post_at( $block, strlen( $block ) - PackedEntry::BYTES ) < array_key_first( $posts ) ) {
+		if ( $length === 0 || self::post_at( $block, $length - PackedEntry::BYTES ) < array_key_first( $posts ) ) {
 			return $block . implode( '', $posts );
 		}
 
-		$merged = array();
+		$result     = '';
+		$at         = 0;
+		$copy_start = 0;
 
-		foreach ( str_split( $block, PackedEntry::BYTES ) as $posting ) {
-			$post_id = self::post_at( $posting, 0 );
-
-			if ( ! isset( $posts[ $post_id ] ) ) {
-				$merged[ $post_id ] = ( $merged[ $post_id ] ?? '' ) . $posting;
+		foreach ( $posts as $target_id => $replacement ) {
+			while ( $at < $length && self::post_at( $block, $at ) < $target_id ) {
+				$at += PackedEntry::BYTES;
 			}
+
+			if ( $at > $copy_start ) {
+				$result .= substr( $block, $copy_start, $at - $copy_start );
+			}
+
+			while ( $at < $length && self::post_at( $block, $at ) === $target_id ) {
+				$at += PackedEntry::BYTES;
+			}
+
+			if ( $replacement !== '' ) {
+				$result .= $replacement;
+			}
+
+			$copy_start = $at;
 		}
 
-		$merged += $posts;
-		ksort( $merged );
+		if ( $copy_start < $length ) {
+			$result .= substr( $block, $copy_start );
+		}
 
-		return implode( '', $merged );
+		return $result;
 	}
 
 	/**

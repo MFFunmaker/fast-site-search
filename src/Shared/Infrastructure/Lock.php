@@ -40,8 +40,8 @@ final class Lock {
 		$key   = bin2hex( random_bytes( 8 ) );
 		$value = self::value( $key );
 		$taken = $this->db->run(
-			'UPDATE %i SET option_value = %s WHERE option_name = %s AND option_value < %s',
-			array( $this->options, $value, $this->name, (string) time() )
+			"UPDATE %i SET option_value = %s WHERE option_name = %s AND SUBSTRING_INDEX( option_value, '-', 1 ) + 0 < %d",
+			array( $this->options, $value, $this->name, time() )
 		) || $this->db->run(
 			"INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
 			array( $this->options, $this->name, $value )

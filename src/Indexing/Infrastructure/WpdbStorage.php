@@ -30,11 +30,11 @@ final readonly class WpdbStorage implements Storage {
 	) {}
 
 	public function create( Generation $generation ): void {
-		$this->tables( $generation )->create();
+		$this->tables( $generation )->create( defer_indexes: true );
 	}
 
 	public function has( Generation $generation ): bool {
-		$wanted = array_values( get_object_vars( $this->tables( $generation ) ) );
+		$wanted = $this->tables( $generation )->names();
 
 		// Some servers write the names of all tables in lowercase.
 		return ! array_diff( array_map( strtolower( ... ), $wanted ), array_map( strtolower( ... ), Tables::all( $this->db, $this->wpdb->prefix ) ) );

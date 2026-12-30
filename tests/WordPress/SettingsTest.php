@@ -1,0 +1,491 @@
+<?php
+
+/**
+ * The settings page: who may use it, what it shows, and what visitors find after a change.
+ */
+
+use FastSiteSearch\Administration\WordPress\FieldNames;
+use FastSiteSearch\Shared\Infrastructure\Database;
+
+beforeEach( function () {
+	empty_site();
+	wp_set_current_user( 1 );
+} );
+
+afterEach( function () {
+	unset( $GLOBALS['current_screen'], $GLOBALS['wp_scripts'], $GLOBALS['wp_styles'] );
+	wp_set_current_user( 0 );
+} );
+
+/**
+ * What the page asks for, as another request.
+ *
+ * @param array<string, mixed>|null $data
+ */
+function ask( string $method, string $path, ?array $data = null ): WP_REST_Response {
+	$GLOBALS['wp_rest_server'] = null;
+	$request                   = new WP_REST_Request( $method, "/fast-site-search/v1/$path" );
+
+	if ( $data !== null ) {
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_body( wp_json_encode( $data ) );
+	}
+
+	return rest_do_request( $request );
+}
+
+/**
+ * All settings, as the page sends them.
+ *
+ * @param array<string, mixed> $changed
+ *
+ * @return array<string, mixed>
+ */
+function settings( array $changed = array() ): array {
+	return $changed + array(
+		'weights'        => (object) array(),
+		'synonyms'       => array(),
+		'left_out_types' => array(),
+		'meta_keys'      => array(),
+	);
+}
+
+/**
+ * @param array<string, mixed> $changed
+ */
+function save_settings( array $changed ): void {
+	$response = ask( 'POST', 'settings', settings( $changed ) );
+
+	expect( $response->get_status() )->toBe( 200, (string) wp_json_encode( $response->get_data() ) );
+	end_request();
+}
+
+/**
+ * @param array<string, mixed> $changed
+ *
+ * @return array<string, mixed>|null
+ */
+function tried( string $search, array $changed = array() ): ?array {
+	$response = ask( 'POST', 'preview', array( 'search' => $search ) + settings( $changed ) );
+	expect( $response->get_status() )->toBe( 200, (string) wp_json_encode( $response->get_data() ) );
+
+	return $response->get_data();
+}
+
+/**
+ * The page as a browser gets it.
+ *
+ * @return array{html: string, script: string, data: array<string, mixed>, handles: list<string>} With what its scripts
+ *     start from, and the plugin's own scripts and styles on it.
+ */
+function settings_page( string $screen = 'settings_page_fast-site-search' ): array {
+	set_current_screen( $screen );
+	new_request();
+	$GLOBALS['submenu']          = array();
+	// From the menu of WordPress, which only its own pages load.
+	$GLOBALS['admin_page_hooks'] = array( 'options-general.php' => 'settings' );
+	do_action( 'admin_menu' );
+	do_action( "admin_print_styles-$screen" );
+
+	ob_start();
+	do_action( 'settings_page_fast-site-search' );
+	$html = (string) ob_get_clean();
+	// Or the plugin would leave the searches that follow to WordPress, as it does in the admin.
+	unset( $GLOBALS['current_screen'] );
+	$before = wp_scripts()->registered['fast-site-search-page']->extra['before'] ?? array();
+	$script = (string) end( $before );
+	preg_match( '/^window\.fastSiteSearch\.start = (.*);$/s', $script, $match );
+
+	return array(
+		'html'    => $html,
+		'script'  => $script,
+		'data'    => json_decode( $match[1] ?? '[]', true ),
+		'handles' => array_values( preg_grep( '/^fast-site-search/', array( ...wp_scripts()->queue, ...wp_styles()->queue ) ) ),
+	);
+}
+
+it( 'answers only who may change the settings of the site', function ( string $method, string $path, ?array $data ) {
+	a_post( 'Oak cabinet' );
+	expect( ask( $method, $path, $data )->get_status() )->toBe( 200 );
+
+	$before = array( get_option( 'fast_site_search_index' ), get_option( 'fast_site_search_tuning' ) );
+	wp_set_current_user( wp_insert_user( array( 'user_login' => 'thessaly', 'user_pass' => 'x', 'role' => 'editor' ) ) );
+	expect( ask( $method, $path, $data )->get_status() )->toBe( 403 );
+
+	wp_set_current_user( 0 );
+	expect( ask( $method, $path, $data )->get_status() )->toBe( 401 )
+		->and( array( get_option( 'fast_site_search_index' ), get_option( 'fast_site_search_tuning' ) ) )->toBe( $before );
+} )->with( array(
+	'preview'       => array( 'POST', 'preview', array( 'search' => 'oak' ) + settings() ),
+	'settings'      => array( 'POST', 'settings', settings( array( 'weights' => array( 'title' => 9 ) ) ) ),
+	'index'         => array( 'GET', 'index', null ),
+	'work'          => array( 'POST', 'index/work', null ),
+	'rebuild'       => array( 'POST', 'index/rebuild', null ),
+	'custom fields' => array( 'GET', 'custom-fields', null ),
+	'words'         => array( 'POST', 'words', array( 'words' => array( 'oak' ) ) ),
+) );
+
+it( 'changes at once what visitors find first', function () {
+	$title = a_post( 'Oak cabinet', 'Made of pine.' );
+	$text  = a_post( 'Cabinet', 'Made of oak.' );
+	expect( found( 'oak' ) )->toBe( array( $title, $text ) );
+
+	save_settings( array( 'weights' => array( 'title' => 1, 'content' => 10 ) ) );
+	expect( found( 'oak' ) )->toBe( array( $text, $title ) )
+		// The index stays as it is.
+		->and( index()->stage )->toBeNull();
+
+	save_settings( array( 'weights' => array( 'title' => 0, 'content' => 1 ) ) );
+	expect( found( 'oak' ) )->toBe( array( $text ) );
+
+	save_settings( array( 'weights' => array( 'title' => 5, 'content' => 1 ) ) );
+	expect( found( 'oak' ) )->toBe( array( $title, $text ) )
+		->and( get_option( 'fast_site_search_tuning' )['weights'] )->toBe( array() );
+} );
+
+it( 'finds the synonyms of its owner in every direction', function () {
+	$sofa  = a_post( 'A sofa' );
+	$couch = a_post( 'Two couches' );
+	expect( found( 'sofa' ) )->toBe( array( $sofa ) );
+
+	save_settings( array( 'synonyms' => array( array( 'sofa', 'couch' ) ) ) );
+	expect( found( 'sofa' ) )->toBe( array( $sofa, $couch ) )
+		->and( found( 'sofas' ) )->toEqualCanonicalizing( array( $sofa, $couch ) )
+		->and( found( 'couch' ) )->toEqualCanonicalizing( array( $sofa, $couch ) );
+} );
+
+it( 'keeps everything as it was when some of it makes no sense', function ( array $changed, string $code, ?array $words = null ) {
+	save_settings( array( 'weights' => array( 'title' => 7 ), 'synonyms' => array( array( 'sofa', 'couch' ) ) ) );
+	$options  = fn () => array( get_option( 'fast_site_search_tuning' ), get_option( 'fast_site_search_selection' ), get_option( 'fast_site_search_index' ) );
+	$before   = $options();
+	$response = ask( 'POST', 'settings', array( 'weights' => $changed['weights'] ?? array( 'title' => 2 ) ) + settings( $changed ) );
+
+	expect( $response->get_status() )->toBe( 400 )
+		->and( $response->get_data()['code'] )->toBe( $code )
+		->and( $response->get_data()['data']['words'] ?? null )->toBe( $words )
+		->and( $options() )->toBe( $before );
+} )->with( array(
+	'several words as a synonym' => array( array( 'synonyms' => array( array( 'sofa', 'day bed' ) ) ), 'fast_site_search_unusable_words', array( 'day bed' ) ),
+	'nothing to find'            => array( array( 'left_out_types' => array( 'post', 'page' ) ), 'fast_site_search_nothing_found' ),
+	'a weight below nothing'     => array( array( 'weights' => array( 'title' => -1 ) ), 'fast_site_search_failed' ),
+	'a weight above the most'    => array( array( 'weights' => array( 'title' => 11 ) ), 'fast_site_search_failed' ),
+	'a weight in words'          => array( array( 'weights' => array( 'title' => 'much' ) ), 'rest_invalid_param' ),
+	'synonyms without sets'      => array( array( 'synonyms' => array( 5 => array( array( 'sofa' ) ) ) ), 'rest_invalid_param' ),
+) );
+
+it( 'keeps what a field is worth whose plugin is off', function () {
+	update_option( 'fast_site_search_tuning', array( 'weights' => array( 'taxonomy:brand' => 8.0, 'title' => 2.0 ), 'synonyms' => array() ) );
+	save_settings( array( 'weights' => array( 'title' => 3 ) ) );
+
+	expect( get_option( 'fast_site_search_tuning' )['weights'] )->toEqual( array( 'title' => 3, 'taxonomy:brand' => 8 ) );
+} );
+
+it( 'tries settings without changing anything for visitors', function () {
+	$title   = a_post( 'Oak cabinet', 'Made of pine.' );
+	$text    = a_post( 'Cabinet', 'Made of oak.' );
+	$bench   = a_post( 'Bench', 'An acorn.' );
+	$changed = array( 'weights' => array( 'title' => 1, 'content' => 10 ), 'synonyms' => array( array( 'oak', 'acorn' ) ) );
+	$tried   = tried( 'oak', $changed );
+
+	expect( array_column( $tried['posts'], 'before', 'id' ) )->toBe( array( $text => 2, $bench => null, $title => 1 ) )
+		->and( $tried['total'] )->toBe( 3 )
+		->and( $tried['corrections'] )->toBe( array() )
+		->and( $tried['posts'][0]['title'] )->toBe( 'Cabinet' )
+		->and( array_keys( $tried['posts'][0]['evidence'][0][0]['1'] ) )->toBe( array( 'content' ) )
+		->and( (array) $tried['labels'] )->toMatchArray( array( 'title' => 'Title', 'content' => 'Text' ) )
+		->and( (array) $tried['weights'] )->toEqual( array( 'title' => 1, 'content' => 10 ) )
+		->and( $tried['posts'][0]['url'] )->toBe( get_permalink( $text ) )
+		->and( $tried['posts'][0]['type'] )->toBe( 'post' )
+		->and( found( 'oak' ) )->toBe( array( $title, $text ) );
+
+	// And it was no empty promise.
+	save_settings( $changed );
+	expect( found( 'oak' ) )->toBe( array( $text, $bench, $title ) );
+} );
+
+it( 'shows what is found without a kind of content, before there is an index without it', function () {
+	$post = a_post( 'Oak cabinet' );
+	a_post( 'Oak guide', '', array( 'post_type' => 'page' ) );
+
+	expect( array_column( tried( 'oak', array( 'left_out_types' => array( 'page' ) ) )['posts'], 'id' ) )->toBe( array( $post ) );
+} );
+
+it( 'gives the page all it needs to rank by itself', function () {
+	foreach ( range( 1, 12 ) as $i ) {
+		$posts[] = a_post( "Oak cabinet $i" );
+	}
+
+	$posts[] = a_post( 'Bench', 'Made of oak.', array( 'post_type' => 'page' ) );
+	$changed = array( 'left_out_types' => array( 'page' ) );
+
+	expect( tried( 'oak' )['posts'] )->toHaveCount( 8 )
+		->and( array_column( tried( 'oak', array( 'thorough' => true, 'weights' => array( 'title' => 5, 'content' => 1 ) ) )['posts'], 'id' ) )->toEqualCanonicalizing( $posts )
+		->and( tried( 'oak', array( 'thorough' => true ) + $changed )['total'] )->toBe( 12 );
+} );
+
+it( 'counts the posts that have a word', function () {
+	a_post( 'Oak cabinet' );
+	a_post( 'Two oaks', 'An oak.' );
+
+	expect( (array) ask( 'POST', 'words', array( 'words' => array( 'oak', 'cabinets', 'elephant', '12' ) ) )->get_data() )->toBe( array( 'oak' => 2, 'cabinets' => 1, 'elephant' => 0, 12 => 0 ) )
+		// A browser gets an object, whatever the words are.
+		->and( wp_json_encode( ask( 'POST', 'words', array( 'words' => array() ) )->get_data() ) )->toBe( '{}' )
+		->and( ask( 'POST', 'words', array( 'words' => array_fill( 0, 501, 'oak' ) ) )->get_status() )->toBe( 400 );
+} );
+
+it( 'tells what was looked for instead of a misspelled word', function () {
+	a_post( 'Oak cabinets' );
+	a_post( 'A cabinet' );
+
+	expect( tried( 'cabnet' )['corrections'] )->toBe( array( array( 'typed' => 'cabnet', 'meant' => array( 'cabinet', 'cabinets' ) ) ) );
+} );
+
+it( 'has no preview of what WordPress answers', function ( string $search ) {
+	a_post( 'Oak cabinet' );
+
+	expect( tried( $search ) )->toBeNull();
+} )->with( array( '"oak cabinet"', 'oak -pine', '???' ) );
+
+it( 'takes a search as it was typed', function () {
+	$id = a_post( "O'Neill \\ Söhne" );
+
+	expect( array_column( tried( "o'neill \\ söhne" )['posts'], 'id' ) )->toBe( array( $id ) );
+} );
+
+it( 'makes a new index when other content is chosen, and the old one answers until then', function () {
+	$post = a_post( 'Oak cabinet' );
+	$page = a_post( 'Oak guide', '', array( 'post_type' => 'page', 'meta_input' => array( 'colour' => 'Turquoise' ) ) );
+	$both = found( 'oak' );
+	expect( found( 'turquoise' ) )->toBe( array() );
+
+	$status = ask( 'POST', 'settings', settings( array( 'left_out_types' => array( 'post' ), 'meta_keys' => array( 'colour' ) ) ) )->get_data();
+	expect( $status )->toMatchArray( array( 'searchable' => true, 'posts' => 2, 'stage' => 'reading', 'read' => 0, 'expected' => 1, 'held_up' => false, 'failures' => array() ) )
+		->and( found( 'oak' ) )->toBe( $both )->toHaveCount( 2 );
+
+	// The page does the work while it is open. Without it, the background does.
+	expect( wp_next_scheduled( 'fast_site_search_work' ) )->not->toBeFalse()
+		->and( ask( 'POST', 'index/work' )->get_data() )->toMatchArray( array( 'stage' => null, 'posts' => 1, 'waiting' => 0 ) )
+		->and( ask( 'GET', 'index' )->get_data() )->toMatchArray( array( 'stage' => null, 'posts' => 1 ) )
+		->and( found( 'oak' ) )->toBe( array( $page ) )
+		->and( found( 'turquoise' ) )->toBe( array( $page ) );
+
+	// The same once more is no other choice.
+	save_settings( array( 'left_out_types' => array( 'post' ), 'meta_keys' => array( 'colour' ) ) );
+	expect( index()->stage )->toBeNull();
+
+	save_settings( array() );
+	expect( index()->stage )->toBe( 'reading' );
+	background_work();
+	expect( found( 'oak' ) )->toBe( $both )->toContain( $post );
+} );
+
+it( 'finds a kind of content that a plugin brings later', function () {
+	save_settings( array( 'left_out_types' => array( 'page' ) ) );
+	register_post_type( 'recipe', array( 'public' => true ) );
+	hourly_check();
+	$recipe = a_post( 'Oak smoked cheese', '', array( 'post_type' => 'recipe' ) );
+	a_post( 'Oak guide', '', array( 'post_type' => 'page' ) );
+
+	expect( found( 'oak' ) )->toBe( array( $recipe ) );
+	unregister_post_type( 'recipe' );
+} );
+
+it( 'rebuilds the index when asked, but not while another process works on it', function () {
+	$id   = a_post( 'Oak cabinet' );
+	$lock = index_lock( new Database( another_connection() ) );
+	expect( $lock->acquire() )->toBeTrue();
+
+	try {
+		$response = ask( 'POST', 'index/rebuild' );
+		expect( $response->get_status() )->toBe( 409 )
+			->and( $response->get_data()['message'] )->toContain( 'Another process' )
+			->and( index()->stage )->toBeNull();
+	} finally {
+		$lock->release();
+	}
+
+	expect( ask( 'POST', 'index/rebuild' )->get_data()['stage'] )->toBe( 'reading' )
+		->and( found( 'oak' ) )->toBe( array( $id ) );
+	background_work();
+	expect( index()->stage )->toBeNull()->and( found( 'oak' ) )->toBe( array( $id ) );
+} );
+
+it( 'does not forget a choice that is made while another process works on the index', function () {
+	a_post( 'Oak cabinet' );
+	$page = a_post( 'Oak guide', '', array( 'post_type' => 'page' ) );
+	$lock = index_lock( new Database( another_connection() ) );
+	expect( $lock->acquire() )->toBeTrue();
+
+	try {
+		save_settings( array( 'left_out_types' => array( 'post' ) ) );
+		expect( found( 'oak' ) )->toHaveCount( 2 );
+	} finally {
+		$lock->release();
+	}
+
+	background_work();
+	expect( found( 'oak' ) )->toBe( array( $page ) );
+} );
+
+it( 'tells which posts hold a new index up, and why', function () {
+	$id   = a_post( 'Oak &amp; pine' );
+	$fail = fn ( array $fields, int $post_id ) => $post_id === $id ? throw new RuntimeException( 'No such oak' ) : $fields;
+
+	with_filter( 'fast_site_search_fields', $fail, function () use ( $id ) {
+		ask( 'POST', 'index/rebuild' );
+		$status = ask( 'POST', 'index/work' )->get_data();
+
+		expect( $status['held_up'] )->toBeTrue()
+			->and( $status['searchable'] )->toBeTrue()
+			->and( $status['failures'] )->toHaveCount( 1 )
+			->and( $status['failures'][0]['title'] )->toBe( 'Oak & pine' )
+			->and( $status['failures'][0]['reason'] )->toContain( 'No such oak' )
+			->and( $status['failures'][0]['url'] )->toBe( get_edit_post_link( $id, 'raw' ) );
+	} );
+} );
+
+it( 'suggests the custom fields that people see, with what is in them', function () {
+	a_post( 'Oak table', '', array( 'meta_input' => array( 'colour' => 'red', 'level' => '' ) ) );
+	a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'colour' => 'dark red', '_edit_lock' => '1', 'Größe' => 'L', '12' => 'x', 'isbn_code' => 'AB-1', 'supplierPrice' => '9' ) ) );
+	a_post( 'Oak guide', '', array( 'post_type' => 'page', 'meta_input' => array( 'colour' => 'blue', 'level' => 'easy' ) ) );
+	// Nobody finds these, so they are no reason to search a field.
+	a_post( 'Order 7', '', array( 'post_type' => 'shop_order', 'meta_input' => array( 'customer' => 'Thessaly' ) ) );
+	a_post( 'Oak draft', '', array( 'post_status' => 'draft', 'meta_input' => array( 'reviewer' => 'Ondine' ) ) );
+
+	$fields = ask( 'GET', 'custom-fields' )->get_data();
+
+	expect( array_column( $fields, 'label', 'name' ) )->toBe( array( 'colour' => 'Colour', 12 => '12', 'Größe' => 'Größe', 'isbn_code' => 'ISBN code', 'level' => 'Level', 'supplierPrice' => 'Supplier price' ) )
+		->and( $fields[0]['samples'] )->toEqualCanonicalizing( array( 'red', 'dark red', 'blue' ) )
+		->and( $fields[0]['posts'] )->toBe( array( array( 'type' => 'Posts', 'with' => 2, 'of' => 2 ), array( 'type' => 'Pages', 'with' => 1, 'of' => 1 ) ) )
+		->and( array_column( $fields, 'example', 'name' )['level'] )->toBe( array( 'search' => 'easy', 'title' => 'Oak guide' ) )
+		->and( array_column( $fields, 'kind', 'name' ) )->toMatchArray( array( 'colour' => 'text', 'isbn_code' => 'code', 'supplierPrice' => 'number' ) )
+		->and( array_keys( array_filter( array_column( $fields, 'is_private', 'name' ) ) ) )->toBe( array( 'supplierPrice' ) );
+} );
+
+it( 'calls a custom field what a plugin calls it', function () {
+	register_post_meta( 'page', 'wd_type', array( 'type' => 'string', 'single' => true, 'label' => 'Kind of <b>wood</b> &amp; colour' ) );
+	$names = new FieldNames();
+
+	expect( $names->of( 'wd_type' ) )->toBe( is_wp_version_compatible( '6.7' ) ? 'Kind of wood & colour' : 'Wd type' )
+		->and( $names->of( '_' ) )->toBe( '_' )
+		->and( $names->of( 'product-URL' ) )->toBe( 'Product URL' )
+		->and( $names->of( 'countryOfOrigin' ) )->toBe( 'Country of origin' )
+		// Somebody has already written this one for people.
+		->and( $names->of( 'Care Instructions' ) )->toBe( 'Care Instructions' );
+
+	unregister_post_meta( 'page', 'wd_type' );
+} );
+
+it( 'searches as if nothing was set when something else has written to the settings', function ( mixed $nonsense ) {
+	$id = a_post( 'Oak cabinet' );
+	update_option( 'fast_site_search_tuning', $nonsense );
+	update_option( 'fast_site_search_selection', $nonsense );
+	hourly_check();
+
+	expect( found( 'oak' ) )->toBe( array( $id ) )
+		->and( is_answered( array( 's' => 'oak' ) ) )->toBeTrue()
+		->and( tried( 'oak' )['total'] )->toBe( 1 );
+} )->with( array(
+	'text'          => array( 'much' ),
+	'other lists'   => array( array( 'weights' => 'much', 'synonyms' => 5, 'left_out_types' => 5, 'meta_keys' => null ) ),
+	'other values'  => array( array( 'weights' => array( 'title' => 'much' ), 'synonyms' => array( 'sofa' ), 'left_out_types' => array( array() ), 'meta_keys' => array( null ) ) ),
+	'a weight of 99' => array( array( 'weights' => array( 'title' => 99 ), 'synonyms' => array( array( array() ) ) ) ),
+) );
+
+it( 'shows the site as it is', function () {
+	register_taxonomy( 'mood', 'post', array( 'public' => true, 'labels' => array( 'name' => 'Moods' ) ) );
+	a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'colour' => 'red' ) ) );
+	a_post( 'Oak guide', '', array( 'post_type' => 'page' ) );
+	save_settings( array( 'weights' => array( 'title' => 9, 'taxonomy:mood' => 0 ), 'synonyms' => array( array( 'sofa', 'couch' ) ), 'left_out_types' => array( 'page' ), 'meta_keys' => array( 'colour' ) ) );
+	background_work();
+
+	[ 'html' => $html, 'data' => $data, 'handles' => $handles ] = settings_page();
+	$fields = array_column( $data['fields'], null, 'label' );
+
+	expect( array_keys( $fields ) )->toBe( array( 'Title', 'Categories', 'Moods', 'Tags', 'Excerpt', 'Text', 'Author', 'Colour' ) )
+		->and( $fields['Title'] )->toEqual( array( 'name' => 'title', 'label' => 'Title', 'weight' => 9, 'usual' => 5, 'is_custom' => false ) )
+		->and( $fields['Moods']['weight'] )->toEqual( 0 )
+		->and( $fields['Colour']['is_custom'] )->toBeTrue()
+		->and( $data['synonyms'] )->toBe( array( array( 'sofa', 'couch' ) ) )
+		->and( array_column( $data['types'], 'is_found', 'name' ) )->toBe( array( 'post' => true, 'page' => false ) )
+		->and( $data['status']['posts'] )->toBe( 1 )
+		// Its first search is one that finds something.
+		->and( $data['search'] )->toBe( 'cabinet' )
+		->and( array_column( $data['preview']['posts'], 'title' ) )->toBe( array( 'Oak cabinet' ) )
+		->and( (array) $data['words'] )->toBe( array( 'sofa' => 0, 'couch' => 0 ) )
+		->and( $html )->toContain( 'data-word="sofa"', 'data-word="couch"', 'id="fss-field-taxonomy:mood"', 'data-custom' )
+		->and( substr_count( $html, 'type="range"' ) )->toBe( 8 + 1 )
+		->and( $handles )->toContain( 'fast-site-search', 'fast-site-search-ranking' );
+
+	unregister_taxonomy( 'mood' );
+} );
+
+it( 'tells when other plugins have a say', function () {
+	$others = fn () => array_intersect_key( settings_page()['data'], array( 'has_other_weights' => 1, 'has_other_contents' => 1 ) );
+
+	expect( $others() )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => false ) )
+		->and( with_filter( 'fast_site_search_weights', fn ( array $weights ) => $weights, $others ) )->toBe( array( 'has_other_weights' => true, 'has_other_contents' => false ) )
+		->and( with_filter( 'fast_site_search_post_ids', fn ( array $ids ) => $ids, $others ) )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => true ) );
+} );
+
+it( 'works on an empty site and before there is an index', function () {
+	expect( settings_page()['data'] )->toMatchArray( array( 'search' => '', 'preview' => null ) );
+
+	take_plugin_away();
+	( new FastSiteSearch\Plugin() )->uninstall();
+	wp_insert_post( array( 'post_title' => 'Oak cabinet', 'post_status' => 'publish' ) );
+	$data = settings_page()['data'];
+
+	expect( $data['status'] )->toMatchArray( array( 'searchable' => false, 'posts' => 0 ) )
+		->and( $data['preview'] )->toBeNull()
+		->and( $data['search'] )->toBe( 'cabinet' );
+
+	// An owner who changes something before the first index is ready gets the first index with that choice.
+	save_settings( array( 'weights' => array( 'title' => 7 ), 'left_out_types' => array( 'page' ) ) );
+	background_work();
+	expect( is_answered( array( 's' => 'oak' ) ) )->toBeTrue()->and( found( 'oak' ) )->toHaveCount( 1 );
+} );
+
+it( 'shows names and titles as text, whatever is in them', function () {
+	$evil = '</script><img src=x onerror=alert(1)>"\'';
+	register_post_type( 'evil', array( 'public' => true, 'labels' => array( 'name' => $evil ) ) );
+	a_post( 'Oak cabinet' . $evil, '', array( 'post_type' => 'evil' ) );
+	save_settings( array( 'synonyms' => array( array( 'oak"><', 'tree' ) ), 'meta_keys' => array( $evil ) ) );
+	hourly_check();
+	$page = settings_page();
+
+	expect( $page['html'] )->not->toContain( '<img' )
+		->and( $page['html'] )->not->toContain( 'oak">' )
+		->and( $page['html'] )->toContain( 'data-word="oak&quot;&gt;&lt;"' )
+		->and( $page['script'] )->not->toContain( '<' )
+		->and( $page['data']['preview']['posts'] )->not->toBe( array() )
+		->and( array_column( $page['data']['types'], 'label', 'name' )['evil'] )->toBe( $evil );
+
+	unregister_post_type( 'evil' );
+} );
+
+it( 'is in the menu and on the Plugins screen for those who may use it', function ( bool $is_owner ) {
+	if ( ! $is_owner ) {
+		wp_set_current_user( wp_insert_user( array( 'user_login' => 'ondine', 'user_pass' => 'x', 'role' => 'editor' ) ) );
+	}
+
+	settings_page();
+	$links = apply_filters( 'plugin_action_links_fast-site-search/fast-site-search.php', array( 'deactivate' => 'Deactivate' ) );
+
+	expect( in_array( 'fast-site-search', array_column( $GLOBALS['submenu']['options-general.php'] ?? array(), 2 ), true ) )->toBe( $is_owner )
+		->and( array_keys( $links ) )->toBe( $is_owner ? array( 'settings', 'deactivate' ) : array( 'deactivate' ) )
+		->and( $links['settings'] ?? 'options-general.php?page=fast-site-search' )->toContain( 'options-general.php?page=fast-site-search' );
+} )->with( array( 'an owner' => true, 'an editor' => false ) );
+
+it( 'leaves all other pages alone', function () {
+	expect( settings_page( 'edit-post' )['handles'] )->toBe( array() );
+
+	unset( $GLOBALS['current_screen'] );
+	new_request();
+	expect( own_statements( fn () => do_action( 'admin_menu' ) ) )->toBe( array() )
+		->and( has_filter( 'plugin_action_links_fast-site-search/fast-site-search.php' ) )->toBeFalse();
+
+	// Every REST request of any plugin gets there.
+	$GLOBALS['wp_rest_server'] = null;
+	expect( own_statements( fn () => rest_get_server() ) )->toBe( array() );
+} );

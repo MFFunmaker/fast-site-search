@@ -15,10 +15,10 @@ use FastSiteSearch\Searching\Domain\Synonyms;
  * @param array<string, array{int, Closeness}> $terms Posts and closeness by term.
  */
 function clause( array $terms, float $share = 1 ): Clause {
-	$reading = new Reading();
+	$reading = Reading::empty();
 
 	foreach ( $terms as $text => [ $posts, $closeness ] ) {
-		$reading->add( new KnownTerm( $text, $text, $posts ), $closeness );
+		$reading = $reading->with( new KnownTerm( $text, $text, $posts ), $closeness );
 	}
 
 	return new Clause( (string) array_key_first( $terms ), array( $reading ), $share );
@@ -68,14 +68,15 @@ it( 'prefers one mistake to two, however common the word', function () {
 	expect( array_column( ( new Spelling() )->corrections( 'cabinetsyx', $terms ), 'text' ) )->toBe( array( 'cabinetsy' ) );
 } );
 
-it( 'keeps a term once, as near as it can be', function () {
-	$reading = new Reading();
+it( 'keeps a term once, as near as it can be, without mutating prior readings', function () {
 	$term    = new KnownTerm( 'oak', 'oak', 4 );
-	$reading->add( $term, Closeness::BEGINNING );
-	$reading->add( $term, Closeness::SAME );
-	$reading->add( $term, Closeness::MISSPELLED );
+	$first   = Reading::empty()->with( $term, Closeness::BEGINNING );
+	$reading = $first
+		->with( $term, Closeness::SAME )
+		->with( $term, Closeness::MISSPELLED );
 
-	expect( $reading->weights() )->toBe( array( 'oak' => 1.0 ) );
+	expect( $first->weights() )->toBe( array( 'oak' => Closeness::BEGINNING->weight() ) )
+		->and( $reading->weights() )->toBe( array( 'oak' => 1.0 ) );
 } );
 
 it( 'takes how common a word is from the terms that surely mean it', function () {
@@ -162,4 +163,13 @@ it( 'gives the same order for a page as for everything', function ( int $posts, 
 	'past the end'           => array( 5000, 6000, 10 ),
 	'everything'             => array( 5000, 0, null ),
 	'fewer posts than asked' => array( 3, 0, 10 ),
+	'zero requested'         => array( 5000, 0, 0 ),
+	'near integer max'       => array( 10, PHP_INT_MAX - 2, 10 ),
 ) );
+
+it( 'does not look up :* for unprefixed fields and guards zero average length', function () {
+	$engine = new Engine( array( ':*' => 9.0, '*' => 1.0 ), Synonyms::none() );
+
+	expect( $engine->weight( 'title' ) )->toBe( 1.0 )
+		->and( Engine::amount( new Occurrence( 'post', 'publish', 'title', 2, 4, 0.0 ) ) )->toBeGreaterThan( 0.0 );
+} );

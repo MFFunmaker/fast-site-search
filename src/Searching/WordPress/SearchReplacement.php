@@ -109,7 +109,7 @@ final class SearchReplacement {
 
 		// Without these exact conditions another plugin has changed them, or this is not the search itself but the posts of
 		// its comments. With other groups than single posts the results are not posts of the index.
-		if ( ! $site || count( $where ) !== 2 || ! in_array( trim( $clauses['groupby'] ), array( '', "$wpdb->posts.ID" ), true ) ) {
+		if ( ! $site || count( $where ) !== 2 || ! self::has_balanced_parens( $where[0] ) || ! in_array( trim( $clauses['groupby'] ), array( '', "$wpdb->posts.ID" ), true ) ) {
 			return null;
 		}
 
@@ -139,6 +139,7 @@ final class SearchReplacement {
 		}
 
 		[ $search->page, $search->total ] = $found;
+		$search->has_limits               = trim( $clauses['limits'] ) !== '';
 
 		$clauses = $this->only( $search->page, $clauses, $where );
 
@@ -146,6 +147,13 @@ final class SearchReplacement {
 		// still is what it would run, and the name under which it caches the posts. Under its own statement for the words it
 		// would later take them for its own results.
 		if ( ! $is_usual ) {
+			if ( ! ( $this->database )()->accepts( $clauses['where'] . $clauses['orderby'] ) ) {
+				$search->page  = null;
+				$search->total = null;
+
+				return null;
+			}
+
 			$search->page = null;
 		}
 
@@ -168,7 +176,7 @@ final class SearchReplacement {
 		}
 
 		return array(
-			'where'   => "$where[0] AND $posts.ID IN ($ids) $where[1]",
+			'where'   => "$where[0] AND $posts.ID IN ($ids) AND $posts.post_password = '' $where[1]",
 			'orderby' => "FIELD( $posts.ID, $ids )",
 			'limits'  => $clauses['limits'] === '' ? '' : 'LIMIT 0, ' . count( $page ),
 		) + $clauses;
@@ -215,7 +223,43 @@ final class SearchReplacement {
 	 * requests as the admin too.
 	 */
 	private static function is_for_editors(): bool {
-		return wp_doing_ajax() || wp_is_serving_rest_request() ? str_starts_with( (string) wp_get_raw_referer(), admin_url() ) : is_admin();
+		if ( wp_doing_ajax() || wp_is_serving_rest_request() ) {
+			if ( ! is_user_logged_in() || ! current_user_can( 'edit_posts' ) ) {
+				return false;
+			}
+
+			$referer = (string) wp_get_raw_referer();
+			$admin   = rtrim( admin_url(), '/' );
+
+			if ( $referer === $admin || str_starts_with( $referer, "$admin/" ) ) {
+				return true;
+			}
+
+			// When Referrer-Policy strips paths, the block editor still sends context=edit on REST requests.
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only check; capability already verified above.
+			return wp_is_serving_rest_request() && ( $_GET['context'] ?? '' ) === 'edit';
+		}
+
+		return is_admin();
+	}
+
+	private static function has_balanced_parens( string $sql ): bool {
+		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/", '', $sql );
+		$depth   = 0;
+
+		for ( $i = 0, $end = strlen( $cleaned ); $i < $end; $i++ ) {
+			if ( $cleaned[ $i ] === '(' ) {
+				++$depth;
+			} elseif ( $cleaned[ $i ] === ')' ) {
+				--$depth;
+
+				if ( $depth < 0 ) {
+					return false;
+				}
+			}
+		}
+
+		return $depth === 0;
 	}
 
 	/**
@@ -237,6 +281,10 @@ final class SearchReplacement {
 
 		// If another plugin has changed the statement, it expects WordPress to run it.
 		if ( $posts !== null || ! $search || $search->page === null || $search->request !== $query->request ) {
+			if ( $search && ( $posts !== null || $search->request !== $query->request ) ) {
+				$search->total = null;
+			}
+
 			return $posts;
 		}
 
@@ -262,16 +310,23 @@ final class SearchReplacement {
 
 		if ( ! $query->get( 'no_found_rows' ) && $found ) {
 			/** This filter is documented in wp-includes/class-wp-query.php */
-			$query->found_posts   = (int) apply_filters_ref_array( 'found_posts', array( $search->total, &$query ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress leaves this to whoever gives the posts.
-			$query->max_num_pages = $limit > 0 && ! $query->get( 'nopaging' ) ? (int) ceil( $query->found_posts / $limit ) : 0;
+			$query->found_posts   = max( 0, (int) apply_filters_ref_array( 'found_posts', array( $search->total, &$query ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress leaves this to whoever gives the posts.
+			$query->max_num_pages = $search->has_limits && $limit > 0 && ! $query->get( 'nopaging' ) ? (int) ceil( $query->found_posts / $limit ) : 0;
 		}
 
 		return $found;
 	}
 
 	private function give_total( mixed $sql, WP_Query $query ): mixed {
-		$total = isset( $this->searches[ $query ] ) ? $this->searches[ $query ]->total : null;
+		$search = $this->searches[ $query ] ?? null;
 
-		return $total === null ? $sql : "SELECT $total";
+		if ( ! $search || $search->total === null || $search->request !== $query->request || $query->get( 'suppress_filters' ) ) {
+			return $sql;
+		}
+
+		$total         = $search->total;
+		$search->total = null;
+
+		return "SELECT $total";
 	}
 }

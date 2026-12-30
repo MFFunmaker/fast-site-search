@@ -25,6 +25,8 @@ final readonly class ChangeNotes {
 	public function posts( array $post_ids ): void {
 		$state = $this->states->latest();
 
+		sort( $post_ids );
+
 		foreach ( array_chunk( $post_ids, 1000 ) as $chunk ) {
 			if ( $state->live() ) {
 				$tables     = $this->tables( $state->live() );
@@ -32,13 +34,20 @@ final readonly class ChangeNotes {
 				$marks      = Database::marks( $chunk, '%d' );
 
 				// A post that is indexed at this moment moves from the changes to the index, so they are looked at in that order.
-				$this->note(
-					$state->live(),
-					"SELECT post_id FROM ( SELECT post_id FROM %i WHERE post_id IN ($marks)
-					UNION SELECT post_id FROM %i WHERE post_id IN ($marks)
-					UNION SELECT p.ID FROM %i p WHERE p.ID IN ($marks) AND {$searchable->condition} ) changed",
-					array( $tables->changes, ...$chunk, $tables->posts, ...$chunk, $this->wpdb->posts, ...$chunk, ...$searchable->values )
+				// Selecting first avoids InnoDB shared locks on changes and posts in the opposite order of WpdbIndex::apply().
+				$matched = array_map(
+					intval( ... ),
+					$this->db->column(
+						"SELECT post_id FROM ( SELECT post_id FROM %i WHERE post_id IN ($marks)
+						UNION SELECT post_id FROM %i WHERE post_id IN ($marks)
+						UNION SELECT p.ID FROM %i p WHERE p.ID IN ($marks) AND {$searchable->condition} ) changed ORDER BY post_id",
+						array( $tables->changes, ...$chunk, $tables->posts, ...$chunk, $this->wpdb->posts, ...$chunk, ...$searchable->values )
+					)
 				);
+
+				if ( $matched ) {
+					$this->note( $state->live(), 'VALUES ' . Database::marks( $matched, '(%d)' ), $matched );
+				}
 			}
 
 			if ( $state->next() ) {

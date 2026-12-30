@@ -46,9 +46,40 @@ final readonly class Engine {
 	 * What an occurrence is worth, before many of them count for less and less.
 	 */
 	public function value( Occurrence $occurrence ): float {
+		return $this->weight( $occurrence->field ) * self::amount( $occurrence );
+	}
+
+	/**
+	 * Sound upper bound on value() for any occurrence in a field whose block has at most $max_frequency occurrences and
+	 * $max_density (frequency / length). Holds for all live field weights and average lengths without reindexing.
+	 */
+	public function max_value( string $field, float $average_length, int $max_frequency, float $max_density ): float {
+		$weight = $this->weight( $field );
+
+		if ( $weight <= 0.0 || $max_frequency <= 0 ) {
+			return 0.0;
+		}
+
+		$correction = self::LENGTH_CORRECTIONS[ $field ] ?? self::LENGTH_CORRECTION;
+		$by_freq    = $max_frequency / ( 1.0 - $correction );
+
+		if ( ! is_finite( $max_density ) ) {
+			return $weight * $by_freq;
+		}
+
+		$by_density = ( max( 1.0, $average_length ) / $correction ) * $max_density;
+
+		return $weight * min( $by_freq, $by_density );
+	}
+
+	/**
+	 * How much of a word there is in a field, corrected for the field's length. This is all of an occurrence's worth that
+	 * doesn't depend on what the field is worth.
+	 */
+	public static function amount( Occurrence $occurrence ): float {
 		$correction = self::LENGTH_CORRECTIONS[ $occurrence->field ] ?? self::LENGTH_CORRECTION;
 
-		return $this->weight( $occurrence->field ) * $occurrence->frequency / ( 1 - $correction + $correction * $occurrence->length / $occurrence->average_length );
+		return $occurrence->frequency / ( 1 - $correction + $correction * $occurrence->length / max( 1.0, $occurrence->average_length ) );
 	}
 
 	public function is_optional( string $word ): bool {
@@ -64,9 +95,28 @@ final readonly class Engine {
 		return new self( array_combine( $fields, array_map( $this->weight( ... ), $fields ) ), $this->synonyms, $this->optional_words );
 	}
 
-	private function weight( string $field ): float {
+	/**
+	 * The same engine, but one field is worth something else.
+	 */
+	public function with( string $field, float $weight ): self {
+		return $this->with_weights( array( $field => $weight ) );
+	}
+
+	/**
+	 * The same engine, with several field weights overridden at once.
+	 *
+	 * @param array<string, float> $weights
+	 */
+	public function with_weights( array $weights ): self {
+		return new self( $weights + $this->weights, $this->synonyms, $this->optional_words );
+	}
+
+	/**
+	 * What a field is worth, by its own name or as one of a group.
+	 */
+	public function weight( string $field ): float {
 		$group = strstr( $field, ':', true );
 
-		return (float) ( $this->weights[ $field ] ?? $this->weights[ $group . ':' . self::ANY ] ?? $this->weights[ self::ANY ] ?? 0 );
+		return (float) ( $this->weights[ $field ] ?? ( $group !== false ? $this->weights[ $group . ':' . self::ANY ] ?? null : null ) ?? $this->weights[ self::ANY ] ?? 0 );
 	}
 }

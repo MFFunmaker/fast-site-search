@@ -2,6 +2,7 @@
 
 namespace FastSiteSearch\Searching\WordPress;
 
+use FastSiteSearch\Indexing\Application\Contracts\Field;
 use WP_Query;
 
 /**
@@ -25,6 +26,9 @@ final class WordPressSearch {
 	/** How many posts there are on all pages, when WordPress can't count them. */
 	public ?int $total = null;
 
+	/** Whether the original query had a LIMIT clause. */
+	public bool $has_limits = false;
+
 	public function __construct( string $conditions ) {
 		$this->conditions = $conditions;
 	}
@@ -33,7 +37,7 @@ final class WordPressSearch {
 	 * Whether it asks for something that the index can't tell: words next to each other, or words that must not be there.
 	 */
 	public function needs_exact_text( WP_Query $query ): bool {
-		if ( $query->get( 'exact' ) || $query->get( 'sentence' ) || str_contains( $this->conditions, ' NOT LIKE ' ) ) {
+		if ( $query->get( 'exact' ) || $query->get( 'sentence' ) || str_contains( $this->without_literals(), ' NOT LIKE ' ) ) {
 			return true;
 		}
 
@@ -52,13 +56,21 @@ final class WordPressSearch {
 	 * @return list<string>|null The fields that it is limited to, or null when it searches all that WordPress would.
 	 */
 	public function fields(): ?array {
+		$sql     = $this->without_literals();
 		$columns = array(
-			'title'   => 'post_title',
-			'excerpt' => 'post_excerpt',
-			'content' => 'post_content',
+			Field::TITLE   => 'post_title',
+			Field::EXCERPT => 'post_excerpt',
+			Field::CONTENT => 'post_content',
 		);
-		$used    = array_keys( array_filter( $columns, fn ( string $column ) => str_contains( $this->conditions, ".$column LIKE " ) ) );
+		$used    = array_keys( array_filter( $columns, fn ( string $column ) => str_contains( $sql, ".$column LIKE " ) ) );
 
 		return count( $used ) === count( $columns ) ? null : $used;
+	}
+
+	/**
+	 * Conditions with single-quoted literals emptied so user search text can't mimic SQL fragments.
+	 */
+	private function without_literals(): string {
+		return (string) preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/", "''", $this->conditions );
 	}
 }

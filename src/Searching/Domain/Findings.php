@@ -1,0 +1,81 @@
+<?php
+
+namespace FastSiteSearch\Searching\Domain;
+
+/**
+ * Tells why a search has found a post: what speaks for it, whatever its fields are worth.
+ */
+final readonly class Findings {
+
+	public function __construct(
+		private Occurrences $occurrences,
+	) {}
+
+	/**
+	 * With this and the rarity of each clause, posts can be ranked for other weights without the index: a clause counts by
+	 * its best reading, and in a reading the nearest term that a searched field has decides how near it is.
+	 *
+	 * @param list<int> $post_ids Some of the posts in the ranking.
+	 *
+	 * @return array<int, array<int, array<int, array<string, array<string, float>>>>> By post, clause, reading, closeness
+	 *     of the terms and field: how much of them there is. Also in fields that are worth nothing now.
+	 */
+	public function evidence( Ranking $ranking, array $post_ids ): array {
+		if ( ! $post_ids || ! $ranking->clauses ) {
+			return array_fill_keys( $post_ids, array() );
+		}
+
+		$evidence = array_fill_keys( $post_ids, array() );
+		$this->occurrences->load( $ranking->terms(), $evidence );
+		$amounts = array();
+
+		foreach ( $ranking->clauses as $c => $clause ) {
+			foreach ( $clause->readings as $r => $reading ) {
+				foreach ( $reading->weights() as $term => $closeness ) {
+					foreach ( $this->occurrences->of( (string) $term, $evidence ) as $list ) {
+						for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
+							if ( ! isset( $evidence[ $list[ $i ] ] ) ) {
+								continue;
+							}
+
+							$code = $list[ $i + 1 ];
+
+							if ( ! isset( $amounts[ $code ] ) ) {
+								$occurrence       = $this->occurrences->meaning( $code );
+								$amounts[ $code ] = array( $occurrence->field, Engine::amount( $occurrence ) );
+							}
+
+							[ $field, $worth ] = $amounts[ $code ];
+							$amount            = &$evidence[ $list[ $i ] ][ $c ][ $r ][ (string) $closeness ][ $field ];
+							$amount            = ( $amount ?? 0 ) + $worth;
+							unset( $amount );
+						}
+					}
+				}
+			}
+		}
+
+		return $evidence;
+	}
+
+	/**
+	 * @param array<int, array<int, array<int, array<string, array<string, float>>>>> $evidence
+	 *
+	 * @return list<string> The names of all fields in it.
+	 */
+	public static function fields( array $evidence ): array {
+		$fields = array();
+
+		foreach ( $evidence as $clauses ) {
+			foreach ( $clauses as $readings ) {
+				foreach ( $readings as $terms ) {
+					foreach ( $terms as $amounts ) {
+						$fields += $amounts;
+					}
+				}
+			}
+		}
+
+		return array_map( strval( ... ), array_keys( $fields ) );
+	}
+}

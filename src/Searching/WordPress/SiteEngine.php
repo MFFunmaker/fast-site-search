@@ -5,27 +5,17 @@ namespace FastSiteSearch\Searching\WordPress;
 use FastSiteSearch\Language\Domain\Analysis;
 use FastSiteSearch\Searching\Domain\Engine;
 use FastSiteSearch\Searching\Domain\Synonyms;
+use FastSiteSearch\Searching\Domain\Tuning;
 use WP_Query;
 
 /**
- * The search engine for a query: the default one, as the site's filters change it.
+ * The search engine for a query: as the owner has set it, and as other plugins change it.
  */
 final readonly class SiteEngine {
 
-	/**
-	 * Only the title's weight comes from measurements: 5 ranked best over four collections of judged searches, which had
-	 * no other fields.
-	 */
-	private const array WEIGHTS = array(
-		'title'      => 5,
-		'meta:_sku'  => 5,
-		'taxonomy:*' => 3,
-		'excerpt'    => 2,
-		'meta:*'     => 1,
-		'content'    => 1,
-		'author'     => 1,
-		'*'          => 1,
-	);
+	public function __construct(
+		private Tuning $tuning,
+	) {}
 
 	public function for( WP_Query $query, Analysis $analysis ): Engine {
 		/**
@@ -36,7 +26,7 @@ final readonly class SiteEngine {
 		 *     plugins add. 0 leaves a field out.
 		 * @param WP_Query             $query   The search.
 		 */
-		$weights = (array) apply_filters( 'fast_site_search_weights', self::WEIGHTS, $query );
+		$weights = (array) apply_filters( 'fast_site_search_weights', $this->tuning->weights(), $query );
 		$weights = array_filter( $weights, fn ( mixed $weight ) => is_numeric( $weight ) && is_finite( (float) $weight ) && $weight >= 0 );
 
 		/**
@@ -46,7 +36,7 @@ final readonly class SiteEngine {
 		 *     spaces in them are left out.
 		 * @param WP_Query                $query    The search.
 		 */
-		$synonyms = (array) apply_filters( 'fast_site_search_synonyms', array(), $query );
+		$synonyms = (array) apply_filters( 'fast_site_search_synonyms', $this->tuning->others(), $query );
 		$synonyms = array_map( fn ( mixed $others ) => array_filter( (array) $others, is_string( ... ) ), $synonyms );
 
 		return new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ) );
@@ -59,6 +49,8 @@ final readonly class SiteEngine {
 	 * @return list<string>
 	 */
 	private function stopwords( Analysis $analysis ): array {
+		static $cached = array();
+
 		$words = new class() extends WP_Query {
 
 			/**
@@ -70,7 +62,12 @@ final readonly class SiteEngine {
 		};
 
 		$listed = array_filter( $words->all(), is_string( ... ) );
+		$key    = $analysis->signature() . "\0" . implode( "\0", $listed );
 
-		return array_map( strval( ... ), array_keys( $analysis->tokenizer->count( implode( ' ', array( ...range( 'a', 'z' ), ...$listed ) ) )->counts ) );
+		if ( ! isset( $cached[ $key ] ) ) {
+			$cached[ $key ] = array_map( strval( ... ), array_keys( $analysis->tokenizer->count( implode( ' ', array( ...range( 'a', 'z' ), ...$listed ) ) )->counts ) );
+		}
+
+		return $cached[ $key ];
 	}
 }

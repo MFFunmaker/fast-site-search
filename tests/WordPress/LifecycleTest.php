@@ -96,6 +96,8 @@ it( 'needs next to nothing of the request in which it is turned on', function ()
 
 it( 'leaves nothing behind when it is deleted', function () {
 	a_post( 'Oak cabinet' );
+	update_option( 'fast_site_search_tuning', array( 'weights' => array( 'title' => 9 ), 'synonyms' => array() ) );
+	update_option( 'fast_site_search_selection', array( 'left_out_types' => array(), 'meta_keys' => array( 'colour' ) ) );
 	hourly_check();
 	turn_off();
 	$hooks = array_keys( $GLOBALS['wp_filter'] );

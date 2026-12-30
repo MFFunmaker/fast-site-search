@@ -15,6 +15,9 @@ final readonly class PostOrder {
 	 */
 	private const int MANY = 1000;
 
+	/** Maximum page depth ($skipped + $count) for covering-index cursor pull before falling back to IN (...). */
+	private const int MAX_PULL_NEED = 2000;
+
 	/**
 	 * @param Database $db
 	 * @param string   $posts   The posts table.
@@ -40,18 +43,108 @@ final readonly class PostOrder {
 	 * @return list<int>|null Null when there are more posts than the database takes in one statement.
 	 */
 	public function slice( array $post_ids, int $skipped, ?int $count ): ?array {
-		if ( ! $post_ids ) {
+		$skipped = max( 0, $skipped );
+
+		if ( ! $post_ids || $count === 0 || $skipped >= count( $post_ids ) ) {
 			return array();
 		}
 
+		if ( $count !== null && count( $post_ids ) > self::MANY && $skipped + $count <= self::MAX_PULL_NEED ) {
+			$pulled = $this->pull_by_date( $post_ids, $skipped, $count );
+
+			if ( $pulled !== null ) {
+				return $pulled;
+			}
+		}
+
+		$where = PostFilter::sargable_dates( $this->where, $this->posts );
 		$id    = "{$this->posts}.ID";
-		$hint  = count( $post_ids ) > self::MANY ? 'IGNORE INDEX (PRIMARY)' : '';
+		$hint  = count( $post_ids ) > self::MANY && $this->uses_date_index() ? 'IGNORE INDEX (PRIMARY)' : '';
 		$group = trim( $this->groupby ) === '' ? '' : "GROUP BY {$this->groupby}";
 		$order = trim( $this->orderby ) === '' ? $id : "{$this->orderby}, $id DESC";
 		$limit = $count === null && $skipped === 0 ? '' : "LIMIT $skipped, " . ( $count ?? PHP_INT_MAX );
-		$sql   = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 {$this->where} ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
+		$sql   = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 $where ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
 
 		return $this->db->accepts( $sql ) ? array_map( intval( ... ), $this->db->column( $sql ) ) : null;
+	}
+
+	/**
+	 * Pulls rows in covering-index order without sending a huge IN (...) list, falling back when matches are sparse.
+	 *
+	 * @param list<int> $post_ids
+	 *
+	 * @return list<int>|null Null to fall back to IN (...).
+	 */
+	private function pull_by_date( array $post_ids, int $skipped, int $count ): ?array {
+		$direction = $this->simple_date_direction();
+
+		if ( $direction === null || trim( $this->join ) !== '' || trim( $this->groupby ) !== '' ) {
+			return null;
+		}
+
+		$where   = PostFilter::sargable_dates( $this->where, $this->posts );
+		$need    = $skipped + $count;
+		$wanted  = array_flip( $post_ids );
+		$matched = array();
+		$batch   = max( 250, min( 2000, $need * 4 ) );
+		$compare = $direction === 'DESC' ? '<' : '>';
+		$cursor  = null;
+		$id_col  = "{$this->posts}.ID";
+		$date    = "{$this->posts}.post_date";
+
+		for ( $round = 0; $round < 3; $round++ ) {
+			if ( $cursor === null ) {
+				$rows = $this->db->rows(
+					"SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d",
+					array( $batch )
+				);
+			} else {
+				$rows = $this->db->rows(
+					"SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) AND ( $date $compare %s OR ( $date = %s AND $id_col < %d ) ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d",
+					array( $cursor[0], $cursor[0], $cursor[1], $batch )
+				);
+			}
+
+			foreach ( $rows as $row ) {
+				$post_id = (int) $row['id'];
+
+				if ( isset( $wanted[ $post_id ] ) ) {
+					$matched[] = $post_id;
+
+					if ( count( $matched ) >= $need ) {
+						return array_slice( $matched, $skipped, $count );
+					}
+				}
+			}
+
+			if ( count( $rows ) < $batch ) {
+				return array_slice( $matched, $skipped, $count );
+			}
+
+			$last   = end( $rows );
+			$cursor = array( (string) $last['post_date'], (int) $last['id'] );
+			$batch  = min( 4000, $batch * 2 );
+		}
+
+		return null;
+	}
+
+	/**
+	 * Whether the order is strictly on post_date (ASC or DESC), so keyset cursor pagination matches ORDER BY exactly.
+	 */
+	private function simple_date_direction(): ?string {
+		if ( ! preg_match( '/^\s*(?:`?' . preg_quote( $this->posts, '/' ) . '`?\.)?`?post_date`?(?:\s+(ASC|DESC))?\s*$/i', $this->orderby, $match ) ) {
+			return null;
+		}
+
+		return strtoupper( $match[1] ?? 'ASC' );
+	}
+
+	/**
+	 * Whether the order starts with post_date, where WordPress's type_status_date index covers it.
+	 */
+	private function uses_date_index(): bool {
+		return (bool) preg_match( '/^\s*(?:`?' . preg_quote( $this->posts, '/' ) . '`?\.)?`?post_date`?\b/i', $this->orderby );
 	}
 
 	/**

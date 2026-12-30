@@ -2,6 +2,8 @@
 
 namespace FastSiteSearch\Indexing\Domain;
 
+use FastSiteSearch\Language\Domain\Typos;
+
 /**
  * Finds words that are spelled alike without comparing a word with every other one.
  *
@@ -15,42 +17,33 @@ final readonly class Deletions {
 	private const int LETTERS = 7;
 
 	/**
-	 * In how many places a word may be misspelled and still be found. A search looks for a word with two mistakes only
-	 * when it has at least eight letters, so the word that was meant has at least six.
+	 * In how many places a word may be misspelled and still be found.
 	 */
 	public static function edits_for( string $term ): int {
-		$length = mb_strlen( $term );
-
-		return match ( true ) {
-			// A number is never corrected: "1917" is not a misspelled "1911".
-			$length < 3 || preg_match( '/\p{N}/u', $term ) === 1 => 0,
-			$length < 6                                          => 1,
-			default                                              => 2,
-		};
+		return Typos::indexed_for( $term );
 	}
 
 	/**
 	 * @return list<string> What the term's beginning leaves when up to so many letters are taken out.
 	 */
 	public static function of( string $term, int $edits ): array {
-		$all  = array( mb_substr( $term, 0, self::LETTERS ) => true );
-		$last = $all;
+		$prefix  = mb_substr( $term, 0, self::LETTERS );
+		$all     = array( $prefix => true );
+		$letters = mb_str_split( $prefix );
+		$length  = count( $letters );
 
-		for ( ; $edits > 0; $edits-- ) {
-			$shorter = array();
+		if ( $edits >= 1 ) {
+			for ( $i = 0; $i < $length; $i++ ) {
+				$one         = implode( '', array_slice( $letters, 0, $i ) ) . implode( '', array_slice( $letters, $i + 1 ) );
+				$all[ $one ] = true;
 
-			foreach ( array_keys( $last ) as $text ) {
-				$letters = mb_str_split( (string) $text );
-
-				foreach ( array_keys( $letters ) as $i ) {
-					$left = $letters;
-					unset( $left[ $i ] );
-					$shorter[ implode( '', $left ) ] = true;
+				if ( $edits >= 2 ) {
+					for ( $j = $i + 1; $j < $length; $j++ ) {
+						$two         = implode( '', array_slice( $letters, 0, $i ) ) . implode( '', array_slice( $letters, $i + 1, $j - $i - 1 ) ) . implode( '', array_slice( $letters, $j + 1 ) );
+						$all[ $two ] = true;
+					}
 				}
 			}
-
-			$all += $shorter;
-			$last = $shorter;
 		}
 
 		return array_map( strval( ... ), array_keys( $all ) );

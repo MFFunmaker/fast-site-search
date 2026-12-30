@@ -52,7 +52,7 @@ final class OptionIndexStates implements IndexStates {
 		}
 
 		$saved = $this->stored === null
-			? $this->db->run( "INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'yes') ON DUPLICATE KEY UPDATE option_name = option_name", array( $this->options, self::OPTION, $new ) )
+			? $this->db->run( "INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'yes')", array( $this->options, self::OPTION, $new ) )
 			: $this->db->run( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND CAST( option_value AS BINARY ) = CAST( %s AS BINARY )', array( $this->options, $new, self::OPTION, $this->stored ) );
 
 		// Also "notoptions", where WordPress remembers that an option did not exist.
@@ -97,6 +97,10 @@ final class OptionIndexStates implements IndexStates {
 	private static function decoded( mixed $stored ): IndexState {
 		$state = is_string( $stored ) ? json_decode( $stored, true ) : null;
 
+		if ( ! is_array( $state ) ) {
+			return new IndexState();
+		}
+
 		return new IndexState( self::decoded_generation( $state['live'] ?? null ), self::decoded_generation( $state['next'] ?? null ), (bool) ( $state['missed'] ?? false ) );
 	}
 
@@ -110,11 +114,16 @@ final class OptionIndexStates implements IndexStates {
 
 		try {
 			return new Generation(
-				$stored['number'],
-				new Blueprint( $stored['layout'], $stored['locale'], $stored['analysis'], new Corpus( $stored['types'], $stored['statuses'], $stored['taxonomies'], $stored['meta_keys'] ) ),
-				Stage::from( $stored['stage'] ),
+				$stored['number'] ?? null,
+				new Blueprint(
+					$stored['layout'] ?? null,
+					$stored['locale'] ?? null,
+					$stored['analysis'] ?? null,
+					new Corpus( $stored['types'] ?? null, $stored['statuses'] ?? null, $stored['taxonomies'] ?? null, $stored['meta_keys'] ?? null ),
+				),
+				Stage::from( $stored['stage'] ?? '' ),
 			);
-		} catch ( TypeError | \ValueError ) {
+		} catch ( TypeError | \ValueError | \InvalidArgumentException ) {
 			return null;
 		}
 	}

@@ -29,8 +29,8 @@ final class QueryEligibility implements Eligibility {
 	 * @param string   $where Its conditions without those on the words, starting with "AND".
 	 */
 	public function __construct(
-		Database $db,
-		string $posts,
+		private readonly Database $db,
+		private readonly string $posts,
 		private readonly string $join,
 		private readonly string $where,
 	) {
@@ -47,7 +47,9 @@ final class QueryEligibility implements Eligibility {
 		}
 
 		$this->lists  = $lists;
-		$this->others = $others || trim( $join ) !== '' ? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ) ) : null;
+		$this->others = $others || trim( $join ) !== ''
+			? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ), $this->kinds->kinds_sql() )
+			: null;
 
 		// WordPress keeps posts with a password from visitors by a condition that it writes together with those on the words,
 		// so that one is missing.
@@ -74,6 +76,48 @@ final class QueryEligibility implements Eligibility {
 	 */
 	public function among( array $post_ids ): array {
 		return array_keys( $this->everything->keep( array_fill_keys( $post_ids, true ) ) );
+	}
+
+	/**
+	 * Whether final-page verification can fetch full post rows in the same query without joining other tables.
+	 */
+	public function can_prime_posts(): bool {
+		return trim( $this->join ) === '';
+	}
+
+	/**
+	 * Verifies a small set of candidate posts and returns their full wp_posts rows in the same order so the caller can
+	 * prime WordPress's post cache without a second database round-trip.
+	 *
+	 * @param list<int> $post_ids
+	 *
+	 * @return array<int, object> Verified rows keyed by post ID, in the requested order.
+	 */
+	public function among_with_rows( array $post_ids ): array {
+		if ( ! $post_ids ) {
+			return array();
+		}
+
+		$ids  = implode( ',', array_map( intval( ... ), $post_ids ) );
+		$rows = $this->db->rows(
+			"SELECT {$this->posts}.* FROM {$this->posts} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids)"
+		);
+
+		$by_id = array();
+
+		foreach ( $rows as $row ) {
+			$by_id[ (int) $row['ID'] ] = (object) $row;
+		}
+
+		$ordered = array();
+
+		foreach ( $post_ids as $post_id ) {
+			if ( isset( $by_id[ $post_id ] ) ) {
+				$ordered[ $post_id ] = $by_id[ $post_id ];
+			}
+		}
+
+		return $ordered;
 	}
 
 	/**

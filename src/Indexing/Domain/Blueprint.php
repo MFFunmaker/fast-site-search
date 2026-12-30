@@ -20,7 +20,7 @@ final readonly class Blueprint {
 	) {}
 
 	public function equals( self $other ): bool {
-		return $this->reads_like( $other ) && $this->corpus == $other->corpus; // phpcs:ignore Universal.Operators.StrictComparisons.LooseEqual -- Compares the values of the two objects.
+		return $this->reads_like( $other ) && $this->corpus->equals( $other->corpus );
 	}
 
 	/**
