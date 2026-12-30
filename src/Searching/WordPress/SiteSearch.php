@@ -10,14 +10,13 @@ use FastSiteSearch\Searching\Domain\Engine;
 use FastSiteSearch\Searching\Domain\Ranking;
 use FastSiteSearch\Searching\Infrastructure\PostOrder;
 use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use WP_Query;
 
 /**
  * Searches the current site's index as a query of WordPress asks for it.
  */
 final readonly class SiteSearch {
-
-	private const string CACHE_GROUP = 'fast-site-search';
 
 	public function __construct(
 		private IndexReader $index,
@@ -80,10 +79,10 @@ final readonly class SiteSearch {
 	 */
 	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null ): ?array {
 		$engine = $this->engine( $query, $search );
-		$key    = $order?->is_random() || $this->uses_postmeta( $eligibility )
-			? null
-			: $this->cache_key( $query, array( $query->get( 's' ), $engine, $eligibility->sql(), $skipped, $count, $order?->sql() ) );
-		$cached = $key === null ? false : wp_cache_get( $key, self::CACHE_GROUP );
+		$key    = $this->can_cache( $query, $eligibility, $order )
+			? $this->cache_key( $query, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql() ) )
+			: null;
+		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
 
 		if ( is_array( $cached ) ) {
 			return $cached;
@@ -153,7 +152,7 @@ final readonly class SiteSearch {
 		$found = array( $count === null ? $page : array_slice( $page, 0, $count ), $total );
 
 		if ( $key !== null ) {
-			wp_cache_set( $key, $found, self::CACHE_GROUP, HOUR_IN_SECONDS );
+			wp_cache_set( $key, $found, Cache::RESULTS_GROUP, HOUR_IN_SECONDS );
 		}
 
 		return $found;
@@ -167,26 +166,42 @@ final readonly class SiteSearch {
 	}
 
 	/**
-	 * WordPress doesn't bump the posts or terms cache salts when post meta changes, so queries filtering on unindexed meta
-	 * (such as stock status or price) bypass the one-hour result cache.
+	 * Only queries touching tracked core tables (posts and taxonomy tables) are cached by default, avoiding stale pages
+	 * when postmeta, WooCommerce lookup tables, or other custom tables change without triggering post/term hooks.
 	 */
-	private function uses_postmeta( QueryEligibility $eligibility ): bool {
-		return preg_match( '/\b' . preg_quote( $GLOBALS['wpdb']->postmeta, '/' ) . '\b/i', $eligibility->sql() ) === 1;
+	private function can_cache( WP_Query $query, QueryEligibility $eligibility, ?PostOrder $order ): bool {
+		if ( ! $query->get( 'cache_results' ) || $order?->is_random() ) {
+			return false;
+		}
+
+		global $wpdb;
+
+		$allowed   = array( $wpdb->posts, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms );
+		$can_cache = $eligibility->uses_only_tables( $allowed );
+
+		/**
+		 * Filters whether Fast Site Search caches the page of results for a search query.
+		 *
+		 * @param bool     $can_cache True by default for non-random queries touching only core posts/taxonomy tables.
+		 * @param WP_Query $query     The search query.
+		 */
+		return (bool) apply_filters( 'fast_site_search_cache_query', $can_cache, $query );
 	}
 
 	/**
-	 * @param array<mixed> $request All that the answer depends on, apart from the posts themselves.
+	 * Keyed by Fast Site Search's own searchable-post salt (immune to orders/revisions/drafts) plus index & terms salts.
+	 * Works in both persistent object caches and WordPress's intra-request memory cache.
 	 *
-	 * @return string|null Null without a cache that outlives the request.
+	 * @param array<mixed> $request Scalar request fingerprint.
 	 */
 	private function cache_key( WP_Query $query, array $request ): ?string {
-		if ( ! wp_using_ext_object_cache() || ! $query->get( 'cache_results' ) ) {
+		if ( ! $query->get( 'cache_results' ) || ! function_exists( 'wp_cache_get' ) || ! function_exists( 'wp_cache_get_last_changed' ) ) {
 			return null;
 		}
 
 		// WordPress writes "%" in another way in every request.
-		$request = $GLOBALS['wpdb']->remove_placeholder_escape( serialize( $request ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the key. It is never unserialized.
+		$request = $GLOBALS['wpdb']->remove_placeholder_escape( (string) wp_json_encode( $request ) );
 
-		return md5( $request ) . ':' . implode( ':', array_map( wp_cache_get_last_changed( ... ), array( self::CACHE_GROUP, 'posts', 'terms' ) ) );
+		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . Cache::results_version() . ':' . wp_cache_get_last_changed( 'terms' );
 	}
 }

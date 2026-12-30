@@ -58,10 +58,11 @@ final readonly class PackedEntry {
 	 */
 	public static function save( array $rows, Database $db, string $table ): void {
 		$db->insert(
-			'REPLACE INTO %i (post_id, kind_id, modified, fingerprint, lengths, terms)',
+			'INSERT INTO %i (post_id, kind_id, modified, fingerprint, lengths, terms)',
 			array( $table ),
 			'(%d,%d,%s,%b,%b,%b)',
-			$rows
+			$rows,
+			'ON DUPLICATE KEY UPDATE kind_id = VALUES( kind_id ), modified = VALUES( modified ), fingerprint = VALUES( fingerprint ), lengths = VALUES( lengths ), terms = VALUES( terms )'
 		);
 	}
 

@@ -2,6 +2,7 @@
 
 namespace FastSiteSearch\Indexing\Infrastructure;
 
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
 
 /**
@@ -10,7 +11,7 @@ use FastSiteSearch\Shared\Infrastructure\Database;
 final readonly class Tables {
 
 	/** Names this way to store an index. One that was stored in another way can't be read, and has to be made again. */
-	public const string LAYOUT = '4';
+	public const string LAYOUT = '5';
 
 	/** Every table of this plugin has this in its name, after the site's prefix. */
 	private const string PREFIX = 'fast_site_search_';
@@ -59,10 +60,10 @@ final readonly class Tables {
 		$post_id    = 'INT UNSIGNED NOT NULL';
 		$terms_keys = $defer_indexes
 			? 'PRIMARY KEY (term), UNIQUE KEY id (id)'
-			: 'PRIMARY KEY (term), UNIQUE KEY id (id), KEY stem (stem), KEY prefix_posts (prefix, posts, term)';
+			: 'PRIMARY KEY (term), UNIQUE KEY id (id), KEY stem (stem, posts, id), KEY prefix_posts (prefix, posts, term, id)';
 		$tables     = array(
 			$this->terms    => "id INT UNSIGNED NOT NULL, term $word, stem $word, prefix VARCHAR(2) NOT NULL, posts INT UNSIGNED NOT NULL, $terms_keys",
-			$this->postings => "term $word, first_post $post_id, postings BLOB NOT NULL, PRIMARY KEY (term, first_post)",
+			$this->postings => "term_id INT UNSIGNED NOT NULL, first_post $post_id, summary VARBINARY(1800) NOT NULL, postings BLOB NOT NULL, PRIMARY KEY (term_id, first_post)",
 			$this->nearby   => 'place INT UNSIGNED NOT NULL, entries MEDIUMBLOB NOT NULL, PRIMARY KEY (place)',
 			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(16) NOT NULL, lengths BLOB NOT NULL, terms MEDIUMBLOB NOT NULL, PRIMARY KEY (post_id)",
 			$this->fields   => 'id SMALLINT UNSIGNED NOT NULL, name VARCHAR(300) NOT NULL, posts INT UNSIGNED NOT NULL, length BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id)',
@@ -76,9 +77,7 @@ final readonly class Tables {
 			$this->db->run( "CREATE TABLE %i ($columns) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", array( $name ) );
 		}
 
-		if ( function_exists( 'wp_cache_set_last_changed' ) ) {
-			wp_cache_set_last_changed( WpdbIndex::CACHE_GROUP );
-		}
+		Cache::bump_index();
 	}
 
 	/**
@@ -96,11 +95,11 @@ final readonly class Tables {
 		$missing = array();
 
 		if ( ! isset( $existing['stem'] ) ) {
-			$missing[] = 'ADD KEY stem (stem)';
+			$missing[] = 'ADD KEY stem (stem, posts, id)';
 		}
 
 		if ( ! isset( $existing['prefix_posts'] ) ) {
-			$missing[] = 'ADD KEY prefix_posts (prefix, posts, term)';
+			$missing[] = 'ADD KEY prefix_posts (prefix, posts, term, id)';
 		}
 
 		if ( $missing ) {

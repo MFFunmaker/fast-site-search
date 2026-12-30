@@ -33,6 +33,20 @@ interface Occurrences {
 	public function release( array $terms = array() ): void;
 
 	/**
+	 * Prefetches lightweight block summaries for upper-bound pruning before deciding which posting ranges need to be read.
+	 *
+	 * @param list<string> $terms
+	 */
+	public function load_summaries( array $terms ): void;
+
+	/**
+	 * Batch-fetches any posting bodies overlapping [min_post, max_post] that were deferred by load_summaries().
+	 *
+	 * @param list<string> $terms
+	 */
+	public function load_range( array $terms, int $min_post, int $max_post ): void;
+
+	/**
 	 * Uncompressed block summaries for a term, or an empty list when unavailable.
 	 *
 	 * @return list<OccurrenceBlock>

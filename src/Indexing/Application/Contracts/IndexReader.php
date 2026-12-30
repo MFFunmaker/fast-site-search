@@ -83,6 +83,21 @@ interface IndexReader {
 	public function release( array $terms = array() ): void;
 
 	/**
+	 * Prefetches lightweight block summaries for the given terms without reading large compressed posting bodies from
+	 * storage (small terms may still be fetched in full in one round-trip).
+	 *
+	 * @param list<string> $terms
+	 */
+	public function load_summaries( array $terms ): void;
+
+	/**
+	 * Batch-fetches any posting bodies overlapping [min_post, max_post] that were deferred by load_summaries().
+	 *
+	 * @param list<string> $terms
+	 */
+	public function load_range( array $terms, int $min_post, int $max_post ): void;
+
+	/**
 	 * Uncompressed block summaries for a term, allowing upper-bound block pruning before decompression.
 	 *
 	 * @return list<BlockSummary> Empty when the term has no blocks or summaries are unavailable.

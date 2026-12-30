@@ -7,17 +7,18 @@ use FastSiteSearch\Indexing\Domain\Posting;
 use RuntimeException;
 
 /**
- * Binary Layout 4 codec for one posting block:
+ * Binary Layout 5 codec for one posting block, storing the uncompressed summary header separately from the SoA body so
+ * database-level Block-Max WAND can inspect headers without reading or transferring compressed posting BLOBs:
  *
- * Uncompressed header (12 + 7 * F bytes):
+ * Uncompressed summary header (12 + 7 * F bytes, stored in postings.summary VARBINARY(1800)):
  *   uint8  flags       (bit 0: 1 = body is gzdeflate-compressed, 0 = raw SoA body)
  *   uint16 count       (number of postings N in this block)
  *   uint32 first_post  (lowest post ID in this block)
  *   uint32 last_post   (highest post ID in this block)
- *   uint8  field_count (distinct fields F in this block, up to 255; 255 means header stats omitted for oversized sets)
+ *   uint8  field_count (distinct fields F in this block, up to 254; 255 means header stats omitted for oversized sets)
  *   F x (uint16 field_id, uint8 max_frequency, float32 max_density)
  *
- * Body (SoA, optionally gzdeflate level 1):
+ * Body (SoA, optionally gzdeflate level 1, stored in postings.postings BLOB):
  *   N x uint32 delta-encoded post IDs (d[0] = 0, d[k] = id[k] - id[k-1])
  *   N x uint32 posting codes
  */
@@ -30,9 +31,11 @@ final readonly class PostingBlock {
 	private const int MAX_HEADER_FIELDS = 254;
 
 	/**
-	 * Encodes sorted raw 8-byte (post_id, code) pairs into a Layout 4 block.
+	 * Encodes sorted raw 8-byte (post_id, code) pairs into separate [summary, body] blobs.
+	 *
+	 * @return array{string, string} [uncompressed summary header, optional gzdeflate SoA body]
 	 */
-	public static function encode( string $raw_pairs ): string {
+	public static function encode_parts( string $raw_pairs ): array {
 		$byte_length = strlen( $raw_pairs );
 
 		if ( $byte_length === 0 || $byte_length % PackedEntry::BYTES !== 0 ) {
@@ -101,30 +104,39 @@ final readonly class PostingBlock {
 			}
 		}
 
+		return array( $header, $body );
+	}
+
+	/**
+	 * Encodes sorted raw 8-byte (post_id, code) pairs into a combined header+body blob.
+	 */
+	public static function encode( string $raw_pairs ): string {
+		[ $header, $body ] = self::encode_parts( $raw_pairs );
+
 		return $header . $body;
 	}
 
 	/**
 	 * Reads only the uncompressed block header without inflating the body.
 	 */
-	public static function summary( string $blob ): BlockSummary {
-		if ( strlen( $blob ) < self::HEADER_BASE ) {
+	public static function summary( string $header ): BlockSummary {
+		if ( strlen( $header ) < self::HEADER_BASE ) {
 			throw new RuntimeException( 'Posting block header is damaged.' );
 		}
 
-		$meta        = unpack( 'Cflags/vcount/Vfirst/Vlast/Cfields', $blob );
+		$meta        = unpack( 'Cflags/vcount/Vfirst/Vlast/Cfields', $header );
 		$field_count = $meta['fields'];
 		$field_max   = array();
 
 		if ( $field_count <= self::MAX_HEADER_FIELDS ) {
 			$need = self::HEADER_BASE + $field_count * self::FIELD_ENTRY_BYTES;
 
-			if ( strlen( $blob ) < $need ) {
+			if ( strlen( $header ) < $need ) {
 				throw new RuntimeException( 'Posting block header is truncated.' );
 			}
 
 			for ( $i = 0, $at = self::HEADER_BASE; $i < $field_count; $i++, $at += self::FIELD_ENTRY_BYTES ) {
-				$entry                        = unpack( 'vfield/Cfreq/gdensity', $blob, $at );
+				$entry                        = unpack( 'vfield/Cfreq/gdensity', $header, $at );
 				$field_max[ $entry['field'] ] = array( $entry['freq'], $entry['density'] );
 			}
 		}
@@ -137,35 +149,38 @@ final readonly class PostingBlock {
 	 *
 	 * @return array{int, int}
 	 */
-	public static function bounds( string $blob ): array {
-		if ( strlen( $blob ) < self::HEADER_BASE ) {
+	public static function bounds( string $header ): array {
+		if ( strlen( $header ) < self::HEADER_BASE ) {
 			throw new RuntimeException( 'Posting block header is damaged.' );
 		}
 
-		$meta = unpack( 'Vfirst/Vlast', $blob, 3 );
+		$meta = unpack( 'Vfirst/Vlast', $header, 3 );
 
 		return array( $meta['first'], $meta['last'] );
 	}
 
 	/**
-	 * Decodes a Layout 4 block into a zero-copy SoA tuple [first_post, count, unpacked_ints] where slots 1..count are
+	 * Decodes a Layout 5 block into a zero-copy SoA tuple [first_post, count, unpacked_ints] where slots 1..count are
 	 * delta-encoded post IDs and slots (count+1)..(2*count) are posting codes.
+	 *
+	 * @param string      $header Uncompressed summary header (or combined header+body blob when $body is null).
+	 * @param string|null $body   Separate SoA body blob, or null when combined in $header.
 	 *
 	 * @return array{int, int, array<int, int>} [first_post, count, SoA uint32 array 1..(2*count)]
 	 */
-	public static function decode_soa_tuple( string $blob ): array {
-		[ $count, $first_post, $ints ] = self::decode_soa( $blob );
+	public static function decode_soa_tuple( string $header, ?string $body = null ): array {
+		[ $count, $first_post, $ints ] = self::decode_soa( $header, $body );
 
 		return array( $first_post, $count, $ints );
 	}
 
 	/**
-	 * Decodes a Layout 4 block into an IndexReader occurrence list ([1 => post_id, 2 => code, ...]).
+	 * Decodes a block into an IndexReader occurrence list ([1 => post_id, 2 => code, ...]).
 	 *
 	 * @return array<int, int>
 	 */
-	public static function decode_occurrences( string $blob ): array {
-		[ $count, $first_post, $ints ] = self::decode_soa( $blob );
+	public static function decode_occurrences( string $header, ?string $body = null ): array {
+		[ $count, $first_post, $ints ] = self::decode_soa( $header, $body );
 
 		$out     = array();
 		$idx     = 0;
@@ -181,14 +196,14 @@ final readonly class PostingBlock {
 	}
 
 	/**
-	 * Decodes a Layout 4 block back into interleaved 8-byte (post_id, code) pairs for incremental block merging.
+	 * Decodes a block back into interleaved 8-byte (post_id, code) pairs for incremental block merging.
 	 */
-	public static function decode_raw_pairs( string $blob ): string {
-		if ( $blob === '' ) {
+	public static function decode_raw_pairs( string $header, ?string $body = null ): string {
+		if ( $header === '' ) {
 			return '';
 		}
 
-		return pack( 'V*', ...array_values( self::decode_occurrences( $blob ) ) );
+		return pack( 'V*', ...array_values( self::decode_occurrences( $header, $body ) ) );
 	}
 
 	/**
@@ -197,8 +212,8 @@ final readonly class PostingBlock {
 	 * @param list<int>       $targets Sorted ascending.
 	 * @param array<int, int> $matched Output list indexed from 1.
 	 */
-	public static function search( string $blob, array $targets, int &$t, int $t_count, array &$matched, int &$index ): void {
-		[ $first_post, $last_post ] = self::bounds( $blob );
+	public static function search( string $header, ?string $body, array $targets, int &$t, int $t_count, array &$matched, int &$index ): void {
+		[ $first_post, $last_post ] = self::bounds( $header );
 
 		while ( $t < $t_count && $targets[ $t ] < $first_post ) {
 			++$t;
@@ -208,7 +223,7 @@ final readonly class PostingBlock {
 			return;
 		}
 
-		[ $count, , $ints ] = self::decode_soa( $blob );
+		[ $count, , $ints ] = self::decode_soa( $header, $body );
 		$post_id            = $first_post;
 
 		for ( $i = 1; $i <= $count && $t < $t_count; $i++ ) {
@@ -233,15 +248,18 @@ final readonly class PostingBlock {
 	/**
 	 * @return array{int, int, array<int, int>} [count, first_post, unpacked SoA uint32 array 1..(2*count)]
 	 */
-	private static function decode_soa( string $blob ): array {
-		if ( strlen( $blob ) < self::HEADER_BASE ) {
+	private static function decode_soa( string $header, ?string $body ): array {
+		if ( strlen( $header ) < self::HEADER_BASE ) {
 			throw new RuntimeException( 'Posting block header is damaged.' );
 		}
 
-		$meta        = unpack( 'Cflags/vcount/Vfirst/Vlast/Cfields', $blob );
-		$field_count = $meta['fields'] <= self::MAX_HEADER_FIELDS ? $meta['fields'] : 0;
-		$offset      = self::HEADER_BASE + $field_count * self::FIELD_ENTRY_BYTES;
-		$body        = substr( $blob, $offset );
+		$meta = unpack( 'Cflags/vcount/Vfirst/Vlast/Cfields', $header );
+
+		if ( $body === null ) {
+			$field_count = $meta['fields'] <= self::MAX_HEADER_FIELDS ? $meta['fields'] : 0;
+			$offset      = self::HEADER_BASE + $field_count * self::FIELD_ENTRY_BYTES;
+			$body        = substr( $header, $offset );
+		}
 
 		if ( ( $meta['flags'] & self::FLAG_COMPRESSED ) !== 0 ) {
 			if ( ! function_exists( 'gzinflate' ) ) {

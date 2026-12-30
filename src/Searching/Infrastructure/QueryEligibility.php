@@ -23,16 +23,18 @@ final class QueryEligibility implements Eligibility {
 	private readonly PostFilter $everything;
 
 	/**
-	 * @param Database $db
-	 * @param string   $posts The posts table.
-	 * @param string   $join  Other tables of the query, as WP_Query has them.
-	 * @param string   $where Its conditions without those on the words, starting with "AND".
+	 * @param Database     $db
+	 * @param string       $posts            The posts table.
+	 * @param string       $join             Other tables of the query, as WP_Query has them.
+	 * @param string       $where            Its conditions without those on the words, starting with "AND".
+	 * @param list<string> $cacheable_tables Tables whose changes are tracked by cache invalidation salts.
 	 */
 	public function __construct(
 		private readonly Database $db,
 		private readonly string $posts,
 		private readonly string $join,
 		private readonly string $where,
+		array $cacheable_tables = array(),
 	) {
 		$this->kinds = KindCondition::of( "1 = 1 $where", $posts );
 		$lists       = array();
@@ -47,8 +49,9 @@ final class QueryEligibility implements Eligibility {
 		}
 
 		$this->lists  = $lists;
+		$can_cache    = $cacheable_tables && $this->uses_only_tables( $cacheable_tables );
 		$this->others = $others || trim( $join ) !== ''
-			? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ), $this->kinds->kinds_sql() )
+			? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ), $this->kinds->kinds_sql(), $can_cache )
 			: null;
 
 		// WordPress keeps posts with a password from visitors by a condition that it writes together with those on the words,
@@ -79,15 +82,16 @@ final class QueryEligibility implements Eligibility {
 	}
 
 	/**
-	 * Whether final-page verification can fetch full post rows in the same query without joining other tables.
+	 * Whether final-page verification can fetch full post rows in the same query.
 	 */
 	public function can_prime_posts(): bool {
-		return trim( $this->join ) === '';
+		return true;
 	}
 
 	/**
 	 * Verifies a small set of candidate posts and returns their full wp_posts rows in the same order so the caller can
-	 * prime WordPress's post cache without a second database round-trip.
+	 * prime WordPress's post cache without a second database round-trip. When joined tables are present, a semi-join
+	 * subquery avoids duplicating post_content rows over the wire and remains valid under ONLY_FULL_GROUP_BY.
 	 *
 	 * @param list<int> $post_ids
 	 *
@@ -99,9 +103,10 @@ final class QueryEligibility implements Eligibility {
 		}
 
 		$ids  = implode( ',', array_map( intval( ... ), $post_ids ) );
-		$rows = $this->db->rows(
-			"SELECT {$this->posts}.* FROM {$this->posts} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids)"
-		);
+		$sql  = trim( $this->join ) === ''
+			? "SELECT {$this->posts}.* FROM {$this->posts} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids)"
+			: "SELECT fss_p.* FROM {$this->posts} fss_p WHERE fss_p.ID IN ( SELECT {$this->posts}.ID FROM {$this->posts} {$this->join} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids) )";
+		$rows = $this->db->rows( $sql );
 
 		$by_id = array();
 
@@ -118,6 +123,33 @@ final class QueryEligibility implements Eligibility {
 		}
 
 		return $ordered;
+	}
+
+	/**
+	 * Whether every table referenced in JOIN clauses or FROM subqueries belongs to the given allowlist.
+	 * Prevents caching queries that filter on postmeta, WooCommerce lookup tables, or other unmonitored plugin tables.
+	 *
+	 * @param list<string> $allowed Table names (case-insensitive).
+	 */
+	public function uses_only_tables( array $allowed ): bool {
+		$known   = array_fill_keys( array_map( strtolower( ... ), $allowed ), true );
+		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/", '', $this->join . ' ' . $this->where );
+
+		// Catch every table introduced by JOIN or FROM (including subqueries like NOT IN (SELECT ... FROM wp_postmeta)).
+		preg_match_all( '/\b(?:JOIN|FROM)\s+`?([a-zA-Z0-9_]+)`?/i', $cleaned, $matches );
+
+		foreach ( $matches[1] as $table ) {
+			if ( ! isset( $known[ strtolower( $table ) ] ) ) {
+				return false;
+			}
+		}
+
+		// Also reject comma-joins or unparsed table joins where JOIN syntax was omitted.
+		if ( trim( $this->join ) !== '' && ! preg_match( '/\bJOIN\b/i', $this->join ) ) {
+			return false;
+		}
+
+		return true;
 	}
 
 	/**

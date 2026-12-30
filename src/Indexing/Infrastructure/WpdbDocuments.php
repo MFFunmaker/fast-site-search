@@ -21,6 +21,9 @@ final class WpdbDocuments implements Documents {
 	private const int MAX_CACHED_USERS = 2000;
 	private const int MAX_CACHED_TERMS = 5000;
 
+	/** Maximum inline post_content bytes prefetched directly inside after() to avoid a second wp_posts read. */
+	private const int INLINE_CONTENT_BYTES = 8192;
+
 	private readonly SearchablePosts $searchable;
 
 	/** Whether after() has been called, indicating a multi-batch bulk read where upfront table caching pays off. */
@@ -28,6 +31,9 @@ final class WpdbDocuments implements Documents {
 
 	/** @var array<int, int> Content byte lengths fetched by the most recent after() call. */
 	private array $known_sizes = array();
+
+	/** @var array<int, array<string, string|null>> Prefetched wp_posts rows from after() (post_content is null when > INLINE_CONTENT_BYTES). */
+	private array $prefetched = array();
 
 	/** @var list<string>|null Meta keys from the corpus that actually exist in postmeta; null until probed. */
 	private ?array $present_meta_keys = null;
@@ -62,7 +68,9 @@ final class WpdbDocuments implements Documents {
 		 *
 		 * @param list<int> $post_ids Posts that every visitor may read, of the types that are indexed.
 		 */
-		$wanted = (array) apply_filters( 'fast_site_search_post_ids', array_keys( $sizes ) );
+		$wanted = function_exists( 'apply_filters' )
+			? (array) apply_filters( 'fast_site_search_post_ids', array_keys( $sizes ) )
+			: array_keys( $sizes );
 		$sizes  = array_intersect_key( $sizes, array_flip( array_map( intval( ... ), $wanted ) ) );
 		$group  = array();
 		$size   = 0;
@@ -81,15 +89,22 @@ final class WpdbDocuments implements Documents {
 		if ( $group ) {
 			yield from $this->read_together( $group );
 		}
+
+		$this->prefetched = array();
 	}
 
 	public function after( int $post_id, int $limit ): array {
 		$this->bulk_mode   = true;
 		$this->known_sizes = array();
+		$this->prefetched  = array();
 
 		$rows = $this->db->rows(
-			"SELECT p.ID, LENGTH( p.post_content ) AS size FROM %i p FORCE INDEX (PRIMARY) WHERE p.ID > %d AND {$this->searchable->condition} ORDER BY p.ID LIMIT %d",
-			array( $this->wpdb->posts, $post_id, ...$this->searchable->values, $limit )
+			'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_excerpt, p.post_author,
+				LENGTH( p.post_content ) AS size,
+				CASE WHEN LENGTH( p.post_content ) <= %d THEN p.post_content ELSE NULL END AS post_content
+			FROM %i p FORCE INDEX (PRIMARY)
+			WHERE p.ID > %d AND ' . $this->searchable->condition . ' ORDER BY p.ID LIMIT %d',
+			array( self::INLINE_CONTENT_BYTES, $this->wpdb->posts, $post_id, ...$this->searchable->values, $limit )
 		);
 
 		$ids = array();
@@ -98,6 +113,7 @@ final class WpdbDocuments implements Documents {
 			$id                       = (int) $row['ID'];
 			$ids[]                    = $id;
 			$this->known_sizes[ $id ] = (int) $row['size'];
+			$this->prefetched[ $id ]  = $row;
 		}
 
 		return $ids;
@@ -152,22 +168,86 @@ final class WpdbDocuments implements Documents {
 	 * @return iterable<Document>
 	 */
 	private function read_together( array $post_ids ): iterable {
-		$authors = $this->bulk_mode ? $this->author_map() : false;
+		$authors   = $this->bulk_mode ? $this->author_map() : false;
+		$posts     = array();
+		$need_full = array();
+		$need_body = array();
 
-		if ( $authors !== false ) {
-			$posts = $this->db->rows(
-				'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author
-				FROM %i p
-				WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
-				array( $this->wpdb->posts, ...$post_ids, ...$this->searchable->values )
-			);
-		} else {
-			$posts = $this->db->rows(
-				'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, u.display_name
-				FROM %i p LEFT JOIN %i u ON u.ID = p.post_author
-				WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
-				array( $this->wpdb->posts, $this->wpdb->users, ...$post_ids, ...$this->searchable->values )
-			);
+		foreach ( $post_ids as $id ) {
+			if ( isset( $this->prefetched[ $id ] ) ) {
+				$row = $this->prefetched[ $id ];
+				unset( $this->prefetched[ $id ] );
+				$posts[ $id ] = $row;
+
+				if ( $row['post_content'] === null ) {
+					$need_body[] = $id;
+				}
+			} else {
+				$need_full[] = $id;
+			}
+		}
+
+		if ( $need_body ) {
+			foreach (
+				$this->db->rows(
+					'SELECT ID, post_content FROM %i WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
+					array( $this->wpdb->posts, ...$need_body )
+				) as $row
+			) {
+				$posts[ (int) $row['ID'] ]['post_content'] = (string) $row['post_content'];
+			}
+		}
+
+		if ( $need_full ) {
+			$fetched = $authors !== false
+				? $this->db->rows(
+					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author
+					FROM %i p
+					WHERE p.ID IN (' . Database::marks( $need_full, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
+					array( $this->wpdb->posts, ...$need_full, ...$this->searchable->values )
+				)
+				: $this->db->rows(
+					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author, u.display_name
+					FROM %i p LEFT JOIN %i u ON u.ID = p.post_author
+					WHERE p.ID IN (' . Database::marks( $need_full, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
+					array( $this->wpdb->posts, $this->wpdb->users, ...$need_full, ...$this->searchable->values )
+				);
+
+			foreach ( $fetched as $row ) {
+				$posts[ (int) $row['ID'] ] = $row;
+			}
+		}
+
+		ksort( $posts, SORT_NUMERIC );
+
+		// When prefetched rows exist on a site with > MAX_CACHED_USERS, fetch only this batch's author names once.
+		$batch_authors = array();
+
+		if ( $authors === false ) {
+			$author_ids = array();
+
+			foreach ( $posts as $post ) {
+				if ( ! array_key_exists( 'display_name', $post ) ) {
+					$uid = (int) ( $post['post_author'] ?? 0 );
+
+					if ( $uid > 0 ) {
+						$author_ids[ $uid ] = $uid;
+					}
+				}
+			}
+
+			if ( $author_ids ) {
+				$ids = array_values( $author_ids );
+
+				foreach (
+					$this->db->rows(
+						'SELECT ID, display_name FROM %i WHERE ID IN (' . Database::marks( $ids, '%d' ) . ')',
+						array( $this->wpdb->users, ...$ids )
+					) as $row
+				) {
+					$batch_authors[ (int) $row['ID'] ] = (string) $row['display_name'];
+				}
+			}
 		}
 
 		$fields = array_replace_recursive( array_fill_keys( $post_ids, array() ), $this->taxonomy_terms( $post_ids ), $this->meta( $post_ids ) );
@@ -179,16 +259,20 @@ final class WpdbDocuments implements Documents {
 		 * @param array<int, array<string, string>> $fields   HTML or plain text by post ID and field name.
 		 * @param list<int>                         $post_ids The posts.
 		 */
-		$fields = (array) apply_filters( 'fast_site_search_batch_fields', $fields, $post_ids );
+		$fields = function_exists( 'apply_filters' )
+			? (array) apply_filters( 'fast_site_search_batch_fields', $fields, $post_ids )
+			: $fields;
 
 		foreach ( $posts as $post ) {
 			$id     = (int) $post['ID'];
-			$author = $authors !== false ? ( $authors[ (int) $post['post_author'] ] ?? '' ) : (string) $post['display_name'];
+			$author = $authors !== false
+				? ( $authors[ (int) $post['post_author'] ] ?? '' )
+				: ( array_key_exists( 'display_name', $post ) ? (string) $post['display_name'] : ( $batch_authors[ (int) ( $post['post_author'] ?? 0 ) ] ?? '' ) );
 			$text   = array_replace(
 				array(
-					Field::TITLE   => $post['post_title'],
-					Field::CONTENT => $post['post_content'],
-					Field::EXCERPT => $post['post_excerpt'],
+					Field::TITLE   => (string) $post['post_title'],
+					Field::CONTENT => (string) $post['post_content'],
+					Field::EXCERPT => (string) $post['post_excerpt'],
 					Field::AUTHOR  => $author,
 				),
 				(array) ( $fields[ $id ] ?? array() )
@@ -201,9 +285,11 @@ final class WpdbDocuments implements Documents {
 			 *     meta:<key> and taxonomy:<name>.
 			 * @param int                   $post_id The post.
 			 */
-			$text = array_filter( (array) apply_filters( 'fast_site_search_fields', $text, $id ), is_scalar( ... ) );
+			$text = function_exists( 'apply_filters' )
+				? array_filter( (array) apply_filters( 'fast_site_search_fields', $text, $id ), is_scalar( ... ) )
+				: $text;
 
-			yield new Document( $id, $post['post_type'], $post['post_status'], $post['post_modified'], array_map( fn ( mixed $html ) => $this->text->of( (string) $html ), $text ) );
+			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], array_map( fn ( mixed $html ) => $this->text->of( (string) $html ), $text ) );
 		}
 	}
 
@@ -303,23 +389,41 @@ final class WpdbDocuments implements Documents {
 		);
 
 		// A serialized value is data for a program. The plugin that wrote it can add its text with a filter.
-		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'] ) ), Field::meta( ... ) );
+		return self::joined(
+			array_filter( $rows, fn ( array $row ) => ! function_exists( 'is_serialized' ) || ! is_serialized( $row['text'] ) ),
+			Field::meta( ... )
+		);
 	}
 
 	/**
+	 * Probes each configured meta key with LIMIT 1 so WordPress's prefix index meta_key(191) touches at most one row per
+	 * key instead of scanning every matching row in wp_postmeta into a DISTINCT temp table.
+	 *
 	 * @return list<string>
 	 */
 	private function existing_meta_keys(): array {
 		if ( $this->present_meta_keys === null ) {
-			$this->present_meta_keys = array_values(
-				array_filter(
-					$this->db->column(
-						'SELECT DISTINCT meta_key FROM %i WHERE meta_key IN (' . Database::marks( $this->corpus->meta_keys, '%s' ) . ')',
-						array( $this->wpdb->postmeta, ...$this->corpus->meta_keys )
-					),
-					is_string( ... )
-				)
-			);
+			$found = array();
+
+			foreach ( array_chunk( $this->corpus->meta_keys, 50 ) as $chunk ) {
+				$branches = array();
+				$args     = array();
+
+				foreach ( $chunk as $key ) {
+					$branches[] = '(SELECT %s AS meta_key FROM %i WHERE meta_key = %s LIMIT 1)';
+					array_push( $args, $key, $this->wpdb->postmeta, $key );
+				}
+
+				$sql = count( $branches ) === 1 ? substr( $branches[0], 1, -1 ) : implode( ' UNION ALL ', $branches );
+
+				foreach ( $this->db->column( $sql, $args ) as $present ) {
+					if ( is_string( $present ) ) {
+						$found[] = $present;
+					}
+				}
+			}
+
+			$this->present_meta_keys = $found;
 		}
 
 		return $this->present_meta_keys;

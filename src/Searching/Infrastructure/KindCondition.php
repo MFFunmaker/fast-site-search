@@ -115,6 +115,85 @@ final readonly class KindCondition {
 	}
 
 	/**
+	 * Exact (post_type, post_status) pairs when the condition constrains both columns to finite positive sets.
+	 * Enables splitting IN (...) queries into per-pair UNION ALL seeks on type_status_date with zero filesort.
+	 *
+	 * @return list<array{string, string}>|null Null when either column is unconstrained, negated, or exceeds $limit pairs.
+	 */
+	public function pairs( int $limit = 12 ): ?array {
+		$conjuncts = $this->tree[0] === 'and' ? $this->tree[1] : array( $this->tree );
+		$types     = null;
+		$statuses  = null;
+
+		foreach ( $conjuncts as $node ) {
+			if ( ! self::is_kind_only( $node ) ) {
+				continue;
+			}
+
+			$extracted = self::positive_column_values( $node );
+
+			if ( $extracted === null ) {
+				return null;
+			}
+
+			[ $column, $values ] = $extracted;
+
+			if ( $column === 'post_type' ) {
+				$types = $types === null ? $values : array_values( array_intersect( $types, $values ) );
+			} else {
+				$statuses = $statuses === null ? $values : array_values( array_intersect( $statuses, $values ) );
+			}
+		}
+
+		if ( ! $types || ! $statuses || count( $types ) * count( $statuses ) > $limit ) {
+			return null;
+		}
+
+		$pairs = array();
+
+		foreach ( $types as $type ) {
+			foreach ( $statuses as $status ) {
+				$pairs[] = array( $type, $status );
+			}
+		}
+
+		return $pairs;
+	}
+
+	/**
+	 * Extracts [column, unique positive values] from a pure post_type or post_status node (e.g. col IN (...) or col = a OR col = b).
+	 *
+	 * @param array<mixed> $node
+	 *
+	 * @return array{string, list<string>}|null
+	 */
+	private static function positive_column_values( array $node ): ?array {
+		if ( $node[0] === 'is' ) {
+			return array( (string) $node[1], array_values( array_unique( $node[2] ) ) );
+		}
+
+		if ( $node[0] === 'or' ) {
+			$column = null;
+			$values = array();
+
+			foreach ( $node[1] as $branch ) {
+				$part = self::positive_column_values( $branch );
+
+				if ( $part === null || ( $column !== null && $part[0] !== $column ) ) {
+					return null;
+				}
+
+				$column = $part[0];
+				array_push( $values, ...$part[1] );
+			}
+
+			return $column === null ? null : array( $column, array_values( array_unique( $values ) ) );
+		}
+
+		return null;
+	}
+
+	/**
 	 * Whether a parsed node depends only on post_type/post_status (never post_password or constant checks).
 	 *
 	 * @param array<mixed> $tree

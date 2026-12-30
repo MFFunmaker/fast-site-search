@@ -119,4 +119,19 @@ final readonly class Engine {
 
 		return (float) ( $this->weights[ $field ] ?? ( $group !== false ? $this->weights[ $group . ':' . self::ANY ] ?? null : null ) ?? $this->weights[ self::ANY ] ?? 0 );
 	}
+
+	/**
+	 * Deterministic compact fingerprint of weights, synonyms, and optional words for cache keying without serializing objects.
+	 */
+	public function signature(): string {
+		$weights = $this->weights;
+		ksort( $weights, SORT_STRING );
+		$weight_parts = array();
+
+		foreach ( $weights as $field => $weight ) {
+			$weight_parts[] = $field . ':' . $weight;
+		}
+
+		return md5( implode( '|', $weight_parts ) . "\0" . $this->synonyms->signature() . "\0" . implode( ',', $this->optional_words ) );
+	}
 }

@@ -83,6 +83,9 @@ final readonly class PostOrder {
 		}
 
 		$where   = PostFilter::sargable_dates( $this->where, $this->posts );
+		$kind    = KindCondition::of( "1 = 1 $where", $this->posts );
+		$pairs   = $kind->pairs();
+		$extra   = $kind->others() ? ' AND ( ' . implode( ' ) AND ( ', $kind->others() ) . ' )' : '';
 		$need    = $skipped + $count;
 		$wanted  = array_flip( $post_ids );
 		$matched = array();
@@ -93,7 +96,24 @@ final readonly class PostOrder {
 		$date    = "{$this->posts}.post_date";
 
 		for ( $round = 0; $round < 3; $round++ ) {
-			if ( $cursor === null ) {
+			if ( $pairs !== null && count( $pairs ) > 1 ) {
+				// Per-(post_type, post_status) UNION ALL keeps every branch on type_status_date (type=ref, Using index, zero filesort).
+				$branches = array();
+				$args     = array();
+
+				foreach ( $pairs as [ $type, $status ] ) {
+					if ( $cursor === null ) {
+						$branches[] = "(SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE {$this->posts}.post_type = %s AND {$this->posts}.post_status = %s $extra ORDER BY {$this->orderby}, $id_col DESC LIMIT %d)";
+						array_push( $args, $type, $status, $batch );
+					} else {
+						$branches[] = "(SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE {$this->posts}.post_type = %s AND {$this->posts}.post_status = %s $extra AND ( $date $compare %s OR ( $date = %s AND $id_col < %d ) ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d)";
+						array_push( $args, $type, $status, $cursor[0], $cursor[0], $cursor[1], $batch );
+					}
+				}
+
+				$args[] = $batch;
+				$rows   = $this->db->rows( implode( ' UNION ALL ', $branches ) . " ORDER BY post_date $direction, id DESC LIMIT %d", $args );
+			} elseif ( $cursor === null ) {
 				$rows = $this->db->rows(
 					"SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d",
 					array( $batch )

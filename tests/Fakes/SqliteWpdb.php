@@ -28,6 +28,7 @@ final class SqliteWpdb extends \wpdb {
 			$pdo->createFunction( 'MONTH', fn ( ?string $dt ) => $dt === null ? null : (int) substr( $dt, 5, 2 ), 1 );
 			$pdo->createFunction( 'DAYOFMONTH', fn ( ?string $dt ) => $dt === null ? null : (int) substr( $dt, 8, 2 ), 1 );
 			$pdo->createFunction( 'CRC32', fn ( ?string $s ) => $s === null ? null : ( crc32( $s ) & 0xFFFFFFFF ), 1 );
+			$pdo->createFunction( 'LEFT', fn ( ?string $s, int $n ) => $s === null ? null : mb_substr( $s, 0, $n ), 2 );
 			$pdo->createFunction(
 				'SUBSTRING_INDEX',
 				fn ( ?string $str, ?string $delim, int $count ) => $str === null || $delim === null ? null : implode( $delim, array_slice( explode( $delim, $str ), 0, $count ) ),
@@ -48,6 +49,7 @@ final class SqliteWpdb extends \wpdb {
 			$this->pdo->sqliteCreateFunction( 'MONTH', fn ( ?string $dt ) => $dt === null ? null : (int) substr( $dt, 5, 2 ), 1 );
 			$this->pdo->sqliteCreateFunction( 'DAYOFMONTH', fn ( ?string $dt ) => $dt === null ? null : (int) substr( $dt, 8, 2 ), 1 );
 			$this->pdo->sqliteCreateFunction( 'CRC32', fn ( ?string $s ) => $s === null ? null : ( crc32( $s ) & 0xFFFFFFFF ), 1 );
+			$this->pdo->sqliteCreateFunction( 'LEFT', fn ( ?string $s, int $n ) => $s === null ? null : mb_substr( $s, 0, $n ), 2 );
 			$this->pdo->sqliteCreateFunction(
 				'SUBSTRING_INDEX',
 				fn ( ?string $str, ?string $delim, int $count ) => $str === null || $delim === null ? null : implode( $delim, array_slice( explode( $delim, $str ), 0, $count ) ),
@@ -264,12 +266,15 @@ final class SqliteWpdb extends \wpdb {
 		// MySQL row-value IN ((a,b),(c,d)) -> SQLite IN (VALUES (a,b),(c,d)).
 		$sql = (string) preg_replace( '/\)\s+IN\s*\(\s*\(/i', ') IN (VALUES (', $sql );
 
+		// MySQL GROUP_CONCAT(DISTINCT expr SEPARATOR sep) -> SQLite GROUP_CONCAT(expr, sep).
+		$sql = (string) preg_replace( '/\bGROUP_CONCAT\s*\(\s*DISTINCT\s+(.+?)\s+SEPARATOR\s+(\'[^\']*\')\s*\)/is', 'GROUP_CONCAT($1, $2)', $sql );
+
 		// MySQL LIMIT offset, count -> SQLite LIMIT count OFFSET offset.
 		$sql = (string) preg_replace( '/\bLIMIT\s+(\d+)\s*,\s*(\d+)/i', 'LIMIT $2 OFFSET $1', $sql );
 
-		// Parenthesized SELECT ... LIMIT 1 inside UNION ALL -> SELECT * FROM (SELECT ... LIMIT 1).
+		// Parenthesized SELECT ... LIMIT N inside UNION ALL (supporting nested parens in WHERE) -> SELECT * FROM (SELECT ... LIMIT N).
 		if ( stripos( $sql, 'UNION ALL' ) !== false ) {
-			$sql = (string) preg_replace( '/\(\s*(SELECT\b[^)]+?LIMIT\s+\d+)\s*\)/i', 'SELECT * FROM ($1)', $sql );
+			$sql = self::wrap_union_branches( $sql );
 		}
 
 		// MySQL ON DUPLICATE KEY UPDATE -> SQLite ON CONFLICT DO UPDATE SET.
@@ -279,6 +284,63 @@ final class SqliteWpdb extends \wpdb {
 		}
 
 		return $sql;
+	}
+
+	private static function wrap_union_branches( string $sql ): string {
+		$len = strlen( $sql );
+		$out = '';
+		$i   = 0;
+
+		while ( $i < $len ) {
+			if ( $sql[ $i ] === '(' && preg_match( '/^\(\s*SELECT\b/i', substr( $sql, $i ) ) ) {
+				$depth = 0;
+				$end   = $i;
+
+				for ( ; $end < $len; $end++ ) {
+					$c = $sql[ $end ];
+
+					if ( $c === "'" ) {
+						++$end;
+						while ( $end < $len ) {
+							if ( $sql[ $end ] === "'" && ( $sql[ $end + 1 ] ?? '' ) === "'" ) {
+								$end += 2;
+								continue;
+							}
+							if ( $sql[ $end ] === "'" ) {
+								break;
+							}
+							++$end;
+						}
+						continue;
+					}
+
+					if ( $c === '(' ) {
+						++$depth;
+					} elseif ( $c === ')' ) {
+						--$depth;
+						if ( $depth === 0 ) {
+							break;
+						}
+					}
+				}
+
+				$group = substr( $sql, $i, $end - $i + 1 );
+
+				if ( preg_match( '/\bLIMIT\s+\d+\s*\)$/i', $group ) ) {
+					$out .= 'SELECT * FROM ' . $group;
+				} else {
+					$out .= $group;
+				}
+
+				$i = $end + 1;
+				continue;
+			}
+
+			$out .= $sql[ $i ];
+			++$i;
+		}
+
+		return $out;
 	}
 
 	/**

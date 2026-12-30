@@ -13,8 +13,9 @@ use RuntimeException;
  */
 final readonly class NearbyWords {
 
-	/** The numbers have twenty bits. */
-	public const int PLACES = 1 << 20;
+	/** Eighteen hash bits (262,144 buckets): cuts sparse InnoDB row overhead while the 6-bit length filter bounds candidates. */
+	public const int BITS   = 18;
+	public const int PLACES = 1 << self::BITS;
 
 	/** Highest term ID that fits in 26 bits (67,108,863 unique terms). */
 	public const int MAX_TERM_ID = 0x3FFFFFF;
@@ -100,7 +101,13 @@ final readonly class NearbyWords {
 	 * @param array<int, string> $places Packed uint32 entry blobs by place.
 	 */
 	public function save( array $places ): void {
-		$this->db->insert( 'REPLACE INTO %i (place, entries)', array( $this->table ), '(%d,%b)', array_map( null, array_keys( $places ), array_values( $places ) ) );
+		$this->db->insert(
+			'INSERT INTO %i (place, entries)',
+			array( $this->table ),
+			'(%d,%b)',
+			array_map( null, array_keys( $places ), array_values( $places ) ),
+			'ON DUPLICATE KEY UPDATE entries = VALUES( entries )'
+		);
 	}
 
 	/**
