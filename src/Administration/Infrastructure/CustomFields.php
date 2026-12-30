@@ -3,6 +3,7 @@
 namespace FastSiteSearch\Administration\Infrastructure;
 
 use FastSiteSearch\Administration\Domain\CustomField;
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
 
 /**
@@ -44,22 +45,57 @@ final class CustomFields {
 	 *     plugins use them for themselves.
 	 */
 	public function all( array $types ): array {
+		if ( ! $types ) {
+			return array();
+		}
+
+		$cache_key = $this->cache_key( 'custom-fields', $types );
+		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::RESULTS_GROUP ) : false;
+
+		if ( is_array( $cached ) ) {
+			return array_map(
+				static fn ( array $item ) => new CustomField( $item['name'], $item['samples'], $item['posts'], $item['example'] ),
+				$cached
+			);
+		}
+
 		$newest = $this->newest_posts( $types );
 
 		if ( ! $newest ) {
 			return array();
 		}
 
-		$ids  = array_keys( $newest );
-		$rows = $this->db->rows(
-			"SELECT m.meta_key, p.post_type, COUNT( DISTINCT p.ID ) AS posts, MAX( p.ID ) AS newest,
+		// Group sampled IDs by post_type so wp_postmeta is queried directly without joining wp_posts.
+		$by_type = array();
+
+		foreach ( $newest as $post_id => $post_type ) {
+			$by_type[ $post_type ][] = (int) $post_id;
+		}
+
+		$branches = array();
+		$args     = array();
+
+		foreach ( $by_type as $post_type => $ids ) {
+			$branches[] = "SELECT m.meta_key, %s AS post_type, COUNT( DISTINCT m.post_id ) AS posts, MAX( m.post_id ) AS newest,
 				SUBSTRING_INDEX( GROUP_CONCAT( DISTINCT LEFT( m.meta_value, %d ) SEPARATOR '" . self::SEPARATOR . "' ), '" . self::SEPARATOR . "', %d ) AS samples
-			FROM %i p JOIN %i m ON m.post_id = p.ID
-			WHERE p.ID IN (" . Database::marks( $ids, '%d' ) . ") AND m.meta_key > '' AND LEFT( m.meta_key, 1 ) <> '_' AND m.meta_value > ''
-			GROUP BY m.meta_key, p.post_type ORDER BY posts DESC, m.meta_key LIMIT %d",
-			array( self::LONGEST_SAMPLE, self::SAMPLES, $this->posts, $this->postmeta, ...$ids, self::MOST )
+			FROM %i m
+			WHERE m.post_id IN (" . Database::marks( $ids, '%d' ) . ") AND m.meta_key > '' AND LEFT( m.meta_key, 1 ) <> '_' AND m.meta_value > ''
+			GROUP BY m.meta_key";
+			array_push( $args, $post_type, self::LONGEST_SAMPLE, self::SAMPLES, $this->postmeta, ...$ids );
+		}
+
+		$rows = $this->db->rows( implode( ' UNION ALL ', $branches ), $args );
+
+		usort(
+			$rows,
+			static function ( array $a, array $b ): int {
+				$by_posts = (int) $b['posts'] <=> (int) $a['posts'];
+
+				return $by_posts !== 0 ? $by_posts : strcmp( (string) $a['meta_key'], (string) $b['meta_key'] );
+			}
 		);
 
+		$rows     = array_slice( $rows, 0, self::MOST );
 		$of_field = array();
 
 		foreach ( $rows as $row ) {
@@ -81,6 +117,23 @@ final class CustomFields {
 			);
 		}
 
+		if ( $cache_key !== null && function_exists( 'wp_cache_set' ) ) {
+			wp_cache_set(
+				$cache_key,
+				array_map(
+					static fn ( CustomField $field ) => array(
+						'name'    => $field->name,
+						'samples' => $field->samples,
+						'posts'   => $field->posts,
+						'example' => $field->example,
+					),
+					$fields
+				),
+				Cache::RESULTS_GROUP,
+				5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 )
+			);
+		}
+
 		return $fields;
 	}
 
@@ -92,7 +145,38 @@ final class CustomFields {
 	 * @return array<string, int>
 	 */
 	public function posts( array $types ): array {
-		return array_count_values( $this->newest_posts( $types ) );
+		if ( ! $types ) {
+			return array();
+		}
+
+		$cache_key = $this->cache_key( 'custom-field-posts', $types );
+		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::RESULTS_GROUP ) : false;
+
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+
+		$counts = array_count_values( $this->newest_posts( $types ) );
+
+		if ( $cache_key !== null && function_exists( 'wp_cache_set' ) ) {
+			wp_cache_set( $cache_key, $counts, Cache::RESULTS_GROUP, 5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 ) );
+		}
+
+		return $counts;
+	}
+
+	/**
+	 * @param list<string> $types
+	 */
+	private function cache_key( string $prefix, array $types ): ?string {
+		if ( ! function_exists( 'wp_cache_get' ) || ! function_exists( 'wp_cache_get_last_changed' ) ) {
+			return null;
+		}
+
+		$sorted = $types;
+		sort( $sorted );
+
+		return $prefix . ':' . md5( $this->postmeta . "\0" . implode( "\0", $sorted ) ) . ':' . Cache::results_version() . ':' . wp_cache_get_last_changed( 'posts' );
 	}
 
 	/**
@@ -140,9 +224,12 @@ final class CustomFields {
 			return $this->newest_cache[ $cache_key ];
 		}
 
-		$sql  = implode( ' UNION ALL ', array_fill( 0, count( $types ), "( SELECT ID, post_type FROM %i WHERE post_type = %s AND post_status = 'publish' AND post_password = '' ORDER BY post_date DESC LIMIT %d )" ) );
-		$args = array_merge( ...array_map( fn ( string $type ) => array( $this->posts, $type, self::NEWEST ), $types ) );
-		$rows = $this->db->rows( $sql, $args );
+		$branch = "SELECT ID, post_type FROM %i WHERE post_type = %s AND post_status = 'publish' AND post_password = '' ORDER BY post_date DESC LIMIT %d";
+		$sql    = count( $types ) === 1
+			? $branch
+			: implode( ' UNION ALL ', array_fill( 0, count( $types ), "( $branch )" ) );
+		$args   = array_merge( ...array_map( fn ( string $type ) => array( $this->posts, $type, self::NEWEST ), $types ) );
+		$rows   = $this->db->rows( $sql, $args );
 
 		$this->newest_cache[ $cache_key ] = array_column( $rows, 'post_type', 'ID' );
 

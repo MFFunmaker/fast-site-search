@@ -69,7 +69,8 @@ final class Lock {
 		if ( $this->key !== null ) {
 			$key       = $this->key;
 			$this->key = null;
-			$this->db->run( 'DELETE FROM %i WHERE option_name = %s AND option_value LIKE %s', array( $this->options, $this->name, "%-$key-%" ) );
+			// Mark expired in place so wp_options reuses one row instead of burning AUTO_INCREMENT on every lock cycle.
+			$this->db->run( "UPDATE %i SET option_value = '0' WHERE option_name = %s AND option_value LIKE %s", array( $this->options, $this->name, "%-$key-%" ) );
 		}
 	}
 

@@ -8,6 +8,7 @@ use FastSiteSearch\Indexing\Domain\Generation;
 use FastSiteSearch\Indexing\Domain\IndexState;
 use FastSiteSearch\Indexing\Domain\IndexStates;
 use FastSiteSearch\Indexing\Domain\Stage;
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
 use FastSiteSearch\Shared\Infrastructure\DatabaseError;
 use TypeError;
@@ -63,7 +64,7 @@ final class OptionIndexStates implements IndexStates {
 		}
 
 		$this->stored = $new;
-		wp_cache_set_last_changed( WpdbIndex::CACHE_GROUP );
+		Cache::bump_index();
 	}
 
 	private static function encoded( IndexState $state ): string {

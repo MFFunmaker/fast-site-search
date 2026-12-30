@@ -218,6 +218,14 @@ it( 'matches exhaustive BM25F bit-for-bit in both Dynamic Block-Max WAND (no_fou
 			$this->inner->release( $terms );
 		}
 
+		public function load_summaries( array $terms ): void {
+			$this->inner->load_summaries( $terms );
+		}
+
+		public function load_range( array $terms, int $min_post, int $max_post ): void {
+			$this->inner->load_range( $terms, $min_post, $max_post );
+		}
+
 		public function blocks( string $term ): array {
 			return $this->inner->blocks( $term );
 		}

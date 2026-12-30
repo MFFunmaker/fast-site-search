@@ -141,8 +141,9 @@ final class Database {
 	/**
 	 * Writes many rows, in statements small enough for any server.
 	 *
-	 * Supports "%b" for raw binary blobs: sends native mysqli binary parameters directly when no query hooks or custom
-	 * drop-in interceptors are active, and falls back to UNHEX(%s) otherwise.
+	 * Uses native mysqli prepared statements directly when no query hooks or custom drop-in interceptors are active
+	 * (avoiding wpdb::prepare regex parsing and bin2hex/UNHEX overhead on binary "%b" columns), falling back to wpdb::prepare
+	 * with UNHEX(%s) otherwise.
 	 *
 	 * @param string                           $into  The statement up to VALUES.
 	 * @param list<int|float|string>           $args  Its values, such as the table.
@@ -152,6 +153,7 @@ final class Database {
 	 */
 	public function insert( string $into, array $args, string $row, iterable $rows, string $after = '' ): void {
 		preg_match_all( '/%[dfsb]/', $row, $matches );
+		$cols        = count( $matches[0] );
 		$binary_cols = array();
 
 		foreach ( $matches[0] as $i => $placeholder ) {
@@ -160,10 +162,8 @@ final class Database {
 			}
 		}
 
-		$use_binary = $binary_cols && $this->can_use_native_binary();
-
-		if ( $use_binary ) {
-			$this->insert_native_binary( $into, $args, $row, $rows, $after );
+		if ( $cols > 0 && $this->can_use_native_insert() ) {
+			$this->insert_native( $into, $args, $row, $cols, (bool) $binary_cols, $rows, $after );
 
 			return;
 		}
@@ -215,49 +215,47 @@ final class Database {
 	}
 
 	/**
-	 * Streams binary inserts directly over mysqli's binary protocol (1x wire transfer, zero bin2hex/UNHEX/wpdb regexes),
-	 * reusing the prepared statement across full chunks of identical row count.
+	 * Streams bulk inserts directly over mysqli's prepared-statement protocol (1x wire transfer for blobs, zero
+	 * bin2hex/UNHEX/wpdb regexes), quantizing mid-stream flushes to power-of-two batch sizes so server-side prepared
+	 * statements are reused even when row BLOB sizes vary widely.
 	 *
 	 * @param list<int|float|string>           $args
 	 * @param iterable<list<int|float|string>> $rows
 	 */
-	private function insert_native_binary( string $into, array $args, string $row, iterable $rows, string $after ): void {
+	private function insert_native( string $into, array $args, string $row, int $cols, bool $has_binary, iterable $rows, string $after ): void {
 		/** @var mysqli $mysqli */
-		$mysqli = $this->wpdb->dbh;
-		$prefix = $this->prepared( $into, $args );
-		$q_row  = (string) preg_replace( '/%[dfsb]/', '?', $row );
-		$tail   = $after === '' ? '' : " $after";
-		$limit  = 400_000;
-		$sized  = false;
-		$values = array();
-		$count  = 0;
-		$size   = 0;
-		$stmts  = array();
+		$mysqli    = $this->wpdb->dbh;
+		$prefix    = $this->prepared( $into, $args );
+		$q_row     = (string) preg_replace( '/%[dfsb]/', '?', $row );
+		$tail      = $after === '' ? '' : " $after";
+		$limit     = 400_000;
+		$sized     = false;
+		$values    = array();
+		$row_sizes = array();
+		$count     = 0;
+		$size      = 0;
+		$stmts     = array();
 
-		$execute = function () use ( &$values, &$count, &$size, &$stmts, $mysqli, $prefix, $q_row, $tail ): void {
-			if ( ! $count ) {
-				return;
-			}
-
-			$stmt = $stmts[ $count ] ?? null;
+		$run_batch = function ( int $batch_rows, array $batch_values ) use ( &$stmts, $mysqli, $prefix, $q_row, $tail ): void {
+			$stmt = $stmts[ $batch_rows ] ?? null;
 
 			try {
 				if ( ! $stmt ) {
-					$sql  = "$prefix VALUES " . implode( ',', array_fill( 0, $count, $q_row ) ) . $tail;
+					$sql  = "$prefix VALUES " . implode( ',', array_fill( 0, $batch_rows, $q_row ) ) . $tail;
 					$stmt = $mysqli->prepare( $sql );
 
 					if ( ! $stmt ) {
 						$this->fail_native( $mysqli->error );
 					}
 
-					if ( count( $stmts ) < 4 ) {
-						$stmts[ $count ] = $stmt;
+					if ( count( $stmts ) < 12 ) {
+						$stmts[ $batch_rows ] = $stmt;
 					}
 				}
 
-				$ok = $stmt->execute( $values );
+				$ok = $stmt->execute( $batch_values );
 			} catch ( mysqli_sql_exception $error ) {
-				if ( $stmt && ! isset( $stmts[ $count ] ) ) {
+				if ( $stmt && ! isset( $stmts[ $batch_rows ] ) ) {
 					$stmt->close();
 				}
 
@@ -267,24 +265,61 @@ final class Database {
 			if ( ! $ok ) {
 				$error = $stmt->error !== '' ? $stmt->error : $mysqli->error;
 
-				if ( ! isset( $stmts[ $count ] ) ) {
+				if ( ! isset( $stmts[ $batch_rows ] ) ) {
 					$stmt->close();
 				}
 
 				$this->fail_native( $error );
 			}
 
-			if ( ! isset( $stmts[ $count ] ) ) {
+			if ( ! isset( $stmts[ $batch_rows ] ) ) {
 				$stmt->close();
 			}
 
 			if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
 				throw new LostTransaction( 'Fast Site Search: the database connection was lost during a transaction' );
 			}
+		};
 
-			$values = array();
-			$count  = 0;
-			$size   = 0;
+		$flush = function ( bool $quantize ) use ( &$values, &$row_sizes, &$count, &$size, $cols, $run_batch ): void {
+			if ( ! $count ) {
+				return;
+			}
+
+			if ( ! $quantize || $count === 1000 ) {
+				$run_batch( $count, $values );
+				$values    = array();
+				$row_sizes = array();
+				$count     = 0;
+				$size      = 0;
+
+				return;
+			}
+
+			// Largest power of two <= $count so variable-length BLOB flushes reuse a small fixed set of statements.
+			$take = 512;
+
+			while ( $take > $count ) {
+				$take >>= 1;
+			}
+
+			if ( $take === $count ) {
+				$run_batch( $count, $values );
+				$values    = array();
+				$row_sizes = array();
+				$count     = 0;
+				$size      = 0;
+
+				return;
+			}
+
+			$take_values = array_slice( $values, 0, $take * $cols );
+			$run_batch( $take, $take_values );
+
+			$values    = array_slice( $values, $take * $cols );
+			$row_sizes = array_slice( $row_sizes, $take );
+			$count    -= $take;
+			$size      = array_sum( $row_sizes );
 		};
 
 		try {
@@ -297,19 +332,20 @@ final class Database {
 
 				if ( ! $sized && $size + $row_size >= 400_000 ) {
 					$sized = true;
-					$limit = $this->insert_byte_limit( true );
+					$limit = $this->insert_byte_limit( $has_binary );
 				}
 
-				if ( $count > 0 && ( $count >= 1000 || $size + $row_size >= $limit ) ) {
-					$execute();
+				while ( $count > 0 && ( $count >= 1000 || $size + $row_size >= $limit ) ) {
+					$flush( true );
 				}
 
 				array_push( $values, ...$values_of_row );
+				$row_sizes[] = $row_size;
 				++$count;
 				$size += $row_size;
 			}
 
-			$execute();
+			$flush( false );
 		} finally {
 			foreach ( $stmts as $stmt ) {
 				$stmt->close();
@@ -326,7 +362,7 @@ final class Database {
 		throw new DatabaseError( 'Fast Site Search: ' . ( $error !== '' ? $error : 'the database did not answer' ) );
 	}
 
-	private function can_use_native_binary(): bool {
+	private function can_use_native_insert(): bool {
 		if ( ! ( ( $this->wpdb->dbh ?? null ) instanceof mysqli ) ) {
 			return false;
 		}

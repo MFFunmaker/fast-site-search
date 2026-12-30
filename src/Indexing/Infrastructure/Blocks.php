@@ -5,8 +5,9 @@ namespace FastSiteSearch\Indexing\Infrastructure;
 use FastSiteSearch\Shared\Infrastructure\Database;
 
 /**
- * The postings of each term, in the order of the posts, cut into blocks. A block is small enough to be written again
- * whenever one post changes, and large enough that a search reads hundreds of postings with every row.
+ * The postings of each term (keyed by integer term_id), in the order of the posts, cut into blocks. A block is small
+ * enough to be written again whenever one post changes, and large enough that a search reads hundreds of postings with
+ * every row.
  *
  * A block is known by the first post that belongs in it. It ends where the next one begins, and the first one of a term
  * begins at 0.
@@ -22,7 +23,7 @@ final readonly class Blocks {
 	) {}
 
 	/**
-	 * @param array<int|string, array<int, string>> $changes By term and post: the postings that the post should have
+	 * @param array<int, array<int, string>> $changes By term_id and post: the postings that the post should have
 	 *     there now, or an empty string.
 	 */
 	public function change( array $changes ): void {
@@ -33,16 +34,19 @@ final readonly class Blocks {
 			$new     = array();
 			$gone    = array();
 
-			foreach ( $changed as $term => $starts ) {
+			foreach ( $changed as $term_id => $starts ) {
 				foreach ( $starts as $start => $posts ) {
-					$before = isset( $blocks[ $term ][ $start ] ) ? PostingBlock::decode_raw_pairs( $blocks[ $term ][ $start ] ) : '';
+					$before = isset( $blocks[ $term_id ][ $start ] )
+						? PostingBlock::decode_raw_pairs( $blocks[ $term_id ][ $start ][0], $blocks[ $term_id ][ $start ][1] )
+						: '';
 					$after  = self::merge( $before, $posts );
 
 					if ( $after === '' && $before !== '' ) {
-						$gone[] = array( (string) $term, $start );
+						$gone[] = array( (int) $term_id, $start );
 					} elseif ( $after !== $before ) {
-						foreach ( self::cut( $after, $start, $start === ( $last[ $term ] ?? 0 ) ) as $first_post => $postings ) {
-							$new[] = array( (string) $term, $first_post, PostingBlock::encode( $postings ) );
+						foreach ( self::cut( $after, $start, $start === ( $last[ $term_id ] ?? 0 ) ) as $first_post => $postings ) {
+							[ $summary, $body ] = PostingBlock::encode_parts( $postings );
+							$new[]              = array( (int) $term_id, $first_post, $summary, $body );
 						}
 					}
 				}
@@ -57,79 +61,91 @@ final readonly class Blocks {
 	}
 
 	/**
-	 * Writes terms that are not there yet.
+	 * Writes terms that are not there yet, in ascending term_id order for sequential InnoDB B+tree appends.
 	 *
-	 * @param iterable<int|string, string> $terms All postings of each.
+	 * @param iterable<int, string> $terms All postings of each, keyed by term_id.
 	 */
 	public function add( iterable $terms ): void {
 		$rows = function () use ( $terms ) {
-			foreach ( $terms as $term => $postings ) {
+			foreach ( $terms as $term_id => $postings ) {
 				foreach ( self::cut( $postings, 0, true ) as $first_post => $block ) {
-					yield array( (string) $term, $first_post, PostingBlock::encode( $block ) );
+					[ $summary, $body ] = PostingBlock::encode_parts( $block );
+					yield array( (int) $term_id, $first_post, $summary, $body );
 				}
 			}
 		};
 
-		$this->db->insert( 'INSERT INTO %i (term, first_post, postings)', array( $this->table ), '(%s,%d,%b)', $rows() );
+		$this->db->insert( 'INSERT INTO %i (term_id, first_post, summary, postings)', array( $this->table ), '(%d,%d,%b,%b)', $rows() );
 	}
 
 	/**
-	 * @param iterable<array{string, int, string}> $rows
+	 * @param iterable<array{int, int, string, string}> $rows
 	 */
 	private function save( iterable $rows ): void {
-		$this->db->insert( 'REPLACE INTO %i (term, first_post, postings)', array( $this->table ), '(%s,%d,%b)', $rows );
+		$this->db->insert(
+			'INSERT INTO %i (term_id, first_post, summary, postings)',
+			array( $this->table ),
+			'(%d,%d,%b,%b)',
+			$rows,
+			'ON DUPLICATE KEY UPDATE summary = VALUES( summary ), postings = VALUES( postings )'
+		);
 	}
 
 	/**
-	 * @param non-empty-array<int|string, mixed> $terms
+	 * @param non-empty-array<int, mixed> $terms
 	 *
-	 * @return array<int|string, int> The first post of each term's last block.
+	 * @return array<int, int> The first post of each term's last block.
 	 */
 	private function last_blocks( array $terms ): array {
-		// PHP has made integers of terms such as "1911".
-		$terms = array_map( strval( ... ), array_keys( $terms ) );
-		$rows  = $this->db->rows(
-			'SELECT term, MAX( first_post ) AS last FROM %i WHERE term IN (' . Database::marks( $terms, '%s' ) . ') GROUP BY term',
-			array( $this->table, ...$terms )
+		$ids  = array_map( intval( ... ), array_keys( $terms ) );
+		$rows = $this->db->rows(
+			'SELECT term_id, MAX( first_post ) AS last FROM %i WHERE term_id IN (' . Database::marks( $ids, '%d' ) . ') GROUP BY term_id',
+			array( $this->table, ...$ids )
 		);
 
-		return array_map( intval( ... ), array_column( $rows, 'last', 'term' ) );
+		$last = array();
+
+		foreach ( $rows as $row ) {
+			$last[ (int) $row['term_id'] ] = (int) $row['last'];
+		}
+
+		return $last;
 	}
 
 	/**
 	 * Finds the block that each post belongs in.
 	 *
-	 * @param array<int|string, array<int, string>> $changes
-	 * @param array<int|string, int>                $last
+	 * @param array<int, array<int, string>> $changes
+	 * @param array<int, int>                $last
 	 *
-	 * @return array<int|string, array<int, array<int, string>>> The changes by term, block and post.
+	 * @return array<int, array<int, array<int, string>>> The changes by term_id, block and post.
 	 */
 	private function by_block( array $changes, array $last ): array {
 		$found   = array();
 		$earlier = array();
 
-		foreach ( $changes as $term => $posts ) {
-			$last_block = $last[ $term ] ?? 0;
+		foreach ( $changes as $term_id => $posts ) {
+			$last_block = $last[ $term_id ] ?? 0;
 
 			foreach ( $posts as $post_id => $postings ) {
 				if ( $post_id >= $last_block ) {
-					$found[ $term ][ $last_block ][ $post_id ] = $postings;
+					$found[ $term_id ][ $last_block ][ $post_id ] = $postings;
 				} else {
-					$earlier[] = array( (string) $term, $post_id );
+					$earlier[] = array( (int) $term_id, $post_id );
 				}
 			}
 		}
 
 		foreach ( array_chunk( $earlier, 200 ) as $chunk ) {
 			$blocks = $this->db->rows(
-				implode( ' UNION ALL ', array_fill( 0, count( $chunk ), 'SELECT %d AS number, MAX( first_post ) AS block FROM %i WHERE term = %s AND first_post <= %d' ) ),
+				implode( ' UNION ALL ', array_fill( 0, count( $chunk ), 'SELECT %d AS number, MAX( first_post ) AS block FROM %i WHERE term_id = %d AND first_post <= %d' ) ),
 				array_merge( ...array_map( fn ( int $number, array $pair ) => array( $number, $this->table, ...$pair ), array_keys( $chunk ), $chunk ) )
 			);
 
 			foreach ( $blocks as $row ) {
-				[ $term, $post_id ] = $chunk[ (int) $row['number'] ];
+				[ $term_id, $post_id ] = $chunk[ (int) $row['number'] ];
 
-				$found[ $term ][ (int) $row['block'] ][ $post_id ] = $changes[ $term ][ $post_id ];
+				$found[ $term_id ][ (int) $row['block'] ][ $post_id ] = $changes[ $term_id ][ $post_id ];
 			}
 		}
 
@@ -137,9 +153,9 @@ final readonly class Blocks {
 	}
 
 	/**
-	 * @param array<int|string, array<int, mixed>> $wanted By term and block.
+	 * @param array<int, array<int, mixed>> $wanted By term_id and block.
 	 *
-	 * @return array<int|string, array<int, string>> Their postings.
+	 * @return array<int, array<int, array{string, string}>> Their [summary, postings] blobs.
 	 */
 	private function read( array $wanted ): array {
 		$first  = array();
@@ -147,19 +163,19 @@ final readonly class Blocks {
 		$rows   = array();
 		$blocks = array();
 
-		foreach ( $wanted as $term => $starts ) {
+		foreach ( $wanted as $term_id => $starts ) {
 			foreach ( array_keys( $starts ) as $start ) {
 				if ( $start === 0 ) {
-					$first[] = (string) $term;
+					$first[] = (int) $term_id;
 				} else {
-					$others[] = array( (string) $term, $start );
+					$others[] = array( (int) $term_id, $start );
 				}
 			}
 		}
 
 		if ( $first ) {
 			$rows = $this->db->rows(
-				'SELECT term, first_post, postings FROM %i WHERE first_post = 0 AND term IN (' . Database::marks( $first, '%s' ) . ')',
+				'SELECT term_id, first_post, summary, postings FROM %i WHERE first_post = 0 AND term_id IN (' . Database::marks( $first, '%d' ) . ')',
 				array( $this->table, ...$first )
 			);
 		}
@@ -167,22 +183,22 @@ final readonly class Blocks {
 		foreach ( array_chunk( $others, 200 ) as $keys ) {
 			array_push(
 				$rows,
-				...$this->db->rows( "SELECT term, first_post, postings FROM %i WHERE {$this->is_one_of( $keys )}", array( $this->table, ...array_merge( ...$keys ) ) )
+				...$this->db->rows( "SELECT term_id, first_post, summary, postings FROM %i WHERE {$this->is_one_of( $keys )}", array( $this->table, ...array_merge( ...$keys ) ) )
 			);
 		}
 
 		foreach ( $rows as $row ) {
-			$blocks[ $row['term'] ][ (int) $row['first_post'] ] = $row['postings'];
+			$blocks[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = array( (string) $row['summary'], (string) $row['postings'] );
 		}
 
 		return $blocks;
 	}
 
 	/**
-	 * @param list<array{string, int}> $keys
+	 * @param list<array{int, int}> $keys
 	 */
 	private function is_one_of( array $keys ): string {
-		return '(term, first_post) IN (' . implode( ',', array_fill( 0, count( $keys ), '(%s,%d)' ) ) . ')';
+		return '(term_id, first_post) IN (' . implode( ',', array_fill( 0, count( $keys ), '(%d,%d)' ) ) . ')';
 	}
 
 	/**

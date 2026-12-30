@@ -152,6 +152,8 @@ it( 'combines metadata into one query, point-seeks sparse candidates, binary-sea
 		->and( $wpdb->log )->toHaveCount( 1 );
 
 	// 2. Point-seek for 4 candidate posts fetches via LIMIT 1 seeks, not full term scan, and matches full occurrences.
+	// Warm the dictionary first as Interpreter does in every search so term_id and post count are known.
+	$reader->terms_with_stems( array( 'common' ) );
 	$wpdb->reset_log();
 	$only = array_fill_keys( array( 5, 420, 880, 1195 ), true );
 	$reader->load( array( 'common' ), $only );

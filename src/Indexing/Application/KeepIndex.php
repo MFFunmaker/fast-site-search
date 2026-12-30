@@ -54,11 +54,15 @@ final readonly class KeepIndex {
 		}
 
 		if ( $state->needs_build( $wanted ) ) {
+			$previous = $state->live();
 			// The tables come first: from the moment the state names the new index, every request notes its changes there.
 			$this->storage->create( $state->start_build( $wanted ) );
+			$this->states->save( $state );
+			// Drop any abandoned builds older than the current live/next pair immediately.
+			$this->storage->clean_up( array_values( array_filter( array( $previous, ...$state->kept() ) ) ) );
+		} else {
+			$this->states->save( $state );
 		}
-
-		$this->states->save( $state );
 		$live = $state->searchable();
 
 		if ( $live && ! $this->catch_up( $live, $may_go_on ) ) {
@@ -102,8 +106,12 @@ final readonly class KeepIndex {
 			$changes = $this->storage->changes( $state->next() );
 			$waiting = $changes->count();
 
+			$previous = $state->live();
+
 			if ( $state->publish( $this->storage->index( $state->next() )->posts(), $waiting, $changes->count_failures() ) ) {
 				$this->states->save( $state );
+				// Keep the immediately replaced generation as a short grace window for in-flight reads, dropping any older ones.
+				$this->storage->clean_up( array_values( array_filter( array( $previous, ...$state->kept() ) ) ) );
 				return true;
 			}
 

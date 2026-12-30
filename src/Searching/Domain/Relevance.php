@@ -122,7 +122,7 @@ final class Relevance {
 		$all_clauses = array( ...$needed, ...$extras );
 		$all_terms   = array_values( array_unique( array_merge( ...array_map( fn ( Clause $clause ) => $clause->terms(), $all_clauses ) ) ) );
 
-		$this->occurrences->load( $all_terms );
+		$this->occurrences->load_summaries( $all_terms );
 
 		/** @var array<string, list<OccurrenceBlock>> $blocks_by_term */
 		$blocks_by_term = array();
@@ -205,7 +205,9 @@ final class Relevance {
 				}
 
 				// Exact found_posts mode: skip non-leading clauses, stopwords, and BM25F math in this window.
-				$present = $this->present_in_window( array_slice( $needed, 0, $leading ), $start, $end );
+				$leading_clauses = array_slice( $needed, 0, $leading );
+				$this->occurrences->load_range( array_merge( ...array_map( fn ( Clause $clause ) => $clause->terms(), $leading_clauses ) ), $start, $end );
+				$present = $this->present_in_window( $leading_clauses, $start, $end );
 
 				if ( $present ) {
 					$total += count( $this->eligibility->filter( $present ) );
@@ -219,6 +221,18 @@ final class Relevance {
 				// score only essential leading clauses first, and skip non-essential clauses whenever no post can win.
 				$scores = $this->score_window_maxscore( $all_clauses, $rarities, $leading, $clause_uppers, $start, $end, $threshold_score );
 			} else {
+				$needed_terms = array();
+
+				for ( $i = 0, $n = count( $needed ); $i < $n; $i++ ) {
+					if ( $clause_uppers[ $i ] > 0.0 ) {
+						array_push( $needed_terms, ...$needed[ $i ]->terms() );
+					}
+				}
+
+				if ( $needed_terms ) {
+					$this->occurrences->load_range( $needed_terms, $start, $end );
+				}
+
 				$scores = array();
 
 				for ( $i = 0; $i < $leading; $i++ ) {
@@ -258,6 +272,18 @@ final class Relevance {
 				}
 
 				$total += count( $scores );
+
+				$extra_terms = array();
+
+				foreach ( $extras as $e => $clause ) {
+					if ( $clause_uppers[ count( $needed ) + $e ] > 0.0 ) {
+						array_push( $extra_terms, ...$clause->terms() );
+					}
+				}
+
+				if ( $extra_terms ) {
+					$this->occurrences->load_range( $extra_terms, $start, $end );
+				}
 
 				foreach ( $extras as $e => $clause ) {
 					$c = count( $needed ) + $e;
@@ -353,6 +379,14 @@ final class Relevance {
 			return array();
 		}
 
+		$essential_terms = array();
+
+		foreach ( $essential as $c ) {
+			array_push( $essential_terms, ...$all_clauses[ $c ]->terms() );
+		}
+
+		$this->occurrences->load_range( $essential_terms, $start, $end );
+
 		$scores = array();
 
 		foreach ( $essential as $c ) {
@@ -392,8 +426,15 @@ final class Relevance {
 			return $scores;
 		}
 
-		// Score non-essential clauses highest-upper-bound first, pruning candidates and stopping early as soon as none remain.
+		// Score non-essential clauses highest-upper-bound first, loading their bodies only after essential candidates survive.
 		usort( $non_essential, static fn ( int $a, int $b ): int => $clause_uppers[ $b ] <=> $clause_uppers[ $a ] );
+		$non_essential_terms = array();
+
+		foreach ( $non_essential as $c ) {
+			array_push( $non_essential_terms, ...$all_clauses[ $c ]->terms() );
+		}
+
+		$this->occurrences->load_range( $non_essential_terms, $start, $end );
 		$remaining = $non_essential_max;
 
 		foreach ( $non_essential as $c ) {

@@ -5,6 +5,7 @@ namespace FastSiteSearch\Indexing\Infrastructure;
 use FastSiteSearch\Indexing\Domain\Draft;
 use FastSiteSearch\Indexing\Domain\Entry;
 use FastSiteSearch\Language\Domain\Stemmer;
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
 
 /**
@@ -110,7 +111,7 @@ final class WpdbDraft implements Draft {
 
 				if ( $last_post > $highest_row ) {
 					$this->db->run(
-						'REPLACE INTO %i (slice, source, part, content) VALUES (%d, 0, 1, %s)',
+						'INSERT INTO %i (slice, source, part, content) VALUES (%d, 0, 1, %s) ON DUPLICATE KEY UPDATE content = VALUES( content )',
 						array( $this->tables->drafts, self::CURSOR, (string) $last_post )
 					);
 				}
@@ -131,10 +132,7 @@ final class WpdbDraft implements Draft {
 		if ( $slice === null ) {
 			$this->db->run( 'TRUNCATE TABLE %i', array( $this->tables->drafts ) );
 			$this->tables->finish_indexes();
-
-			if ( function_exists( 'wp_cache_set_last_changed' ) ) {
-				wp_cache_set_last_changed( WpdbIndex::CACHE_GROUP );
-			}
+			Cache::bump_index();
 
 			return false;
 		}
@@ -150,7 +148,7 @@ final class WpdbDraft implements Draft {
 				}
 
 				$this->db->run(
-					'REPLACE INTO %i (slice, source, part, content) VALUES (%d, 0, 1, %s)',
+					'INSERT INTO %i (slice, source, part, content) VALUES (%d, 0, 1, %s) ON DUPLICATE KEY UPDATE content = VALUES( content )',
 					array( $this->tables->drafts, self::SORTED, (string) (int) $slice )
 				);
 			}
@@ -285,8 +283,16 @@ final class WpdbDraft implements Draft {
 		};
 
 		$this->db->insert( 'INSERT INTO %i (id, term, stem, prefix, posts)', array( $this->tables->terms ), '(%d,%s,%s,%s,%d)', $terms() );
-		( new Blocks( $this->db, $this->tables->postings ) )->add( $postings );
 
+		$by_term_id = function () use ( $postings, $term_ids ) {
+			foreach ( $postings as $term => $of_term ) {
+				yield $term_ids[ (string) $term ] => $of_term;
+			}
+		};
+
+		( new Blocks( $this->db, $this->tables->postings ) )->add( $by_term_id() );
+
+		// Range-partition places by high bits so finish_places() appends strictly monotonically to _nearby's PRIMARY KEY.
 		$places = function () use ( $term_ids ) {
 			foreach ( $term_ids as $word => $id ) {
 				$buckets = NearbyWords::places( $word );
@@ -298,7 +304,7 @@ final class WpdbDraft implements Draft {
 				$packed = NearbyWords::encode( $id, $word );
 
 				foreach ( $buckets as $place ) {
-					yield array( self::PLACES + $place % self::PLACE_SLICES, pack( 'VV', $place, $packed ) );
+					yield array( self::PLACES + intdiv( $place * self::PLACE_SLICES, NearbyWords::PLACES ), pack( 'VV', $place, $packed ) );
 				}
 			}
 		};

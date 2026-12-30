@@ -57,6 +57,25 @@ final readonly class Synonyms {
 	}
 
 	/**
+	 * Deterministic compact fingerprint of this synonym map for cache keying without deep object serialization.
+	 */
+	public function signature(): string {
+		if ( ! $this->synonyms ) {
+			return '';
+		}
+
+		$parts = array();
+
+		foreach ( $this->synonyms as $stem => $others ) {
+			$parts[] = $stem . '=' . implode( ',', $others );
+		}
+
+		sort( $parts, SORT_STRING );
+
+		return md5( implode( "\n", $parts ) );
+	}
+
+	/**
 	 * Whether something can be a synonym. Several words can't.
 	 */
 	public static function accepts( string $written, Tokenizer $tokenizer ): bool {

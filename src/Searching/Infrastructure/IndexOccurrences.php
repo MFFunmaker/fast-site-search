@@ -28,6 +28,14 @@ final readonly class IndexOccurrences implements Occurrences {
 		$this->index->release( $terms );
 	}
 
+	public function load_summaries( array $terms ): void {
+		$this->index->load_summaries( $terms );
+	}
+
+	public function load_range( array $terms, int $min_post, int $max_post ): void {
+		$this->index->load_range( $terms, $min_post, $max_post );
+	}
+
 	public function blocks( string $term ): array {
 		$fields = $this->index->fields();
 		$blocks = array();

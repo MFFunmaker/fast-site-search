@@ -95,6 +95,10 @@ final class SmallLibrary implements Dictionary, Occurrences {
 
 	public function release( array $terms = array() ): void {}
 
+	public function load_summaries( array $terms ): void {}
+
+	public function load_range( array $terms, int $min_post, int $max_post ): void {}
+
 	public function blocks( string $term ): array {
 		return array();
 	}

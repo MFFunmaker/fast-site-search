@@ -12,31 +12,59 @@ use RuntimeException;
  */
 final class Catalog {
 
-	/** Stands for every kind of post that came after all numbers were taken. */
+
+	/**
+	 * Stands for every kind of post that came after all numbers were taken.
+	 */
 	private const int OTHER_KIND = 0;
 
-	/** @var array<int, array{string, int, int}> Name, posts and total length, by number. */
+	/**
+	 * @var array<int, array{string, int, int}> Name, posts and total length, by number.
+	 */
 	private array $fields = array();
 
-	/** @var array<int, array{string, string, int}> Type, status and posts, by number. */
+	/**
+	 * @var array<int, array{string, string, int}> Type, status and posts, by number.
+	 */
 	private array $kinds = array();
 
-	/** @var array<string, int> */
+	/**
+	 * @var array<string, int>
+	 */
 	private array $field_numbers = array();
 
-	/** @var array<string, int> By type and status. */
+	/**
+	 * @var array<string, int> By type and status.
+	 */
 	private array $kind_numbers = array();
+
+	/**
+	 * @var array<int, true> Fields created or modified since the last save().
+	 */
+	private array $dirty_fields = array();
+
+	/**
+	 * @var array<int, true> Kinds created or modified since the last save().
+	 */
+	private array $dirty_kinds = array();
 
 	public function __construct(
 		private readonly Database $db,
 		private readonly Tables $tables,
 	) {
-		foreach ( $db->rows( 'SELECT id, name, posts, length FROM %i', array( $tables->fields ) ) as $row ) {
-			$this->add_field( (int) $row['id'], $row['name'], (int) $row['posts'], (int) $row['length'] );
-		}
+		$rows = $db->rows(
+			"SELECT 'f' AS kind, id, name AS a, '' AS b, posts, length FROM %i
+			UNION ALL
+			SELECT 'k' AS kind, id, post_type AS a, post_status AS b, posts, 0 AS length FROM %i",
+			array( $tables->fields, $tables->kinds )
+		);
 
-		foreach ( $db->rows( 'SELECT id, post_type, post_status, posts FROM %i', array( $tables->kinds ) ) as $row ) {
-			$this->add_kind( (int) $row['id'], $row['post_type'], $row['post_status'], (int) $row['posts'] );
+		foreach ( $rows as $row ) {
+			if ( $row['kind'] === 'f' ) {
+				$this->add_field( (int) $row['id'], (string) $row['a'], (int) $row['posts'], (int) $row['length'] );
+			} else {
+				$this->add_kind( (int) $row['id'], (string) $row['a'], (string) $row['b'], (int) $row['posts'] );
+			}
 		}
 	}
 
@@ -49,6 +77,7 @@ final class Catalog {
 			}
 
 			$this->add_field( $number, $name, 0, 0 );
+			$this->dirty_fields[ $number ] = true;
 		}
 
 		return $this->field_numbers[ $name ];
@@ -63,11 +92,15 @@ final class Catalog {
 
 		if ( $number <= Posting::MOST_KINDS ) {
 			$this->add_kind( $number, $type, $status, 0 );
+			$this->dirty_kinds[ $number ] = true;
 
 			return $number;
 		}
 
-		$this->kinds[ self::OTHER_KIND ] ??= array( '', '', 0 );
+		if ( ! isset( $this->kinds[ self::OTHER_KIND ] ) ) {
+			$this->kinds[ self::OTHER_KIND ]       = array( '', '', 0 );
+			$this->dirty_kinds[ self::OTHER_KIND ] = true;
+		}
 
 		return self::OTHER_KIND;
 	}
@@ -79,11 +112,13 @@ final class Catalog {
 	 * @param int             $times   1 or -1.
 	 */
 	public function count( int $kind, array $lengths, int $times ): void {
-		$this->kinds[ $kind ][2] += $times;
+		$this->kinds[ $kind ][2]   += $times;
+		$this->dirty_kinds[ $kind ] = true;
 
 		foreach ( $lengths as $field => $length ) {
-			$this->fields[ $field ][1] += $times;
-			$this->fields[ $field ][2] += $times * $length;
+			$this->fields[ $field ][1]   += $times;
+			$this->fields[ $field ][2]   += $times * $length;
+			$this->dirty_fields[ $field ] = true;
 		}
 	}
 
@@ -91,16 +126,37 @@ final class Catalog {
 		$fields = array();
 		$kinds  = array();
 
-		foreach ( $this->fields as $number => [ $name, $posts, $length ] ) {
-			$fields[] = array( $number, $name, $posts, $length );
+		foreach ( array_keys( $this->dirty_fields ) as $number ) {
+			[ $name, $posts, $length ] = $this->fields[ $number ];
+			$fields[]                  = array( $number, $name, $posts, $length );
 		}
 
-		foreach ( $this->kinds as $number => [ $type, $status, $posts ] ) {
-			$kinds[] = array( $number, $type, $status, $posts );
+		foreach ( array_keys( $this->dirty_kinds ) as $number ) {
+			[ $type, $status, $posts ] = $this->kinds[ $number ];
+			$kinds[]                   = array( $number, $type, $status, $posts );
 		}
 
-		$this->db->insert( 'REPLACE INTO %i (id, name, posts, length)', array( $this->tables->fields ), '(%d,%s,%d,%d)', $fields );
-		$this->db->insert( 'REPLACE INTO %i (id, post_type, post_status, posts)', array( $this->tables->kinds ), '(%d,%s,%s,%d)', $kinds );
+		if ( $fields ) {
+			$this->db->insert(
+				'INSERT INTO %i (id, name, posts, length)',
+				array( $this->tables->fields ),
+				'(%d,%s,%d,%d)',
+				$fields,
+				'ON DUPLICATE KEY UPDATE posts = VALUES( posts ), length = VALUES( length )'
+			);
+			$this->dirty_fields = array();
+		}
+
+		if ( $kinds ) {
+			$this->db->insert(
+				'INSERT INTO %i (id, post_type, post_status, posts)',
+				array( $this->tables->kinds ),
+				'(%d,%s,%s,%d)',
+				$kinds,
+				'ON DUPLICATE KEY UPDATE posts = VALUES( posts )'
+			);
+			$this->dirty_kinds = array();
+		}
 	}
 
 	private function add_field( int $number, string $name, int $posts, int $length ): void {

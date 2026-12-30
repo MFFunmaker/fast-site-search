@@ -114,7 +114,13 @@ final class SearchReplacement {
 		}
 
 		$others      = implode( ' ', $where );
-		$eligibility = new QueryEligibility( ( $this->database )(), $wpdb->posts, $clauses['join'], $others );
+		$eligibility = new QueryEligibility(
+			( $this->database )(),
+			$wpdb->posts,
+			$clauses['join'],
+			$others,
+			array( $wpdb->posts, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms )
+		);
 
 		if ( ! $this->answers( $query, $search, $site, $eligibility ) ) {
 			return null;

@@ -4,6 +4,7 @@ namespace FastSiteSearch\Indexing\Infrastructure;
 
 use FastSiteSearch\Indexing\Domain\Generation;
 use FastSiteSearch\Indexing\Domain\IndexStates;
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
 use wpdb;
 
@@ -100,10 +101,14 @@ final readonly class ChangeNotes {
 	 * @param list<int|string> $args
 	 */
 	private function note( Generation $generation, string $posts, array $args ): void {
-		$this->db->run(
+		$changed = $this->db->run(
 			"INSERT INTO %i (post_id) $posts ON DUPLICATE KEY UPDATE revision = revision + 1, is_failed = 0, failure = ''",
 			array( $this->tables( $generation )->changes, ...$args )
 		);
+
+		if ( $changed > 0 ) {
+			Cache::bump_results();
+		}
 	}
 
 	private function tables( Generation $generation ): Tables {

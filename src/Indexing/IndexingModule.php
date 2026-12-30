@@ -27,6 +27,7 @@ use FastSiteSearch\Indexing\WordPress\Worker;
 use FastSiteSearch\Language\Domain\Stemmer;
 use FastSiteSearch\Language\Domain\Tokenizer;
 use FastSiteSearch\Language\LanguageModule;
+use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
 use FastSiteSearch\Shared\Infrastructure\DatabaseError;
 use FastSiteSearch\Shared\Infrastructure\Lock;
@@ -45,6 +46,9 @@ final class IndexingModule {
 
 	/** @var array<string, Lock> By site. Whoever writes to an index has to hold the same one as the worker. */
 	private array $locks = array();
+
+	/** @var array<string, WpdbIndexReader> Request-local readers keyed by site, generation, analysis, retention, and cache version. */
+	private array $readers = array();
 
 	/** @var WeakMap<wpdb, Database> One write wrapper per connection so locks and transactions share transaction state. */
 	private WeakMap $write_databases;
@@ -82,7 +86,20 @@ final class IndexingModule {
 			return null;
 		}
 
-		return new WpdbIndexReader( $db, new Tables( $db, $GLOBALS['wpdb']->prefix, $live->number ), $live->blueprint, $retain_postings );
+		$prefix = (string) $GLOBALS['wpdb']->prefix;
+		$key    = $prefix . ':' . $live->number . ':' . $live->blueprint->analysis . ':' . ( $retain_postings ? '1' : '0' ) . ':' . Cache::index_version();
+
+		if ( isset( $this->readers[ $key ] ) ) {
+			return $this->readers[ $key ];
+		}
+
+		if ( count( $this->readers ) >= 4 ) {
+			array_shift( $this->readers );
+		}
+
+		$this->readers[ $key ] = new WpdbIndexReader( $db, new Tables( $db, $prefix, $live->number ), $live->blueprint, $retain_postings );
+
+		return $this->readers[ $key ];
 	}
 
 	/**

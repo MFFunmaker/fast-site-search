@@ -49,9 +49,10 @@ final readonly class SiteEngine {
 	 * @return list<string>
 	 */
 	private function stopwords( Analysis $analysis ): array {
-		static $cached = array();
+		static $cached    = array();
+		static $extractor = null;
 
-		$words = new class() extends WP_Query {
+		$extractor ??= new class() extends WP_Query {
 
 			/**
 			 * @return array<mixed>
@@ -61,7 +62,7 @@ final readonly class SiteEngine {
 			}
 		};
 
-		$listed = array_filter( $words->all(), is_string( ... ) );
+		$listed = array_filter( $extractor->all(), is_string( ... ) );
 		$key    = $analysis->signature() . "\0" . implode( "\0", $listed );
 
 		if ( ! isset( $cached[ $key ] ) ) {
