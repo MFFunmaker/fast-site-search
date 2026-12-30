@@ -1,6 +1,7 @@
 <?php
 
 use FastSiteSearch\Searching\Application\SearchPosts;
+use FastSiteSearch\Searching\Domain\Breadth;
 use FastSiteSearch\Searching\Domain\Eligibility;
 use FastSiteSearch\Searching\Domain\Engine;
 use FastSiteSearch\Searching\Domain\Ranking;
@@ -15,17 +16,17 @@ function engine( array $weights = array( 'title' => 5, 'content' => 1 ), array $
 	return new Engine( $weights, Synonyms::of( $synonyms, analysis()->tokenizer, analysis()->stemmer ), $optional );
 }
 
-function ranking( string $search, array $posts, ?Engine $engine = null, ?Eligibility $eligibility = null, bool $is_best_first = true ): ?Ranking {
+function ranking( string $search, array $posts, ?Engine $engine = null, ?Eligibility $eligibility = null, Breadth $breadth = Breadth::BEST_FIRST ): ?Ranking {
 	$library = new SmallLibrary( $posts, analysis() );
 
-	return ( new SearchPosts( analysis(), $library, $library ) )( $search, $engine ?? engine(), $eligibility ?? new SomePosts(), $is_best_first );
+	return ( new SearchPosts( analysis(), $library, $library ) )( $search, $engine ?? engine(), $eligibility ?? new SomePosts(), $breadth );
 }
 
 /**
  * @return list<int> Post IDs, the best first.
  */
-function results( string $search, array $posts, ?Engine $engine = null, ?Eligibility $eligibility = null, bool $is_best_first = true ): array {
-	return ranking( $search, $posts, $engine, $eligibility, $is_best_first )?->best( 0, null ) ?? array();
+function results( string $search, array $posts, ?Engine $engine = null, ?Eligibility $eligibility = null, Breadth $breadth = Breadth::BEST_FIRST ): array {
+	return ranking( $search, $posts, $engine, $eligibility, $breadth )?->best( 0, null ) ?? array();
 }
 
 /**
@@ -165,11 +166,17 @@ it( 'asks for all words when enough posts have them', function ( int $with_both,
 it( 'asks for all words when the order is not by relevance', function ( int $with_both, int $found ) {
 	$posts = array_fill( 1, $with_both, 'oak table' ) + array_fill( 100, 10, 'oak' ) + array_fill( 200, 10, 'table' ) + others( 200 );
 
-	expect( results( 'oak table', $posts, is_best_first: false ) )->toHaveCount( $found );
+	expect( results( 'oak table', $posts, breadth: Breadth::OTHER_ORDER ) )->toHaveCount( $found );
 } )->with( array(
 	'one post has them'  => array( 1, 1 ),
 	'no post has them'   => array( 0, 20 ),
 ) );
+
+it( 'finds all that have any of the words when asked to', function () {
+	$posts = array_fill( 1, 40, 'oak table' ) + array_fill( 100, 10, 'oak' ) + array_fill( 200, 10, 'table' ) + others( 200 );
+
+	expect( results( 'oak table', $posts, breadth: Breadth::WIDEST ) )->toHaveCount( 60 );
+} );
 
 it( 'does not let a word that is nowhere keep the others from being found', function () {
 	expect( results( 'oak qqqqqqq', array( 1 => 'oak', 2 => 'table' ) + others( 5 ) ) )->toBe( array( 1 ) );
@@ -190,7 +197,7 @@ it( 'needs such a word when there is no other', function () {
 it( 'needs an ordinary word, however many posts have it', function () {
 	$posts = array( 1 => 'walnut table', 2 => 'oak table' ) + others( 20, 'walnut shelf', 100 );
 
-	expect( results( 'walnut table', $posts, is_best_first: false ) )->toBe( array( 1 ) );
+	expect( results( 'walnut table', $posts, breadth: Breadth::OTHER_ORDER ) )->toBe( array( 1 ) );
 } );
 
 it( 'takes only the last word as unfinished', function () {
@@ -208,6 +215,14 @@ it( 'corrects a word when the site has it only where nobody looks', function () 
 
 it( 'does not correct a word that the site has', function () {
 	expect( results( 'walnot', array( 1 => 'walnut', 2 => 'walnot' ) ) )->toBe( array( 2 ) );
+} );
+
+it( 'finds every form of a word that was misspelled, as if it had been typed right', function () {
+	$posts = array( 1 => 'jackets', 2 => 'jacket', 3 => 'a jacketed bullet', 4 => 'racket' ) + others( 5 );
+
+	expect( results( 'jaket', $posts ) )->toEqualCanonicalizing( results( 'jacket', $posts ) )
+		->and( results( 'jakets', $posts ) )->toEqualCanonicalizing( results( 'jackets', $posts ) )
+		->and( ranking( 'jaket', $posts )->corrections() )->toHaveKey( 'jaket' );
 } );
 
 it( 'finds synonyms', function ( string $search, array $synonyms, array $found ) {

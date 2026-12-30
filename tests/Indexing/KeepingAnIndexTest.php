@@ -238,6 +238,35 @@ it( 'tells how the index is doing', function () {
 		->and( $describe()->waiting )->toBe( 1 );
 } );
 
+it( 'tells a new index that can not be used from one that is not ready', function () {
+	$site     = indexed_site( ...many_titles( 200 ) );
+	$describe = new DescribeIndex( $site, $site );
+
+	// One post in two hundred can be missing, so this one is used.
+	$site->broken = array( 3 );
+	keep( $site, blueprint( 'second' ) );
+	expect( $describe()->is_held_up )->toBeFalse()->and( $describe()->failures )->toHaveCount( 1 );
+
+	$site->broken = array( 3, 70, 90 );
+	keep( $site, blueprint( 'third' ), steps: 2 );
+	expect( $describe()->is_held_up )->toBeFalse()->and( $describe()->stage )->toBe( 'reading' );
+
+	keep( $site, blueprint( 'third' ) );
+	expect( $describe()->is_held_up )->toBeTrue()
+		->and( $describe()->is_searchable )->toBeTrue()
+		->and( array_keys( $describe()->failures ) )->toBe( array( 3, 70, 90 ) );
+
+	// An hour later they are tried again, and by then they can be read.
+	$site->broken = array();
+	( new CheckIndex( $site, $site ) )( false );
+	expect( $describe()->is_held_up )->toBeFalse();
+
+	keep( $site, blueprint( 'third' ) );
+	expect( $describe()->is_held_up )->toBeFalse()
+		->and( $describe()->stage )->toBeNull()
+		->and( $site->found() )->toBe( $site->posts );
+} );
+
 /**
  * Brings the live index up to date, as at the end of a request.
  */
@@ -326,4 +355,18 @@ it( 'writes very long posts apart, so that they fit in memory', function () {
 	index_changes( $site );
 
 	expect( live_index( $site )->writes )->toBe( array( 2, 1 ) )->and( $site->found() )->toBe( array( 1 => $long, 2 => $long, 3 => 'ash' ) );
+} );
+
+it( 'advances past a whole batch of failing posts without looping forever', function () {
+	$site         = new SmallSite( ...many_titles( 120 ) );
+	$site->broken = range( 1, 60 );
+	$steps        = 0;
+
+	while ( ! keep( $site, steps: 1 ) && $steps < 20 ) {
+		++$steps;
+	}
+
+	expect( $steps )->toBeLessThan( 20 )
+		->and( ( new DescribeIndex( $site, $site ) )()->is_held_up )->toBeTrue()
+		->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 60 );
 } );

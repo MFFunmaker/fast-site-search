@@ -59,18 +59,44 @@ interface IndexReader {
 	/**
 	 * Gets the occurrences of several terms at once, which is quicker than one by one.
 	 *
-	 * @param list<string> $terms
+	 * @param list<string>           $terms
+	 * @param array<int, mixed>|null $only  When given, only occurrences for these post IDs (as keys) are needed.
 	 */
-	public function load( array $terms ): void;
+	public function load( array $terms, ?array $only = null ): void;
 
 	/**
 	 * In which posts a term is. This is all that a ranking needs, and there can be hundreds of thousands, so it is lists
 	 * of plain numbers: a post ID, the code of an occurrence in it, the next post ID and so on. The post IDs go up, and a
 	 * post with the term in several fields is there several times.
 	 *
+	 * @param array<int, mixed>|null $only When given, the reader may omit occurrences outside these post IDs (as keys).
+	 *
 	 * @return iterable<array<int, int>> Each list starts at key 1.
 	 */
-	public function occurrences( string $term ): iterable;
+	public function occurrences( string $term, ?array $only = null ): iterable;
+
+	/**
+	 * Lets the reader drop cached occurrences for terms that a one-shot search will not read again.
+	 *
+	 * @param list<string> $terms Empty to drop all.
+	 */
+	public function release( array $terms = array() ): void;
+
+	/**
+	 * Uncompressed block summaries for a term, allowing upper-bound block pruning before decompression.
+	 *
+	 * @return list<BlockSummary> Empty when the term has no blocks or summaries are unavailable.
+	 */
+	public function block_summaries( string $term ): array;
+
+	/**
+	 * Zero-copy SoA runs of a term from blocks that overlap [min_post, max_post]. Each yielded tuple is
+	 * [first_post, count, values] where values[1..count] are post-ID deltas (cumulative from first_post) and
+	 * values[(count+1)..(2*count)] are occurrence codes.
+	 *
+	 * @return iterable<array{int, int, array<int, int>}>
+	 */
+	public function occurrences_in_range( string $term, int $min_post, int $max_post ): iterable;
 
 	/**
 	 * What a code means. The same code always means the same, and there are far fewer codes than occurrences.

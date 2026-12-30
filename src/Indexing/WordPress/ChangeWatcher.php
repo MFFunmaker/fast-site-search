@@ -23,10 +23,11 @@ final class ChangeWatcher {
 
 	private bool $is_ending = false;
 
-	private bool $is_counting_comments = false;
+	/** @var array<int, true> Posts whose comment count is being updated right now. */
+	private array $counting_comments = array();
 
-	/** The name of a term before it is changed. */
-	private ?string $term_name = null;
+	/** @var array<string, ?string> Names of terms before they are changed, by taxonomy and ID. */
+	private array $term_names = array();
 
 	/**
 	 * @param Closure(): ChangeNotes $notes For the current site.
@@ -39,12 +40,12 @@ final class ChangeWatcher {
 	public function boot(): void {
 		$this->on( 'save_post', $this->post_changed( ... ) );
 		// Also when a post gets another type or author, which is not a save. An import may turn this one off.
-		$this->on( 'clean_post_cache', $this->post_changed( ... ) );
+		$this->on( 'clean_post_cache', $this->cache_cleaned( ... ) );
 		$this->on( 'deleted_post', $this->post_changed( ... ) );
 
 		// A comment changes only the number of comments, and a busy post would be indexed again for each one.
-		$this->on( 'pre_wp_update_comment_count_now', fn () => $this->set_counting_comments( true ) );
-		$this->on( 'wp_update_comment_count', fn () => $this->set_counting_comments( false ) );
+		$this->on( 'pre_wp_update_comment_count_now', $this->counting_comments_start( ... ) );
+		$this->on( 'wp_update_comment_count', $this->counting_comments_end( ... ) );
 
 		// Every way to give a post a term or take one away ends in one of these, deleting the term included.
 		$this->on( 'added_term_relationship', $this->terms_changed( ... ) );
@@ -59,7 +60,8 @@ final class ChangeWatcher {
 		$this->on( 'update_post_metadata_by_mid', $this->meta_renamed( ... ) );
 
 		$this->on( 'profile_update', $this->author_changed( ... ) );
-		$this->on( 'deleted_user', $this->author_gone( ... ) );
+		$this->on( 'delete_user', $this->author_gone( ... ) );
+		$this->on( 'wpmu_delete_user', $this->author_gone( ... ) );
 
 		/**
 		 * Do this action when something that WordPress knows nothing of changes what your plugin adds to the index.
@@ -92,12 +94,20 @@ final class ChangeWatcher {
 		);
 	}
 
-	private function set_counting_comments( bool $is_counting ): void {
-		$this->is_counting_comments = $is_counting;
+	private function counting_comments_start( mixed $count, mixed $old, int $post_id ): void {
+		$this->counting_comments[ $post_id ] = true;
+	}
+
+	private function counting_comments_end( int $post_id ): void {
+		unset( $this->counting_comments[ $post_id ] );
 	}
 
 	private function post_changed( int $post_id ): void {
-		if ( ! $this->is_counting_comments ) {
+		$this->note( array( $post_id ) );
+	}
+
+	private function cache_cleaned( int $post_id ): void {
+		if ( ! isset( $this->counting_comments[ $post_id ] ) ) {
 			$this->note( array( $post_id ) );
 		}
 	}
@@ -112,17 +122,25 @@ final class ChangeWatcher {
 	}
 
 	private function term_changing( int $term_id, string $taxonomy ): void {
-		$name            = get_term_field( 'name', $term_id, $taxonomy, 'raw' );
-		$this->term_name = is_string( $name ) ? $name : null;
+		$name                                     = get_term_field( 'name', $term_id, $taxonomy, 'raw' );
+		$this->term_names[ "$taxonomy:$term_id" ] = is_string( $name ) ? $name : null;
 	}
 
 	/**
 	 * The posts of a category have its name in the index.
 	 */
 	private function term_changed( int $term_id, int $term_taxonomy_id, string $taxonomy ): void {
-		if ( $this->term_name !== get_term_field( 'name', $term_id, $taxonomy, 'raw' ) && ( $this->notes )()->has_taxonomy( $taxonomy ) ) {
-			( $this->notes )()->with_term( $term_taxonomy_id );
-			$this->worker->continue_later();
+		$key    = "$taxonomy:$term_id";
+		$before = $this->term_names[ $key ] ?? null;
+		unset( $this->term_names[ $key ] );
+
+		if ( $before !== get_term_field( 'name', $term_id, $taxonomy, 'raw' ) ) {
+			$notes = ( $this->notes )();
+
+			if ( $notes->has_taxonomy( $taxonomy ) ) {
+				$notes->with_term( $term_taxonomy_id );
+				$this->worker->continue_later();
+			}
 		}
 	}
 
@@ -142,16 +160,20 @@ final class ChangeWatcher {
 	 * @param list<int> $meta_ids
 	 */
 	private function meta_going( array $meta_ids, ?int $post_id, string $key ): void {
-		if ( ! $post_id && ( $this->notes )()->has_meta( $key ) ) {
-			$this->note( ( $this->notes )()->posts_with_meta( $key ) );
+		if ( ! $post_id ) {
+			$notes = ( $this->notes )();
+
+			if ( $notes->has_meta( $key ) ) {
+				$this->note( $notes->posts_with_meta( $key ) );
+			}
 		}
 	}
 
 	/**
 	 * After a custom field got another name, WordPress tells only the new one.
 	 */
-	private function meta_renamed( mixed $check, int $meta_id, mixed $value, string|false $new_key ): void {
-		$meta = $new_key === false ? false : get_metadata_by_mid( 'post', $meta_id );
+	private function meta_renamed( mixed $check, int $meta_id, mixed $value, mixed $new_key ): void {
+		$meta = is_string( $new_key ) ? get_metadata_by_mid( 'post', $meta_id ) : false;
 
 		if ( $meta && $meta->meta_key !== $new_key && ( $this->notes )()->has_meta( $meta->meta_key ) ) {
 			$this->note( array( (int) $meta->post_id ) );
@@ -159,7 +181,9 @@ final class ChangeWatcher {
 	}
 
 	private function author_changed( int $user_id, WP_User $before ): void {
-		if ( get_userdata( $user_id )->display_name !== $before->display_name ) {
+		$user = get_userdata( $user_id );
+
+		if ( $user && $user->display_name !== $before->display_name ) {
 			$this->author_gone( $user_id );
 		}
 	}
@@ -172,8 +196,12 @@ final class ChangeWatcher {
 
 		foreach ( array_keys( get_blogs_of_user( $user_id ) ) as $site_id ) {
 			switch_to_blog( $site_id );
-			$this->note_author( $user_id );
-			restore_current_blog();
+
+			try {
+				$this->note_author( $user_id );
+			} finally {
+				restore_current_blog();
+			}
 		}
 	}
 
@@ -186,6 +214,10 @@ final class ChangeWatcher {
 	 * @param list<int> $post_ids
 	 */
 	private function note( array $post_ids ): void {
+		if ( ! $post_ids ) {
+			return;
+		}
+
 		$changed = &$this->changed[ get_current_blog_id() ];
 		$new     = $this->is_ending ? $post_ids : array_values( array_filter( $post_ids, fn ( int $post_id ) => ! isset( $changed[ $post_id ] ) ) );
 		$changed = array_fill_keys( $new, true ) + ( $changed ?? array() );
@@ -200,9 +232,10 @@ final class ChangeWatcher {
 	}
 
 	private function finish(): void {
-		$this->is_ending = true;
-		$changed         = $this->changed;
-		$this->changed   = array();
+		$this->is_ending         = true;
+		$this->counting_comments = array();
+		$changed                 = $this->changed;
+		$this->changed           = array();
 
 		foreach ( $changed as $site_id => $post_ids ) {
 			$is_elsewhere = $site_id !== get_current_blog_id();
@@ -211,11 +244,16 @@ final class ChangeWatcher {
 				switch_to_blog( $site_id );
 			}
 
-			( $this->notes )()->posts( array_keys( $post_ids ) );
+			try {
+				( $this->notes )()->posts( array_keys( $post_ids ) );
 
-			if ( $is_elsewhere ) {
-				$this->worker->continue_later();
-				restore_current_blog();
+				if ( $is_elsewhere ) {
+					$this->worker->continue_later();
+				}
+			} finally {
+				if ( $is_elsewhere ) {
+					restore_current_blog();
+				}
 			}
 		}
 

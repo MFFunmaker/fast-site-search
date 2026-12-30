@@ -82,15 +82,45 @@ final class SmallLibrary implements Dictionary, Occurrences {
 		return array_values( $this->terms );
 	}
 
-	public function load( array $terms ): void {}
+	public function load( array $terms, ?array $only = null ): void {}
 
-	public function of( string $term ): iterable {
+	public function of( string $term, ?array $only = null ): iterable {
 		$list = $this->occurrences[ "t$term" ] ?? array();
 
 		// In two lists, because the real index gives many.
 		foreach ( array_chunk( $list, max( 2, 2 * intdiv( count( $list ), 4 ) ) ) as $some ) {
 			yield array_combine( range( 1, count( $some ) ), $some );
 		}
+	}
+
+	public function release( array $terms = array() ): void {}
+
+	public function blocks( string $term ): array {
+		return array();
+	}
+
+	public function of_range( string $term, int $min_post, int $max_post ): iterable {
+		$list = $this->occurrences[ "t$term" ] ?? array();
+
+		if ( ! $list ) {
+			return;
+		}
+
+		$count  = count( $list ) >> 1;
+		$first  = $list[0];
+		$prev   = $first;
+		$values = array();
+		$codes  = array();
+
+		for ( $i = 0, $end = count( $list ); $i < $end; $i += 2 ) {
+			$values[] = $list[ $i ] - $prev;
+			$prev     = $list[ $i ];
+			$codes[]  = $list[ $i + 1 ];
+		}
+
+		$combined = array_merge( $values, $codes );
+
+		yield array( $first, $count, array_combine( range( 1, count( $combined ) ), $combined ) );
 	}
 
 	public function meaning( int $code ): Occurrence {

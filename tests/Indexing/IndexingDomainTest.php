@@ -1,5 +1,6 @@
 <?php
 
+use FastSiteSearch\Indexing\Application\Contracts\Field;
 use FastSiteSearch\Indexing\Domain\Corpus;
 use FastSiteSearch\Indexing\Domain\Deletions;
 use FastSiteSearch\Indexing\Domain\Document;
@@ -8,6 +9,7 @@ use FastSiteSearch\Indexing\Domain\Generation;
 use FastSiteSearch\Indexing\Domain\IndexState;
 use FastSiteSearch\Indexing\Domain\Posting;
 use FastSiteSearch\Indexing\Domain\Stage;
+use FastSiteSearch\Language\Domain\Typos;
 use FastSiteSearch\Searching\Domain\Spelling;
 
 function entry( array $fields, string $status = 'publish', string $modified = '2020-01-01 00:00:00' ): Entry {
@@ -121,3 +123,60 @@ it( 'never gives two indexes the same number', function () {
 it( 'has no index to complete by hand', function () {
 	( new IndexState( null, new Generation( 1, blueprint() ) ) )->reach( Stage::COMPLETE );
 } )->throws( LogicException::class );
+
+it( 'advances stages only in order', function ( Stage $from, Stage $to ) {
+	( new IndexState( null, new Generation( 1, blueprint(), $from ) ) )->reach( $to );
+} )->with( array(
+	'skipping sorting' => array( Stage::READING, Stage::CATCHING_UP ),
+	'repeating reading' => array( Stage::READING, Stage::READING ),
+	'going back'       => array( Stage::CATCHING_UP, Stage::SORTING ),
+) )->throws( LogicException::class );
+
+it( 'clears missed changes when the live index is lost', function () {
+	$live  = new Generation( 1, blueprint(), Stage::COMPLETE );
+	$state = new IndexState( $live, null, true );
+	$state->lose( $live );
+
+	expect( $state->live() )->toBeNull()
+		->and( $state->has_missed_changes() )->toBeFalse();
+} );
+
+it( 'agrees on when failures hold up a new index', function ( int $posts, int $waiting, int $failed, bool $is_held_up ) {
+	$state = new IndexState( null, new Generation( 1, blueprint(), Stage::CATCHING_UP ) );
+
+	expect( $state->is_held_up( $posts, $waiting, $failed ) )->toBe( $is_held_up );
+} )->with( array(
+	'within 1%'     => array( 199, 0, 1, false ),
+	'above 1%'      => array( 98, 0, 2, true ),
+	'still waiting' => array( 98, 1, 2, false ),
+	'no failures'   => array( 0, 0, 0, false ),
+) );
+
+it( 'rejects non-positive generation numbers', function ( int $number ) {
+	new Generation( $number, blueprint() );
+} )->with( array( 0, -1 ) )->throws( InvalidArgumentException::class );
+
+it( 'rejects out-of-range posting codes', function ( int $kind, int $field ) {
+	Posting::code( $kind, $field, 1, 1 );
+} )->with( array(
+	'kind too high'  => array( Posting::MOST_KINDS + 1, 0 ),
+	'field too high' => array( 0, Posting::MOST_FIELDS + 1 ),
+	'negative kind'  => array( -1, 0 ),
+) )->throws( InvalidArgumentException::class );
+
+it( 'formats and parses published field names', function () {
+	expect( Field::meta( '_sku' ) )->toBe( Field::SKU )
+		->and( Field::is_meta( Field::SKU ) )->toBeTrue()
+		->and( Field::is_taxonomy( Field::taxonomy( 'category' ) ) )->toBeTrue()
+		->and( Field::key( Field::taxonomy( 'category' ) ) )->toBe( 'category' )
+		->and( Field::key( Field::TITLE ) )->toBe( '' );
+} );
+
+it( 'keeps indexed and search typo edit budgets derived from one shared policy', function () {
+	expect( Typos::indexed_for( 'oak' ) )->toBe( 1 )
+		->and( Typos::allowed_for( 'oak' ) )->toBe( 0 )
+		->and( Typos::indexed_for( 'walnut' ) )->toBe( 2 )
+		->and( Typos::allowed_for( 'walnut' ) )->toBe( 1 )
+		->and( Typos::allowed_for( 'cabinets' ) )->toBe( 2 )
+		->and( Typos::indexed_for( '1911' ) )->toBe( 0 );
+} );

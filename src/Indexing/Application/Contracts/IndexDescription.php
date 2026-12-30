@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application;
+namespace FastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * How a site's index is doing.
@@ -15,6 +15,7 @@ final readonly class IndexDescription {
 	 * @param string|null        $stage          How far a new index is, if one is being made.
 	 * @param int                $posts_read     How many posts that one has.
 	 * @param int                $posts_expected How many it will have, about.
+	 * @param bool               $is_held_up     Whether it can't be used, because too many posts failed. They are tried again later.
 	 */
 	public function __construct(
 		public bool $is_searchable,
@@ -24,5 +25,6 @@ final readonly class IndexDescription {
 		public ?string $stage,
 		public int $posts_read,
 		public int $posts_expected,
+		public bool $is_held_up,
 	) {}
 }

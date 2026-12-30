@@ -27,16 +27,22 @@ final readonly class Synonyms {
 		foreach ( $written as $word => $others ) {
 			$term = self::term( (string) $word, $tokenizer );
 
-			foreach ( $term === null ? array() : $others as $other ) {
+			if ( $term === null ) {
+				continue;
+			}
+
+			$stem = $stemmer->stem( $term );
+
+			foreach ( $others as $other ) {
 				$synonym = self::term( $other, $tokenizer );
 
-				if ( $synonym !== null ) {
-					$synonyms[ $stemmer->stem( $term ) ][] = $synonym;
+				if ( $synonym !== null && $stemmer->stem( $synonym ) !== $stem ) {
+					$synonyms[ $stem ][ $synonym ] = $synonym;
 				}
 			}
 		}
 
-		return new self( $synonyms );
+		return new self( array_map( array_values( ... ), $synonyms ) );
 	}
 
 	public static function none(): self {
@@ -48,6 +54,13 @@ final readonly class Synonyms {
 	 */
 	public function for_stem( string $stem ): array {
 		return $this->synonyms[ $stem ] ?? array();
+	}
+
+	/**
+	 * Whether something can be a synonym. Several words can't.
+	 */
+	public static function accepts( string $written, Tokenizer $tokenizer ): bool {
+		return self::term( $written, $tokenizer ) !== null;
 	}
 
 	/**

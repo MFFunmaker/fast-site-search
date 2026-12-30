@@ -8,13 +8,55 @@ namespace FastSiteSearch\Searching\Domain;
 final readonly class Ranking {
 
 	/**
-	 * @param array<int, float> $scores By post, in any order.
+	 * @param array<int, float> $scores      By post, in any order.
+	 * @param list<Clause>      $clauses     What was looked for, first what a post is asked to have.
+	 * @param int               $needed      How many of the clauses that are.
+	 * @param int               $leading     How many of those bring in posts that meet no other one.
+	 * @param list<float>       $rarities    How much each clause says about a post.
+	 * @param int|null          $exact_total Exact matching post count when only top-K scores were kept in memory.
 	 */
 	public function __construct(
 		private array $scores,
+		public array $clauses = array(),
+		public int $needed = 0,
+		public int $leading = 0,
+		public array $rarities = array(),
+		private ?int $exact_total = null,
 	) {}
 
+	/**
+	 * @return list<string> Every term that a post could be found by.
+	 */
+	public function terms(): array {
+		return array_values( array_unique( array_merge( ...array_map( fn ( Clause $clause ) => $clause->terms(), $this->clauses ) ) ) );
+	}
+
+	/**
+	 * @return array<int|string, list<string>> By typed word that the site doesn't have: the words that were looked for
+	 *     instead.
+	 */
+	public function corrections(): array {
+		$corrections = array();
+
+		foreach ( $this->clauses as $clause ) {
+			$found = $clause->corrections();
+
+			if ( $found ) {
+				$corrections[ $clause->word ] = $found;
+			}
+		}
+
+		return $corrections;
+	}
+
 	public function total(): int {
+		return $this->exact_total ?? count( $this->scores );
+	}
+
+	/**
+	 * How many scored posts are kept in this ranking (equals total() unless ranked in top-K mode).
+	 */
+	public function kept(): int {
 		return count( $this->scores );
 	}
 
@@ -34,8 +76,15 @@ final readonly class Ranking {
 	 * @return list<int>
 	 */
 	public function best( int $skipped, ?int $count ): array {
-		$wanted = $count === null ? $this->total() : $skipped + $count;
-		$sorted = $wanted * 4 < $this->total() ? $this->top( $wanted ) : self::sorted( $this->scores );
+		$total   = count( $this->scores );
+		$skipped = max( 0, $skipped );
+
+		if ( $count === 0 || $skipped >= $total ) {
+			return array();
+		}
+
+		$wanted = $count === null ? $total : min( $total, $skipped + min( max( 0, $count ), $total ) );
+		$sorted = $wanted < $total / 4 ? $this->top( $wanted ) : self::sorted( $this->scores );
 
 		return array_slice( array_keys( $sorted ), $skipped, $count );
 	}
@@ -46,16 +95,20 @@ final readonly class Ranking {
 	 * @return array<int, float>
 	 */
 	private function top( int $count ): array {
-		$top   = array();
-		$least = -INF;
+		$top      = array();
+		$least    = -INF;
+		$least_id = PHP_INT_MIN;
 
 		foreach ( $this->scores as $post_id => $score ) {
-			if ( $score >= $least ) {
+			$value = (float) $score;
+
+			if ( $value > $least || ( $value === $least && $post_id > $least_id ) ) {
 				$top[ $post_id ] = $score;
 
 				if ( count( $top ) >= 4 * $count + 100 ) {
-					$top   = array_slice( self::sorted( $top ), 0, $count, true );
-					$least = (float) end( $top );
+					$top      = array_slice( self::sorted( $top ), 0, $count, true );
+					$least    = (float) end( $top );
+					$least_id = (int) array_key_last( $top );
 				}
 			}
 		}

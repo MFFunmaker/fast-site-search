@@ -1,0 +1,314 @@
+<?php
+
+namespace FastSiteSearch\Administration\WordPress;
+
+use FastSiteSearch\Administration\Domain\CustomField;
+use FastSiteSearch\Indexing\Application\Contracts\Field;
+use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use FastSiteSearch\Searching\Application\Contracts\Preview;
+use FastSiteSearch\Searching\Application\Contracts\PreviewedPost;
+use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
+
+/**
+ * The current site's settings in the words of its owner: "Categories" instead of "taxonomy:category".
+ */
+final readonly class SiteSettings {
+
+	/** How many searches to suggest. */
+	private const int EXAMPLES = 5;
+
+	public function __construct(
+		private IndexManagement $index,
+		private SearchTuning $tuning,
+		private FieldNames $names,
+	) {}
+
+	/**
+	 * Everything that the page shows.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function all(): array {
+		$status   = $this->status();
+		$fields   = $this->fields();
+		$types    = $this->types();
+		$synonyms = $this->tuning->synonyms();
+		$searches = $this->examples( $types, $status['posts'] );
+		$search   = $searches[0] ?? '';
+		$found    = array_column( array_filter( $types, fn ( array $type ) => $type['is_found'] ), 'name' );
+		// Here already, so that the page doesn't start with an empty space.
+		$preview = $status['searchable'] && $search !== ''
+			? $this->shown( $this->tuning->preview( $search, array_column( $fields, 'weight', 'name' ), $synonyms, $found ) )
+			: null;
+
+		return array(
+			'fields'             => $fields,
+			'most'               => $this->tuning->most(),
+			'synonyms'           => $synonyms,
+			'types'              => $types,
+			'status'             => $status,
+			'search'             => $search,
+			'searches'           => $searches,
+			'words'              => $this->posts_with( array_merge( ...$synonyms ) ),
+			'preview'            => $preview,
+			'has_other_weights'  => $this->tuning->has_other_influence(),
+			'has_other_contents' => $this->index->has_other_influence(),
+		);
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	public function status(): array {
+		$index = $this->index->description();
+
+		return array(
+			'searchable' => $index->is_searchable,
+			'posts'      => $index->posts,
+			'waiting'    => $index->waiting,
+			'stage'      => $index->stage,
+			'read'       => $index->posts_read,
+			'expected'   => $index->posts_expected,
+			'held_up'    => $index->is_held_up,
+			'failures'   => array_map(
+				fn ( int $id, string $reason ) => array(
+					'title'  => self::title( $id ),
+					'url'    => esc_url_raw( (string) get_edit_post_link( $id, 'raw' ), array( 'http', 'https' ) ),
+					'reason' => $reason,
+				),
+				array_keys( $index->failures ),
+				$index->failures
+			),
+		);
+	}
+
+	/**
+	 * In how many posts words are.
+	 *
+	 * @param list<string> $words
+	 *
+	 * @return object{}|null With the words as keys. Null as long as nobody knows.
+	 */
+	public function posts_with( array $words ): ?object {
+		$posts = $this->tuning->posts_with( $words );
+
+		return $posts === null ? null : (object) $posts;
+	}
+
+	/**
+	 * Custom fields that could be searched, the most promising first.
+	 *
+	 * @param list<CustomField>  $fields
+	 * @param array<string, int> $posts  By post type: how many posts were looked at.
+	 *
+	 * @return list<array<string, mixed>>
+	 */
+	public function suggested( array $fields, array $posts ): array {
+		_prime_post_caches( array_values( array_unique( array_filter( array_column( $fields, 'example' ) ) ) ), false, false );
+
+		return array_map(
+			fn ( CustomField $field ) => array(
+				'name'       => $field->name,
+				'label'      => $this->names->of( $field->name ),
+				'kind'       => $field->kind()->value,
+				'is_useful'  => $field->kind()->is_searched_for(),
+				'is_private' => $field->looks_private(),
+				'samples'    => $field->samples,
+				'posts'      => array_map(
+					fn ( string $type, int $with ) => array(
+						'type' => get_post_type_object( $type )->labels->name ?? $type,
+						'with' => $with,
+						'of'   => max( $with, $posts[ $type ] ?? 0 ),
+					),
+					array_map( strval( ... ), array_keys( $field->posts ) ),
+					$field->posts
+				),
+				'example'    => $field->example === null ? null : self::benefit( $field->samples[0] ?? '', self::title( $field->example ) ),
+			),
+			CustomField::by_promise( $fields )
+		);
+	}
+
+	/**
+	 * A search that would start to find a post if its custom field was searched.
+	 *
+	 * @return array{search: string, title: string}|null Null when the title has all of it, so it is found already.
+	 */
+	private static function benefit( string $value, string $title ): ?array {
+		preg_match_all( '/[\p{L}\d]+(?:[-.\/][\p{L}\d]+)*/u', $value, $words );
+		$new = array_values( array_filter( $words[0], fn ( string $word ) => mb_strlen( $word ) > 2 && mb_stripos( $title, $word ) === false ) );
+
+		return $new ? array(
+			'search' => mb_strtolower( $new[0] ),
+			'title'  => $title,
+		) : null;
+	}
+
+	/**
+	 * @return array<string, mixed>|null
+	 */
+	public function shown( ?Preview $preview ): ?array {
+		if ( ! $preview ) {
+			return null;
+		}
+
+		$ids = array_map( fn ( PreviewedPost $post ) => $post->id, $preview->posts );
+		_prime_post_caches( $ids );
+		_prime_post_caches( array_values( array_unique( array_filter( array_map( get_post_thumbnail_id( ... ), $ids ) ) ) ), false );
+
+		return array(
+			'total'        => $preview->total,
+			'milliseconds' => round( $preview->milliseconds, 1 ),
+			'corrections'  => array_map(
+				fn ( int|string $typed, array $meant ) => array(
+					'typed' => (string) $typed,
+					'meant' => $meant,
+				),
+				array_keys( $preview->corrections ),
+				$preview->corrections
+			),
+			'posts'        => array_map(
+				fn ( PreviewedPost $post ) => array(
+					'id'       => $post->id,
+					'title'    => self::title( $post->id ),
+					'url'      => esc_url_raw( (string) get_permalink( $post->id ), array( 'http', 'https' ) ),
+					'image'    => esc_url_raw( (string) get_the_post_thumbnail_url( $post->id, 'thumbnail' ), array( 'http', 'https' ) ),
+					'type'     => (string) get_post_type( $post->id ),
+					'before'   => $post->before,
+					'evidence' => $post->evidence,
+				),
+				$preview->posts
+			),
+			'terms'        => $preview->terms,
+			'weights'      => (object) $preview->weights,
+			'labels'       => (object) array_combine( array_keys( $preview->weights ), array_map( $this->label( ... ), array_map( strval( ... ), array_keys( $preview->weights ) ) ) ),
+			'rarities'     => $preview->rarities,
+			'needed'       => $preview->needed,
+			'leading'      => $preview->leading,
+			'saturation'   => $preview->saturation,
+			'enough'       => $preview->enough,
+			'has_all'      => $preview->has_all,
+		);
+	}
+
+	/**
+	 * What fields can be weighed: those of every post, the site's taxonomies, and whatever else its posts have.
+	 *
+	 * @return list<array{name: string, label: string, weight: float, usual: float, is_custom: bool}>
+	 */
+	private function fields(): array {
+		$present    = $this->index->fields();
+		$has_sku    = post_type_exists( 'product' );
+		$custom     = array_values(
+			array_filter(
+				array_map( Field::meta( ... ), $this->index->meta_keys() ),
+				fn ( string $name ) => ! ( $has_sku && $name === Field::SKU )
+			)
+		);
+		$taxonomies = array_filter( $this->index->taxonomies(), fn ( string $name ) => (bool) ( get_taxonomy( $name )->show_ui ?? false ) );
+		$others     = array_filter( $present, fn ( string $name ) => ! Field::is_taxonomy( $name ) && ! in_array( $name, $custom, true ) );
+		$names      = array(
+			Field::TITLE,
+			// Also in a shop that is not indexed yet.
+			...( $has_sku ? array( Field::SKU ) : array() ),
+			...array_map( Field::taxonomy( ... ), $taxonomies ),
+			Field::EXCERPT,
+			Field::CONTENT,
+			Field::AUTHOR,
+			...$others,
+			...$custom,
+		);
+		$names      = array_values( array_unique( $names ) );
+		$weights    = $this->tuning->weights( $names );
+		$usual      = $this->tuning->usual_weights( $names );
+
+		return array_map(
+			fn ( string $name ) => array(
+				'name'      => $name,
+				'label'     => $this->label( $name ),
+				'weight'    => $weights[ $name ],
+				'usual'     => $usual[ $name ],
+				'is_custom' => in_array( $name, $custom, true ),
+			),
+			$names
+		);
+	}
+
+	private function label( string $field ): string {
+		$name = Field::key( $field );
+
+		return match ( true ) {
+			$field === Field::TITLE   => __( 'Title', 'fast-site-search' ),
+			$field === Field::CONTENT => __( 'Text', 'fast-site-search' ),
+			$field === Field::EXCERPT => __( 'Excerpt', 'fast-site-search' ),
+			$field === Field::AUTHOR  => __( 'Author', 'fast-site-search' ),
+			$field === Field::SKU     => __( 'Product code (SKU)', 'fast-site-search' ),
+			Field::is_taxonomy( $field ) => get_taxonomy( $name )->labels->name ?? $name,
+			Field::is_meta( $field )  => $this->names->of( $name ),
+			default                   => $field,
+		};
+	}
+
+	/**
+	 * @return list<array{name: string, label: string, posts: int, is_found: bool}>
+	 */
+	private function types(): array {
+		$types = $this->index->types();
+
+		return array_map(
+			fn ( string $name, bool $is_found ) => array(
+				'name'     => $name,
+				'label'    => get_post_type_object( $name )->labels->name ?? $name,
+				'posts'    => (int) ( wp_count_posts( $name )->publish ?? 0 ),
+				'is_found' => $is_found,
+			),
+			array_keys( $types ),
+			$types
+		);
+	}
+
+	/**
+	 * Words from the site's own titles, so that the preview has something to show from the start. Those that more posts have
+	 * come first, because with them there is more to rank.
+	 *
+	 * @param list<array{name: string, label: string, posts: int, is_found: bool}> $types
+	 *
+	 * @return list<string>
+	 */
+	private function examples( array $types, int $posts_in_index ): array {
+		// What a site has most of is what people look for there: products in a shop.
+		$counts = array_column( array_filter( $types, fn ( array $type ) => $type['is_found'] ), 'posts', 'name' );
+		arsort( $counts );
+		$posts = $counts ? get_posts(
+			array(
+				'post_type'    => array_key_first( $counts ),
+				'numberposts'  => 4 * self::EXAMPLES,
+				'has_password' => false,
+			)
+		) : array();
+
+		$words = array();
+
+		foreach ( $posts as $post ) {
+			preg_match_all( '/\p{L}{4,}/u', mb_strtolower( self::title( $post->ID ) ), $of_title );
+			array_push( $words, ...$of_title[0] );
+		}
+
+		$words = array_values( array_unique( $words ) );
+		$found = $this->tuning->posts_with( $words ) ?? array();
+		// Nobody looks for what is almost everywhere, such as "with".
+		$telling = array_filter( $words, fn ( string $word ) => ( $found[ $word ] ?? 0 ) <= $posts_in_index / 2 );
+		$words   = array_values( $telling ? $telling : $words );
+		// Stable, so that of words that are equally common the newest comes first.
+		usort( $words, fn ( string $a, string $b ) => ( $found[ $b ] ?? 0 ) <=> ( $found[ $a ] ?? 0 ) );
+
+		return array_slice( $words, 0, self::EXAMPLES );
+	}
+
+	private static function title( int $post_id ): string {
+		$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post_id ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+		/* translators: %d: number of a post that has no title */
+		return $title === '' ? sprintf( __( 'Post %d, without a title', 'fast-site-search' ), $post_id ) : $title;
+	}
+}

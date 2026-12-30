@@ -3,20 +3,32 @@
 namespace FastSiteSearch\Indexing\Infrastructure;
 
 use FastSiteSearch\Indexing\Domain\Corpus;
+use FastSiteSearch\Indexing\Domain\Selection;
 
 /**
  * What the current site wants to have indexed.
  */
 final readonly class WordPressCorpus {
 
+	public function __construct(
+		private Selection $selection,
+	) {}
+
+	/**
+	 * @return list<string> The post types that WordPress searches, except media. Media has no status of its own that says
+	 *     who may see it, so visitors don't find it in WordPress either.
+	 */
+	public static function searchable_types(): array {
+		return array_values( array_diff( get_post_types( array( 'exclude_from_search' => false ) ), array( 'attachment' ) ) );
+	}
+
 	public function current(): Corpus {
-		// Media has no status of its own that says who may see it, so visitors don't find it in WordPress either.
-		$types = array_values( array_diff( get_post_types( array( 'exclude_from_search' => false ) ), array( 'attachment' ) ) );
+		$types = array_values( array_diff( self::searchable_types(), $this->selection->left_out_types ) );
 
 		/**
 		 * Filters the post types that are indexed. A new index is made after a change.
 		 *
-		 * @param list<string> $types By default those that WordPress searches, except media.
+		 * @param list<string> $types Those that WordPress searches, except media and what the owner has left out.
 		 */
 		$types = (array) apply_filters( 'fast_site_search_post_types', $types );
 
@@ -30,9 +42,9 @@ final readonly class WordPressCorpus {
 		/**
 		 * Filters the custom fields that are indexed. A new index is made after a change.
 		 *
-		 * @param list<string> $keys Meta keys. By default only the product code that shops use.
+		 * @param list<string> $keys Meta keys: the product code that shops use, and those that the owner has added.
 		 */
-		$meta_keys = (array) apply_filters( 'fast_site_search_meta_keys', array( '_sku' ) );
+		$meta_keys = (array) apply_filters( 'fast_site_search_meta_keys', array_values( array_unique( array( '_sku', ...$this->selection->meta_keys ) ) ) );
 
 		return new Corpus( self::names( $types ), array_values( get_post_stati( array( 'public' => true ) ) ), self::names( $taxonomies ), self::names( $meta_keys ) );
 	}

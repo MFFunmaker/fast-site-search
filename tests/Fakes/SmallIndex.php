@@ -34,6 +34,8 @@ final class SmallIndex implements Changes, Draft, Index {
 	/** @var array<int, Entry> */
 	private array $unsaved = array();
 
+	private int $last = 0;
+
 	public function __construct( private readonly SmallSite $site ) {}
 
 	public function note( int $post_id ): void {
@@ -120,7 +122,7 @@ final class SmallIndex implements Changes, Draft, Index {
 	}
 
 	public function last_post(): int {
-		return $this->read ? max( array_keys( $this->read ) ) : 0;
+		return max( $this->last, $this->read ? max( array_keys( $this->read ) ) : 0 );
 	}
 
 	public function add( Entry $entry ): void {
@@ -131,9 +133,10 @@ final class SmallIndex implements Changes, Draft, Index {
 		return count( $this->unsaved ) >= 70;
 	}
 
-	public function save( int $expected ): void {
+	public function save( int $expected, int $last_post = 0 ): void {
 		$this->read   += $this->unsaved;
 		$this->unsaved = array();
+		$this->last    = max( $this->last, $last_post );
 	}
 
 	public function sort_next(): bool {

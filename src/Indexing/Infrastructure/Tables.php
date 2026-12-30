@@ -10,7 +10,7 @@ use FastSiteSearch\Shared\Infrastructure\Database;
 final readonly class Tables {
 
 	/** Names this way to store an index. One that was stored in another way can't be read, and has to be made again. */
-	public const string LAYOUT = '3';
+	public const string LAYOUT = '4';
 
 	/** Every table of this plugin has this in its name, after the site's prefix. */
 	private const string PREFIX = 'fast_site_search_';
@@ -54,24 +54,65 @@ final readonly class Tables {
 		$this->drafts   = $this->name( 'drafts' );
 	}
 
-	public function create(): void {
-		$word    = 'VARCHAR(64) NOT NULL';
-		$post_id = 'BIGINT UNSIGNED NOT NULL';
-		$tables  = array(
-			$this->terms    => "term $word, stem $word, posts INT UNSIGNED NOT NULL, PRIMARY KEY (term), KEY stem (stem)",
+	public function create( bool $defer_indexes = false ): void {
+		$word       = 'VARCHAR(64) NOT NULL';
+		$post_id    = 'INT UNSIGNED NOT NULL';
+		$terms_keys = $defer_indexes
+			? 'PRIMARY KEY (term), UNIQUE KEY id (id)'
+			: 'PRIMARY KEY (term), UNIQUE KEY id (id), KEY stem (stem), KEY prefix_posts (prefix, posts, term)';
+		$tables     = array(
+			$this->terms    => "id INT UNSIGNED NOT NULL, term $word, stem $word, prefix VARCHAR(2) NOT NULL, posts INT UNSIGNED NOT NULL, $terms_keys",
 			$this->postings => "term $word, first_post $post_id, postings BLOB NOT NULL, PRIMARY KEY (term, first_post)",
-			$this->nearby   => 'place INT UNSIGNED NOT NULL, terms MEDIUMTEXT NOT NULL, PRIMARY KEY (place)',
+			$this->nearby   => 'place INT UNSIGNED NOT NULL, entries MEDIUMBLOB NOT NULL, PRIMARY KEY (place)',
 			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(16) NOT NULL, lengths BLOB NOT NULL, terms MEDIUMBLOB NOT NULL, PRIMARY KEY (post_id)",
 			$this->fields   => 'id SMALLINT UNSIGNED NOT NULL, name VARCHAR(300) NOT NULL, posts INT UNSIGNED NOT NULL, length BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id)',
 			$this->kinds    => 'id TINYINT UNSIGNED NOT NULL, post_type VARCHAR(20) NOT NULL, post_status VARCHAR(20) NOT NULL, posts INT UNSIGNED NOT NULL, PRIMARY KEY (id)',
 			$this->changes  => "post_id $post_id, revision INT UNSIGNED NOT NULL DEFAULT 1, is_failed TINYINT UNSIGNED NOT NULL DEFAULT 0, failure VARCHAR(191) NOT NULL DEFAULT '', PRIMARY KEY (post_id), KEY waiting (is_failed, post_id)",
-			$this->drafts   => 'slice SMALLINT UNSIGNED NOT NULL, source BIGINT UNSIGNED NOT NULL, part SMALLINT UNSIGNED NOT NULL, content MEDIUMBLOB NOT NULL, PRIMARY KEY (slice, source, part)',
+			$this->drafts   => 'slice SMALLINT UNSIGNED NOT NULL, source INT UNSIGNED NOT NULL, part SMALLINT UNSIGNED NOT NULL, content MEDIUMBLOB NOT NULL, PRIMARY KEY (slice, source, part)',
 		);
 
 		foreach ( $tables as $name => $columns ) {
 			$this->db->run( 'DROP TABLE IF EXISTS %i', array( $name ) );
-			$this->db->run( "CREATE TABLE %i ($columns) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", array( $name ) );
+			$this->db->run( "CREATE TABLE %i ($columns) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", array( $name ) );
 		}
+
+		if ( function_exists( 'wp_cache_set_last_changed' ) ) {
+			wp_cache_set_last_changed( WpdbIndex::CACHE_GROUP );
+		}
+	}
+
+	/**
+	 * Builds deferred secondary indexes on the terms table in one sequential merge-sort pass after bulk loading.
+	 * Safe to call repeatedly if a process resumes after crashing between DDL and saving index state.
+	 */
+	public function finish_indexes(): void {
+		$existing = array_flip(
+			array_map(
+				static fn ( array $row ) => (string) ( $row['Key_name'] ?? '' ),
+				$this->db->rows( 'SHOW INDEX FROM %i', array( $this->terms ) )
+			)
+		);
+
+		$missing = array();
+
+		if ( ! isset( $existing['stem'] ) ) {
+			$missing[] = 'ADD KEY stem (stem)';
+		}
+
+		if ( ! isset( $existing['prefix_posts'] ) ) {
+			$missing[] = 'ADD KEY prefix_posts (prefix, posts, term)';
+		}
+
+		if ( $missing ) {
+			$this->db->run( 'ALTER TABLE %i ' . implode( ', ', $missing ), array( $this->terms ) );
+		}
+	}
+
+	/**
+	 * @return list<string> All table names of this generation.
+	 */
+	public function names(): array {
+		return array( $this->terms, $this->postings, $this->nearby, $this->posts, $this->fields, $this->kinds, $this->changes, $this->drafts );
 	}
 
 	/**
@@ -80,8 +121,10 @@ final readonly class Tables {
 	 * @param list<int> $kept Except those with these numbers.
 	 */
 	public static function drop_all( Database $db, string $site_prefix, array $kept = array() ): void {
+		$prefix_length = strlen( $site_prefix . self::PREFIX );
+
 		foreach ( self::all( $db, $site_prefix ) as $table ) {
-			if ( ! in_array( (int) substr( $table, strlen( $site_prefix . self::PREFIX ) ), $kept, true ) ) {
+			if ( preg_match( '/^(\d+)_/', substr( $table, $prefix_length ), $match ) && ! in_array( (int) $match[1], $kept, true ) ) {
 				$db->run( 'DROP TABLE IF EXISTS %i', array( $table ) );
 			}
 		}

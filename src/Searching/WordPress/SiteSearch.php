@@ -5,6 +5,7 @@ namespace FastSiteSearch\Searching\WordPress;
 use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
 use FastSiteSearch\Language\Domain\Analysis;
 use FastSiteSearch\Searching\Application\SearchPosts;
+use FastSiteSearch\Searching\Domain\Breadth;
 use FastSiteSearch\Searching\Domain\Engine;
 use FastSiteSearch\Searching\Domain\Ranking;
 use FastSiteSearch\Searching\Infrastructure\PostOrder;
@@ -67,7 +68,7 @@ final readonly class SiteSearch {
 	 * @return Ranking|null Null when the search has no words.
 	 */
 	public function all( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility ): ?Ranking {
-		return ( $this->search_posts )( (string) $query->get( 's' ), $this->engine( $query, $search ), $eligibility, is_best_first: false );
+		return ( $this->search_posts )( (string) $query->get( 's' ), $this->engine( $query, $search ), $eligibility, Breadth::OTHER_ORDER );
 	}
 
 	/**
@@ -79,39 +80,77 @@ final readonly class SiteSearch {
 	 */
 	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null ): ?array {
 		$engine = $this->engine( $query, $search );
-		$key    = $order?->is_random() ? null : $this->cache_key( $query, array( $query->get( 's' ), $engine, $eligibility->sql(), $skipped, $count, $order?->sql() ) );
+		$key    = $order?->is_random() || $this->uses_postmeta( $eligibility )
+			? null
+			: $this->cache_key( $query, array( $query->get( 's' ), $engine, $eligibility->sql(), $skipped, $count, $order?->sql() ) );
 		$cached = $key === null ? false : wp_cache_get( $key, self::CACHE_GROUP );
 
 		if ( is_array( $cached ) ) {
 			return $cached;
 		}
 
-		$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, is_best_first: $order === null );
+		$need_total = ! (bool) $query->get( 'no_found_rows' );
+		$top_k      = $order === null && $count !== null && $skipped + $count <= 500 ? $skipped + $count + 20 : null;
+		$ranking    = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $top_k, $need_total );
 
 		if ( ! $ranking ) {
 			return null;
 		}
 
-		$total = $ranking->total();
-		$page  = array();
+		$total     = $ranking->total();
+		$page      = array();
+		$tries     = 0;
+		$can_prime = $query->get( 'fields' ) === '' && $eligibility->can_prime_posts();
 
 		// A post may have been deleted or hidden a moment ago, and the index not know it yet. Then the next ones move up.
 		do {
-			$next = $order ? $order->slice( $ranking->posts(), $skipped, $count ) : $ranking->best( $skipped, $count );
+			$needed = $count === null ? null : $count - count( $page );
+
+			// If deleted-post backfill ever outruns the top-K buffer, re-rank without truncation once.
+			if ( $top_k !== null && $order === null && $needed !== null && $skipped + $needed > $ranking->kept() && $ranking->kept() >= $top_k ) {
+				$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, Breadth::BEST_FIRST );
+
+				if ( ! $ranking ) {
+					return null;
+				}
+
+				$top_k = null;
+			}
+
+			$next = $order ? $order->slice( $ranking->posts(), $skipped, $needed ) : $ranking->best( $skipped, $needed );
 
 			if ( $next === null ) {
 				return null;
 			}
 
-			$now      = $next ? $eligibility->among( $next ) : array();
-			$missing  = count( $next ) - count( $now );
-			$total   -= $missing;
+			if ( $next && $can_prime && count( $next ) <= 100 ) {
+				$rows = $eligibility->among_with_rows( $next );
+
+				if ( $rows ) {
+					$objects = array_values( $rows );
+					update_post_cache( $objects );
+				}
+
+				$now = array_keys( $rows );
+			} else {
+				$now = $next ? $eligibility->among( $next ) : array();
+			}
+			$missing = count( $next ) - count( $now );
+
+			// PostOrder queries wp_posts directly, so already-deleted posts are absent from $next rather than $now.
+			if ( $order && $needed !== null && count( $next ) < $needed ) {
+				$total = min( $total, $skipped + count( $now ) );
+			} else {
+				$total = max( 0, $total - $missing );
+			}
+
 			$skipped += count( $next );
-			$page     = array_slice( array( ...$page, ...$now ), 0, $count );
-			$is_short = $missing > 0 && $count !== null && count( $page ) < $count;
+			array_push( $page, ...$now );
+			++$tries;
+			$is_short = $missing > 0 && $count !== null && count( $page ) < $count && $tries < 5;
 		} while ( $is_short );
 
-		$found = array( $page, $total );
+		$found = array( $count === null ? $page : array_slice( $page, 0, $count ), $total );
 
 		if ( $key !== null ) {
 			wp_cache_set( $key, $found, self::CACHE_GROUP, HOUR_IN_SECONDS );
@@ -125,6 +164,14 @@ final readonly class SiteSearch {
 		$fields = $search->fields();
 
 		return $fields === null ? $engine : $engine->only( $fields );
+	}
+
+	/**
+	 * WordPress doesn't bump the posts or terms cache salts when post meta changes, so queries filtering on unindexed meta
+	 * (such as stock status or price) bypass the one-hour result cache.
+	 */
+	private function uses_postmeta( QueryEligibility $eligibility ): bool {
+		return preg_match( '/\b' . preg_quote( $GLOBALS['wpdb']->postmeta, '/' ) . '\b/i', $eligibility->sql() ) === 1;
 	}
 
 	/**

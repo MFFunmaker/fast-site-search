@@ -3,7 +3,9 @@
 namespace FastSiteSearch\Shared\Infrastructure;
 
 use Closure;
+use LogicException;
 use mysqli;
+use mysqli_sql_exception;
 use Throwable;
 use wpdb;
 
@@ -17,6 +19,9 @@ final class Database {
 
 	/** The connection that the transaction started on; null outside a transaction. */
 	private ?int $transaction = null;
+
+	/** The server's max_allowed_packet, once asked. */
+	private ?int $max_packet = null;
 
 	public function __construct(
 		private readonly wpdb $wpdb,
@@ -81,6 +86,10 @@ final class Database {
 	 * @throws LostTransaction When a small part of the work may have been done.
 	 */
 	public function transaction( Closure $work ): void {
+		if ( $this->transaction !== null ) {
+			throw new LogicException( 'Fast Site Search: a transaction is already open' );
+		}
+
 		$this->run( 'START TRANSACTION' );
 		$connection        = $this->connection();
 		$this->transaction = $connection;
@@ -111,7 +120,13 @@ final class Database {
 	 * Whether a statement is short enough for the server. The usual limits are 4 MB and more.
 	 */
 	public function accepts( string $sql ): bool {
-		return strlen( $sql ) < 500_000 || strlen( $sql ) < 0.9 * (int) $this->value( 'SELECT @@max_allowed_packet' );
+		if ( strlen( $sql ) < 500_000 ) {
+			return true;
+		}
+
+		$this->max_packet ??= (int) $this->value( 'SELECT @@max_allowed_packet' );
+
+		return strlen( $sql ) < 0.9 * $this->max_packet;
 	}
 
 	/**
@@ -126,19 +141,42 @@ final class Database {
 	/**
 	 * Writes many rows, in statements small enough for any server.
 	 *
-	 * @param string                       $into   The statement up to VALUES.
-	 * @param list<int|float|string>       $args   Its values, such as the table.
-	 * @param string                       $row    The placeholders of one row: "(%d,%s)".
+	 * Supports "%b" for raw binary blobs: sends native mysqli binary parameters directly when no query hooks or custom
+	 * drop-in interceptors are active, and falls back to UNHEX(%s) otherwise.
+	 *
+	 * @param string                           $into  The statement up to VALUES.
+	 * @param list<int|float|string>           $args  Its values, such as the table.
+	 * @param string                           $row   The placeholders of one row: "(%d,%s)" or "(%d,%b)".
 	 * @param iterable<list<int|float|string>> $rows
-	 * @param string                       $after  What follows the rows.
+	 * @param string                           $after What follows the rows.
 	 */
 	public function insert( string $into, array $args, string $row, iterable $rows, string $after = '' ): void {
-		$values = array();
-		$count  = 0;
-		$size   = 0;
-		$write  = function () use ( &$values, &$count, &$size, $into, $args, $row, $after ): void {
+		preg_match_all( '/%[dfsb]/', $row, $matches );
+		$binary_cols = array();
+
+		foreach ( $matches[0] as $i => $placeholder ) {
+			if ( $placeholder === '%b' ) {
+				$binary_cols[] = $i;
+			}
+		}
+
+		$use_binary = $binary_cols && $this->can_use_native_binary();
+
+		if ( $use_binary ) {
+			$this->insert_native_binary( $into, $args, $row, $rows, $after );
+
+			return;
+		}
+
+		$sql_row = $binary_cols ? str_replace( '%b', 'UNHEX(%s)', $row ) : $row;
+		$limit   = 400_000;
+		$sized   = false;
+		$values  = array();
+		$count   = 0;
+		$size    = 0;
+		$write   = function () use ( &$values, &$count, &$size, $into, $args, $sql_row, $after ): void {
 			if ( $count ) {
-				$this->run( "$into VALUES " . implode( ',', array_fill( 0, $count, $row ) ) . " $after", array( ...$args, ...$values ) );
+				$this->run( "$into VALUES " . implode( ',', array_fill( 0, $count, $sql_row ) ) . " $after", array( ...$args, ...$values ) );
 			}
 
 			$values = array();
@@ -147,16 +185,168 @@ final class Database {
 		};
 
 		foreach ( $rows as $values_of_row ) {
-			array_push( $values, ...$values_of_row );
-			++$count;
-			$size += array_sum( array_map( fn ( $value ) => strlen( (string) $value ), $values_of_row ) );
+			if ( $binary_cols ) {
+				foreach ( $binary_cols as $col ) {
+					$values_of_row[ $col ] = bin2hex( (string) $values_of_row[ $col ] );
+				}
+			}
 
-			if ( $count >= 1000 || $size >= 400_000 ) {
+			$row_size = 0;
+
+			foreach ( $values_of_row as $value ) {
+				$row_size += strlen( (string) $value );
+			}
+
+			if ( ! $sized && $size + $row_size >= 400_000 ) {
+				$sized = true;
+				$limit = $this->insert_byte_limit( false );
+			}
+
+			if ( $count > 0 && ( $count >= 1000 || $size + $row_size >= $limit ) ) {
 				$write();
 			}
+
+			array_push( $values, ...$values_of_row );
+			++$count;
+			$size += $row_size;
 		}
 
 		$write();
+	}
+
+	/**
+	 * Streams binary inserts directly over mysqli's binary protocol (1x wire transfer, zero bin2hex/UNHEX/wpdb regexes),
+	 * reusing the prepared statement across full chunks of identical row count.
+	 *
+	 * @param list<int|float|string>           $args
+	 * @param iterable<list<int|float|string>> $rows
+	 */
+	private function insert_native_binary( string $into, array $args, string $row, iterable $rows, string $after ): void {
+		/** @var mysqli $mysqli */
+		$mysqli = $this->wpdb->dbh;
+		$prefix = $this->prepared( $into, $args );
+		$q_row  = (string) preg_replace( '/%[dfsb]/', '?', $row );
+		$tail   = $after === '' ? '' : " $after";
+		$limit  = 400_000;
+		$sized  = false;
+		$values = array();
+		$count  = 0;
+		$size   = 0;
+		$stmts  = array();
+
+		$execute = function () use ( &$values, &$count, &$size, &$stmts, $mysqli, $prefix, $q_row, $tail ): void {
+			if ( ! $count ) {
+				return;
+			}
+
+			$stmt = $stmts[ $count ] ?? null;
+
+			try {
+				if ( ! $stmt ) {
+					$sql  = "$prefix VALUES " . implode( ',', array_fill( 0, $count, $q_row ) ) . $tail;
+					$stmt = $mysqli->prepare( $sql );
+
+					if ( ! $stmt ) {
+						$this->fail_native( $mysqli->error );
+					}
+
+					if ( count( $stmts ) < 4 ) {
+						$stmts[ $count ] = $stmt;
+					}
+				}
+
+				$ok = $stmt->execute( $values );
+			} catch ( mysqli_sql_exception $error ) {
+				if ( $stmt && ! isset( $stmts[ $count ] ) ) {
+					$stmt->close();
+				}
+
+				$this->fail_native( $error->getMessage() );
+			}
+
+			if ( ! $ok ) {
+				$error = $stmt->error !== '' ? $stmt->error : $mysqli->error;
+
+				if ( ! isset( $stmts[ $count ] ) ) {
+					$stmt->close();
+				}
+
+				$this->fail_native( $error );
+			}
+
+			if ( ! isset( $stmts[ $count ] ) ) {
+				$stmt->close();
+			}
+
+			if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
+				throw new LostTransaction( 'Fast Site Search: the database connection was lost during a transaction' );
+			}
+
+			$values = array();
+			$count  = 0;
+			$size   = 0;
+		};
+
+		try {
+			foreach ( $rows as $values_of_row ) {
+				$row_size = 0;
+
+				foreach ( $values_of_row as $value ) {
+					$row_size += strlen( (string) $value );
+				}
+
+				if ( ! $sized && $size + $row_size >= 400_000 ) {
+					$sized = true;
+					$limit = $this->insert_byte_limit( true );
+				}
+
+				if ( $count > 0 && ( $count >= 1000 || $size + $row_size >= $limit ) ) {
+					$execute();
+				}
+
+				array_push( $values, ...$values_of_row );
+				++$count;
+				$size += $row_size;
+			}
+
+			$execute();
+		} finally {
+			foreach ( $stmts as $stmt ) {
+				$stmt->close();
+			}
+		}
+	}
+
+	private function fail_native( string $error ): never {
+		if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
+			throw new LostTransaction( 'Fast Site Search: the database connection was lost during a transaction' );
+		}
+
+		// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Not output: it is logged, or escaped where it is shown.
+		throw new DatabaseError( 'Fast Site Search: ' . ( $error !== '' ? $error : 'the database did not answer' ) );
+	}
+
+	private function can_use_native_binary(): bool {
+		if ( ! ( ( $this->wpdb->dbh ?? null ) instanceof mysqli ) ) {
+			return false;
+		}
+
+		if ( defined( 'SAVEQUERIES' ) && SAVEQUERIES ) {
+			return false;
+		}
+
+		if ( method_exists( $this->wpdb, 'send_reads_to_masters' ) ) {
+			return false;
+		}
+
+		return ! function_exists( 'has_filter' ) || ! has_filter( 'query' );
+	}
+
+	private function insert_byte_limit( bool $is_binary ): int {
+		$this->max_packet ??= (int) $this->value( 'SELECT @@max_allowed_packet' );
+		$cap                = $is_binary ? 2_000_000 : 1_000_000;
+
+		return max( 400_000, min( $cap, (int) ( $this->max_packet * ( $is_binary ? 0.25 : 0.15 ) ) ) );
 	}
 
 	/**

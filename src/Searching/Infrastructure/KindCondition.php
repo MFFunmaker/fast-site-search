@@ -11,16 +11,18 @@ namespace FastSiteSearch\Searching\Infrastructure;
  */
 final readonly class KindCondition {
 
-	private const string TOKEN = '~\s*+(\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|`[^`]*+`(?:\.`[^`]*+`)?+|[\w.{}@]++|<>|!=|<=|>=|\S)~s';
+	private const string TOKEN = '~\s*+(\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--[^\n]*|#[^\n]*|`[^`]*+`(?:\.`[^`]*+`)?+|[\w.{}@]++|\|\||&&|<>|!=|<=|>=|\S)~s';
 
 	/**
-	 * @param array<mixed> $tree Of these: array( 'and', list of trees ), array( 'or', list of trees ), array( 'not', tree ),
+	 * @param array<mixed> $tree      Of these: array( 'and', list of trees ), array( 'or', list of trees ), array( 'not', tree ),
 	 *     array( 'is', column, list of texts ) or array( 'known', bool|null ).
 	 * @param list<string> $others
+	 * @param list<string> $kinds_sql Top-level SQL parts that depend only on post_type and post_status.
 	 */
 	private function __construct(
 		private array $tree,
 		private array $others,
+		private array $kinds_sql = array(),
 	) {}
 
 	/**
@@ -30,29 +32,51 @@ final readonly class KindCondition {
 	public static function of( string $sql, string $posts ): self {
 		preg_match_all( self::TOKEN, $sql, $found, PREG_OFFSET_CAPTURE );
 		$tokens = array_column( $found[1], 0 );
-		$at     = 0;
-		$tree   = self::alternatives( $tokens, $at, $posts );
-		$tree   = $at === count( $tokens ) ? $tree : array( 'known', null );
 
-		return new self( $tree, self::is_understood( $tree ) ? array() : self::unknown_parts( $sql, $found[1], $posts ) );
+		if ( ! $tokens ) {
+			return new self( array( 'known', null ), array() );
+		}
+
+		$at   = 0;
+		$tree = self::alternatives( $tokens, $at, $posts );
+		$tree = $at === count( $tokens ) ? $tree : array( 'known', null );
+
+		if ( self::is_understood( $tree ) ) {
+			return new self( $tree, array(), self::split_parts( $sql, $found[1], $posts )[1] );
+		}
+
+		[ $others, $kinds_sql ] = self::split_parts( $sql, $found[1], $posts );
+
+		return new self( $tree, $others, $kinds_sql );
 	}
 
 	/**
 	 * @param list<array{string, int}> $found Each token and where it is.
 	 *
-	 * @return list<string>
+	 * @return array{list<string>, list<string>} Unknown conditions, and understood post_type/post_status conditions.
 	 */
-	private static function unknown_parts( string $sql, array $found, string $posts ): array {
-		$tokens = array_column( $found, 0 );
-		$parts  = array();
-		$at     = 0;
+	private static function split_parts( string $sql, array $found, string $posts ): array {
+		$tokens    = array_column( $found, 0 );
+		$others    = array();
+		$kinds_sql = array();
+		$at        = 0;
 
 		do {
 			$start = $at;
+			$node  = self::condition( $tokens, $at, $posts );
 
-			if ( ! self::is_understood( self::condition( $tokens, $at, $posts ) ) ) {
-				$end     = $found[ $at - 1 ][1] + strlen( $tokens[ $at - 1 ] );
-				$parts[] = substr( $sql, $found[ $start ][1], $end - $found[ $start ][1] );
+			if ( $at === $start ) {
+				return array( array( $sql ), array() );
+			}
+
+			$end  = $found[ $at - 1 ][1] + strlen( $tokens[ $at - 1 ] );
+			$part = substr( $sql, $found[ $start ][1], $end - $found[ $start ][1] );
+			$part = str_starts_with( $tokens[ $at - 1 ], '--' ) || str_starts_with( $tokens[ $at - 1 ], '#' ) ? "$part\n" : $part;
+
+			if ( ! self::is_understood( $node ) ) {
+				$others[] = $part;
+			} elseif ( self::is_kind_only( $node ) ) {
+				$kinds_sql[] = $part;
 			}
 
 			$next = strtoupper( $tokens[ $at ] ?? '' );
@@ -60,7 +84,7 @@ final readonly class KindCondition {
 		} while ( $next === 'AND' );
 
 		// With an OR between them, or a parenthesis too many, they are no parts that all have to be met.
-		return $next === '' ? $parts : array( $sql );
+		return $next === '' ? array( $others, $kinds_sql ) : array( array( $sql ), array() );
 	}
 
 	/**
@@ -81,6 +105,27 @@ final readonly class KindCondition {
 	 */
 	public function others(): array {
 		return $this->others;
+	}
+
+	/**
+	 * @return list<string> Top-level SQL conditions on post_type and post_status alone, for composite index seeks.
+	 */
+	public function kinds_sql(): array {
+		return $this->kinds_sql;
+	}
+
+	/**
+	 * Whether a parsed node depends only on post_type/post_status (never post_password or constant checks).
+	 *
+	 * @param array<mixed> $tree
+	 */
+	private static function is_kind_only( array $tree ): bool {
+		return match ( $tree[0] ) {
+			'is'        => true,
+			'not'       => self::is_kind_only( $tree[1] ),
+			'and', 'or' => count( array_filter( $tree[1], self::is_kind_only( ... ) ) ) === count( $tree[1] ),
+			default     => false,
+		};
 	}
 
 	/**
@@ -195,12 +240,26 @@ final readonly class KindCondition {
 		$is_between = false;
 
 		while ( isset( $tokens[ $at ] ) && ( $depth > 0 || $is_between || ! self::is_end( $tokens[ $at ] ) ) ) {
-			$token      = strtoupper( $tokens[ $at ] );
-			$depth     += array(
-				'(' => 1,
-				')' => -1,
+			$token  = strtoupper( $tokens[ $at ] );
+			$depth += array(
+				'('    => 1,
+				')'    => -1,
+				'CASE' => 1,
+				'END'  => -1,
 			)[ $token ] ?? 0;
-			$is_between = $depth === 0 && ( $token === 'BETWEEN' || ( $is_between && $token !== 'AND' ) );
+
+			if ( $depth < 0 ) {
+				break;
+			}
+
+			if ( $depth === 0 ) {
+				if ( $token === 'BETWEEN' ) {
+					$is_between = true;
+				} elseif ( $token === 'AND' ) {
+					$is_between = false;
+				}
+			}
+
 			++$at;
 		}
 
@@ -208,7 +267,7 @@ final readonly class KindCondition {
 	}
 
 	private static function is_end( string $token ): bool {
-		return in_array( strtoupper( $token ), array( '', 'AND', 'OR', ')' ), true );
+		return in_array( strtoupper( $token ), array( '', 'AND', 'OR', 'XOR', '||', '&&', ')' ), true );
 	}
 
 	/**
@@ -236,20 +295,22 @@ final readonly class KindCondition {
 			$is_clear = in_array( $operator, array( '=', '<>', '!=' ), true ) && count( $tokens ) === 1;
 		}
 
-		$column = strtolower( str_replace( '`', '', $column ) );
-		$column = str_starts_with( $column, strtolower( $posts ) . '.' ) ? substr( $column, strlen( $posts ) + 1 ) : $column;
-		$texts  = array_map( self::text( ... ), array_values( $texts ) );
+		$column     = strtolower( str_replace( '`', '', $column ) );
+		$column     = str_starts_with( $column, strtolower( $posts ) . '.' ) ? substr( $column, strlen( $posts ) + 1 ) : $column;
+		$raw_values = array_values( $texts );
+		$texts      = array_map( self::text( ... ), $raw_values );
 
 		if ( ! $is_clear || in_array( null, $texts, true ) ) {
 			return array( 'known', null );
 		}
 
-		$is = match ( true ) {
+		$all_digits = count( array_filter( $raw_values, ctype_digit( ... ) ) ) === count( $raw_values );
+		$is         = match ( true ) {
 			$column === 'post_type', $column === 'post_status' => array( 'is', $column, $texts ),
 			// The index has no posts with a password.
 			$column === 'post_password'                        => array( 'known', in_array( '', $texts, true ) ),
 			// Such as "1 = 1".
-			ctype_digit( $column )                             => array( 'known', in_array( $column, $texts, true ) ),
+			ctype_digit( $column ) && $all_digits              => array( 'known', in_array( (int) $column, array_map( intval( ... ), $raw_values ), true ) ),
 			default                                            => array( 'known', null ),
 		};
 

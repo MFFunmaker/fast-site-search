@@ -20,6 +20,7 @@ it( 'finds the terms of a text', function ( string $text, array $terms, string $
 	'signs that are part of the word'    => array( 'हिन्दी', array( 'हिन्दी' ) ),
 	'a soft hyphen'                      => array( "cab\u{AD}inet", array( 'cabinet' ) ),
 	'possessives'                        => array( "Browning's Smith’s", array( 'browning', 'smith' ) ),
+	'leading apostrophe s stays'         => array( "'s-Hertogenbosch 's'", array( 's', 'hertogenbosch', 'shertogenbosch' ) ),
 	'contractions'                       => array( "don't", array( 'dont' ) ),
 	'French elisions'                    => array( "l'homme d’aujourd'hui qu'il", array( 'homme', 'aujourdhui', 'il' ), 'fr_FR' ),
 	'the same letters in English'        => array( "l'homme", array( 'lhomme' ) ),
@@ -31,6 +32,7 @@ it( 'finds the terms of a text', function ( string $text, array $terms, string $
 	'a gauge'                            => array( '12/70', array( '12', '70', '12/70' ) ),
 	'two calibers, one a decimal'        => array( '5.56/223', array( '5.56', '223', '5.56/223' ) ),
 	'a version'                          => array( '2.0.1', array( '2', '0', '1', '2.0.1' ) ),
+	'mixed punctuation keeps parts'      => array( '12/70-magnum 1.5-2.5', array( '12', '70', '12/70', 'magnum', '1.5', '2.5' ) ),
 	'a long number'                      => array( '1,500 or 12,000,000', array( '1500', 'or', '12000000' ) ),
 	'numbers in a list'                  => array( '1,2,3', array( '1', '2', '3' ) ),
 	'numbers that are written together'  => array( '30-06', array( '30', '06', '3006' ) ),
@@ -65,6 +67,8 @@ it( 'reads a search', function ( string $search, array $words ) {
 	'an even number of them'            => array( '東京都庁', array( new Word( array( '東京' ) ), new Word( array( '都庁' ) ) ) ),
 	'an odd number of them'             => array( '東京都', array( new Word( array( '東京' ) ), new Word( array( '京都' ) ) ) ),
 	'encoded data'                      => array( str_repeat( 'a', 65 ), array() ),
+	'overlong joined hyphenated word'   => array( str_repeat( 'a', 40 ) . '-' . str_repeat( 'b', 40 ), array( new Word( array( str_repeat( 'a', 40 ), str_repeat( 'b', 40 ) ), null ) ) ),
+	'one overlong part keeps the other' => array( 'hello-' . str_repeat( 'a', 65 ), array( new Word( array( 'hello' ), null ) ) ),
 	'nothing'                           => array( '???', array() ),
 ) );
 

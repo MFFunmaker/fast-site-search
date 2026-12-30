@@ -1,0 +1,38 @@
+<?php
+
+namespace FastSiteSearch\Indexing\Application\Contracts;
+
+/**
+ * The names of the parts of a post that are indexed apart, so that searching and administration speak the same field
+ * language as the index.
+ */
+final readonly class Field {
+
+	public const string TITLE   = 'title';
+	public const string CONTENT = 'content';
+	public const string EXCERPT = 'excerpt';
+	public const string AUTHOR  = 'author';
+	public const string SKU     = 'meta:_sku';
+
+	public static function meta( string $key ): string {
+		return "meta:$key";
+	}
+
+	public static function taxonomy( string $taxonomy ): string {
+		return "taxonomy:$taxonomy";
+	}
+
+	public static function is_meta( string $field ): bool {
+		return str_starts_with( $field, 'meta:' );
+	}
+
+	public static function is_taxonomy( string $field ): bool {
+		return str_starts_with( $field, 'taxonomy:' );
+	}
+
+	public static function key( string $field ): string {
+		$at = strpos( $field, ':' );
+
+		return $at === false ? '' : substr( $field, $at + 1 );
+	}
+}

@@ -5,6 +5,7 @@ namespace FastSiteSearch\Indexing\Application;
 use Closure;
 use FastSiteSearch\Indexing\Domain\Blueprint;
 use FastSiteSearch\Indexing\Domain\Changes;
+use FastSiteSearch\Indexing\Domain\DamagedIndex;
 use FastSiteSearch\Indexing\Domain\Documents;
 use FastSiteSearch\Indexing\Domain\Draft;
 use FastSiteSearch\Indexing\Domain\Entry;
@@ -13,7 +14,9 @@ use FastSiteSearch\Indexing\Domain\IndexState;
 use FastSiteSearch\Indexing\Domain\IndexStates;
 use FastSiteSearch\Indexing\Domain\Stage;
 use FastSiteSearch\Indexing\Domain\Storage;
+use FastSiteSearch\Indexing\Domain\TakenOver;
 use FastSiteSearch\Language\Domain\Tokenizer;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -27,11 +30,13 @@ final readonly class KeepIndex {
 
 	/**
 	 * @param Closure(string): Tokenizer $tokenizer Gives the one for a locale.
+	 * @param int                        $batch     How many posts of a new index are read at once.
 	 */
 	public function __construct(
 		private IndexStates $states,
 		private Storage $storage,
 		private Closure $tokenizer,
+		private int $batch = self::BATCH,
 	) {}
 
 	/**
@@ -89,20 +94,30 @@ final readonly class KeepIndex {
 			$this->states->save( $state );
 		}
 
-		if ( ! $this->catch_up( $state->next(), $may_go_on ) ) {
-			return false;
+		for ( $tries = 0; $tries < 5; $tries++ ) {
+			if ( ! $this->catch_up( $state->next(), $may_go_on ) ) {
+				return false;
+			}
+
+			$changes = $this->storage->changes( $state->next() );
+			$waiting = $changes->count();
+
+			if ( $state->publish( $this->storage->index( $state->next() )->posts(), $waiting, $changes->count_failures() ) ) {
+				$this->states->save( $state );
+				return true;
+			}
+
+			if ( $waiting === 0 ) {
+				// If too many posts failed, only trying them again later can help.
+				return true;
+			}
+
+			if ( ! $may_go_on() ) {
+				return false;
+			}
 		}
 
-		$changes = $this->storage->changes( $state->next() );
-		$waiting = $changes->count();
-
-		if ( $state->publish( $this->storage->index( $state->next() )->posts(), $waiting, $changes->count_failures() ) ) {
-			$this->states->save( $state );
-			return true;
-		}
-
-		// If too many posts failed, only trying them again later can help.
-		return $waiting === 0;
+		return false;
 	}
 
 	/**
@@ -137,25 +152,32 @@ final readonly class KeepIndex {
 		$last      = $draft->last_post();
 
 		while ( true ) {
-			$post_ids = $documents->after( $last, self::BATCH );
+			$post_ids = $documents->after( $last, $this->batch );
 
 			if ( ! $post_ids ) {
-				$draft->save( $expected );
+				$draft->save( $expected, $last );
 				return true;
 			}
 
 			foreach ( $this->entries( $post_ids, $documents, $changes, $tokenizer ) as $entry ) {
-				$draft->add( $entry );
+				try {
+					$draft->add( $entry );
+				} catch ( DamagedIndex | TakenOver $error ) {
+					throw $error;
+				} catch ( RuntimeException $error ) {
+					$changes->add_failure( $entry->post_id, $error->getMessage() );
+					continue;
+				}
 
 				if ( $draft->is_full() ) {
-					$draft->save( $expected );
+					$draft->save( $expected, $entry->post_id );
 				}
 			}
 
 			$last = max( $post_ids );
 
 			if ( ! $may_go_on() ) {
-				$draft->save( $expected );
+				$draft->save( $expected, $last );
 				return false;
 			}
 		}

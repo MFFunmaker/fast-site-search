@@ -24,6 +24,13 @@ jobs:
       - run: git ls-files -z '*.php' | xargs -0 -n1 php -l
       - run: composer test
 
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: for script in assets/settings/*.js; do node --check "$script" || exit 1; done
+      - run: node --test tests/scripts/*.test.js
+
   wordpress:
     runs-on: ubuntu-latest
     strategy:

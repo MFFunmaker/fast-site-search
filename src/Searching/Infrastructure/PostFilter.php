@@ -17,7 +17,7 @@ final class PostFilter {
 	private const int FEW = 1000;
 
 	/** Posts whose IDs follow each other are asked for as the bits of one number, which takes a fraction of the memory. */
-	private const int BITS = 60;
+	private const int BITS = PHP_INT_SIZE >= 8 ? 60 : 30;
 
 	/** A table that is joined by nothing but the post's ID, as WP_Query writes it. */
 	private const string JOIN = '~\b(LEFT|INNER) JOIN (\w+)(?: AS (\w+))? ON \(\s*%s = (\w+)\.(\w+)\s*\)~';
@@ -34,6 +34,9 @@ final class PostFilter {
 	/** @var array<int, int>|null All posts that meet the conditions, as bits. */
 	private ?array $all = null;
 
+	/** Number of small IN (...) lookups already executed; switches to one bitmap on repeated windowed calls. */
+	private int $small_lookups = 0;
+
 	/**
 	 * @param string $id    The column that has the post's ID.
 	 * @param string $from  A table, and others that are joined.
@@ -49,14 +52,107 @@ final class PostFilter {
 	/**
 	 * For posts that are known to exist.
 	 *
-	 * @param string                 $posts      The posts table.
-	 * @param string                 $join       What a query joins to it.
-	 * @param non-empty-list<string> $conditions All have to be met.
+	 * @param string                 $posts           The posts table.
+	 * @param string                 $join            What a query joins to it.
+	 * @param non-empty-list<string> $conditions      All have to be met.
+	 * @param list<string>           $kind_conditions Post type/status predicates to keep when querying $posts so
+	 *     composite indexes such as type_status_date can seek directly.
 	 */
-	public static function of( Database $db, string $posts, string $join, array $conditions ): self {
-		$where = '( ' . implode( ' ) AND ( ', $conditions ) . ' )';
+	public static function of( Database $db, string $posts, string $join, array $conditions, array $kind_conditions = array() ): self {
+		$where   = '( ' . implode( ' ) AND ( ', $conditions ) . ' )';
+		$without = self::without_posts( $db, $posts, $join, $where );
 
-		return self::without_posts( $db, $posts, $join, $where ) ?? new self( $db, "$posts.ID", "$posts $join", $where );
+		if ( $without !== null ) {
+			return $without;
+		}
+
+		$all   = $kind_conditions ? array( ...$kind_conditions, ...$conditions ) : $conditions;
+		$where = self::sargable_dates( '( ' . implode( ' ) AND ( ', $all ) . ' )', $posts );
+
+		return new self( $db, "$posts.ID", "$posts $join", $where );
+	}
+
+	/**
+	 * Rewrites WordPress's non-sargable YEAR()/MONTH()/DAYOFMONTH() predicates on post_date into equivalent DATETIME range
+	 * bounds so InnoDB can seek directly on type_status_date (post_type, post_status, post_date, ID).
+	 */
+	public static function sargable_dates( string $sql, string $posts ): string {
+		if ( stripos( $sql, 'YEAR' ) === false ) {
+			return $sql;
+		}
+
+		$col = '(?:`?' . preg_quote( $posts, '~' ) . '`?\.)?`?post_date`?';
+
+		// YEAR + MONTH + DAYOFMONTH.
+		$sql = (string) preg_replace_callback(
+			'~' . self::TEXT . '|(?<!\bNOT\s)\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\s+AND\s+MONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\s+AND\s+DAYOFMONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\b~i',
+			static function ( array $found ): string {
+				if ( $found[0][0] === "'" ) {
+					return $found[0];
+				}
+
+				$year  = (int) $found[2];
+				$month = (int) $found[3];
+				$day   = (int) $found[4];
+
+				if ( $year < 1000 || $year > 9998 || ! checkdate( $month, $day, $year ) ) {
+					return $found[0];
+				}
+
+				$start = sprintf( '%04d-%02d-%02d 00:00:00', $year, $month, $day );
+				$next  = gmdate( 'Y-m-d 00:00:00', (int) gmmktime( 0, 0, 0, $month, $day + 1, $year ) );
+
+				return "( {$found[1]} >= '$start' AND {$found[1]} < '$next' )";
+			},
+			$sql
+		);
+
+		// YEAR + MONTH.
+		$sql = (string) preg_replace_callback(
+			'~' . self::TEXT . '|(?<!\bNOT\s)\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\s+AND\s+MONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\b~i',
+			static function ( array $found ): string {
+				if ( $found[0][0] === "'" ) {
+					return $found[0];
+				}
+
+				$year  = (int) $found[2];
+				$month = (int) $found[3];
+
+				if ( $year < 1000 || $year > 9998 || $month < 1 || $month > 12 ) {
+					return $found[0];
+				}
+
+				$next_year  = $month === 12 ? $year + 1 : $year;
+				$next_month = $month === 12 ? 1 : $month + 1;
+				$start      = sprintf( '%04d-%02d-01 00:00:00', $year, $month );
+				$next       = sprintf( '%04d-%02d-01 00:00:00', $next_year, $next_month );
+
+				return "( {$found[1]} >= '$start' AND {$found[1]} < '$next' )";
+			},
+			$sql
+		);
+
+		// Standalone YEAR.
+		return (string) preg_replace_callback(
+			'~' . self::TEXT . '|\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\b~i',
+			static function ( array $found ): string {
+				if ( $found[0][0] === "'" ) {
+					return $found[0];
+				}
+
+				$year = (int) $found[2];
+
+				if ( $year < 1000 || $year > 9998 ) {
+					return $found[0];
+				}
+
+				$start = sprintf( '%04d-01-01 00:00:00', $year );
+				$next  = sprintf( '%04d-01-01 00:00:00', $year + 1 );
+
+				return "( {$found[1]} >= '$start' AND {$found[1]} < '$next' )";
+			},
+			$sql
+		);
 	}
 
 	/**
@@ -71,10 +167,15 @@ final class PostFilter {
 			return array();
 		}
 
-		if ( $this->all === null && count( $posts ) <= self::FEW ) {
-			$ids = implode( ',', array_keys( $posts ) );
+		if ( $this->all === null && count( $posts ) <= self::FEW && $this->small_lookups < 2 ) {
+			++$this->small_lookups;
+			$ids  = implode( ',', array_keys( $posts ) );
+			$rows = array_filter(
+				$this->db->column( "SELECT DISTINCT {$this->id} FROM {$this->from} WHERE ( {$this->where} ) AND {$this->id} IN ($ids)" ),
+				is_string( ... )
+			);
 
-			return array_intersect_key( $posts, array_flip( $this->db->column( "SELECT DISTINCT {$this->id} FROM {$this->from} WHERE {$this->where} AND {$this->id} IN ($ids)" ) ) );
+			return array_intersect_key( $posts, array_flip( $rows ) );
 		}
 
 		$this->all ??= $this->all();
@@ -121,7 +222,7 @@ final class PostFilter {
 		$where    = $with_id( $where );
 		$is_clear = $inner ? self::only_compares( $where, $id ) : self::needs_term( $where, $id ) && count( array_unique( array_column( $tables, 2 ) ) ) === 1;
 
-		if ( ! $is_clear || $name !== ( $alias !== '' ? $alias : $table ) || str_contains( $where, "$posts." ) ) {
+		if ( ! $is_clear || $name !== ( $alias !== '' ? $alias : $table ) || stripos( $where, "$posts." ) !== false ) {
 			return null;
 		}
 

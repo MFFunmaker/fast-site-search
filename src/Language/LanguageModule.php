@@ -26,7 +26,11 @@ final readonly class LanguageModule {
 			$locale = get_site_option( 'WPLANG' );
 		}
 
-		return (string) ( $locale ? $locale : ( defined( 'WPLANG' ) && WPLANG ? WPLANG : 'en_US' ) );
+		if ( $locale === false && defined( 'WPLANG' ) ) {
+			$locale = WPLANG;
+		}
+
+		return is_string( $locale ) && $locale !== '' ? $locale : 'en_US';
 	}
 
 	public function analysis( string $locale ): Analysis {

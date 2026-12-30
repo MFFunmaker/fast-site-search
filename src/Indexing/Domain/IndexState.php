@@ -68,11 +68,31 @@ final class IndexState {
 	}
 
 	public function reach( Stage $stage ): void {
-		if ( ! $this->next || $stage === Stage::COMPLETE ) {
-			throw new LogicException( 'Only an index that is being made has stages, and publish() completes it.' );
+		$expected = match ( $this->next?->stage ) {
+			Stage::READING => Stage::SORTING,
+			Stage::SORTING => Stage::CATCHING_UP,
+			default        => null,
+		};
+
+		if ( $stage !== $expected ) {
+			throw new LogicException( 'Only an index that is being made has stages in order, and publish() completes it.' );
 		}
 
 		$this->next = $this->next->at( $stage );
+	}
+
+	/**
+	 * Whether the new index has everything it needs to answer searches.
+	 */
+	public function can_publish( int $posts, int $waiting, int $failed ): bool {
+		return $this->next?->stage === Stage::CATCHING_UP && $waiting === 0 && ! $this->has_too_many_failures( $posts, $failed );
+	}
+
+	/**
+	 * Whether the new index is waiting only because too many posts failed.
+	 */
+	public function is_held_up( int $posts, int $waiting, int $failed ): bool {
+		return $this->next?->stage === Stage::CATCHING_UP && $waiting === 0 && $this->has_too_many_failures( $posts, $failed );
 	}
 
 	/**
@@ -85,7 +105,7 @@ final class IndexState {
 	 * @return bool Whether it did.
 	 */
 	public function publish( int $posts, int $waiting, int $failed ): bool {
-		if ( $this->next?->stage !== Stage::CATCHING_UP || $waiting > 0 || $failed * 100 > ( $posts + $failed ) * self::MOST_FAILURES ) {
+		if ( ! $this->can_publish( $posts, $waiting, $failed ) ) {
 			return false;
 		}
 
@@ -100,8 +120,14 @@ final class IndexState {
 	 * An index is gone, for example because the site was copied without its tables.
 	 */
 	public function lose( Generation $lost ): void {
-		$this->live = $this->live?->number === $lost->number ? null : $this->live;
-		$this->next = $this->next?->number === $lost->number ? null : $this->next;
+		if ( $this->live?->number === $lost->number ) {
+			$this->live       = null;
+			$this->has_missed = false;
+		}
+
+		if ( $this->next?->number === $lost->number ) {
+			$this->next = null;
+		}
 	}
 
 	/**
@@ -110,5 +136,9 @@ final class IndexState {
 	public function stop_watching(): void {
 		$this->has_missed = $this->live !== null;
 		$this->next       = null;
+	}
+
+	private function has_too_many_failures( int $posts, int $failed ): bool {
+		return $failed > 0 && $failed * 100 > ( $posts + $failed ) * self::MOST_FAILURES;
 	}
 }

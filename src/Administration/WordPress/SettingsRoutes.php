@@ -1,0 +1,209 @@
+<?php
+
+namespace FastSiteSearch\Administration\WordPress;
+
+use Closure;
+use FastSiteSearch\Administration\Infrastructure\CustomFields;
+use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use InvalidArgumentException;
+use Throwable;
+use WP_Error;
+use WP_REST_Request;
+
+/**
+ * What the settings page asks the server for. Only who may change the site's settings gets an answer.
+ */
+final readonly class SettingsRoutes {
+
+	private const string ROUTES = 'fast-site-search/v1';
+
+	/** Seconds of work on the index in one request of the page, which then shows how far it is. */
+	private const float AT_ONCE = 2;
+
+	/**
+	 * The services are for the current site.
+	 *
+	 * @param Closure(?IndexManagement=, ?SearchTuning=): SiteSettings $settings
+	 * @param Closure(): IndexManagement                               $index
+	 * @param Closure(): SearchTuning                                  $tuning
+	 * @param Closure(): CustomFields                                  $custom_fields
+	 */
+	public function __construct(
+		private Closure $settings,
+		private Closure $index,
+		private Closure $tuning,
+		private Closure $custom_fields,
+	) {}
+
+	/**
+	 * WordPress asks for this in every REST request, so it doesn't touch the services.
+	 */
+	public function register(): void {
+		$names       = array(
+			'type'     => 'array',
+			'items'    => array(
+				'type'      => 'string',
+				'maxLength' => 100,
+			),
+			'maxItems' => 200,
+			'required' => true,
+		);
+		$meta_keys   = array(
+			'type'     => 'array',
+			'items'    => array(
+				'type'      => 'string',
+				'maxLength' => 290,
+			),
+			'maxItems' => 200,
+			'required' => true,
+		);
+		$synonym_set = array(
+			'type'     => 'array',
+			'items'    => array(
+				'type'      => 'string',
+				'maxLength' => 100,
+			),
+			'maxItems' => 50,
+			'required' => true,
+		);
+		$choices     = array(
+			'weights'        => array(
+				'type'                 => 'object',
+				'maxProperties'        => 200,
+				'additionalProperties' => array( 'type' => 'number' ),
+				'required'             => true,
+			),
+			'synonyms'       => array( 'items' => $synonym_set ) + $names,
+			'left_out_types' => $names,
+		);
+
+		$words = array(
+			'type'      => 'string',
+			'maxLength' => 500,
+			'required'  => true,
+		);
+
+		$thorough = array(
+			'type'    => 'boolean',
+			'default' => false,
+		);
+
+		$this->route(
+			'preview',
+			'POST',
+			$this->preview( ... ),
+			array(
+				'search'   => $words,
+				'thorough' => $thorough,
+			) + $choices
+		);
+		$this->route( 'settings', 'POST', $this->save( ... ), array( 'meta_keys' => $meta_keys ) + $choices );
+		$this->route( 'index', 'GET', fn () => ( $this->settings )()->status() );
+		$this->route( 'index/work', 'POST', $this->work( ... ) );
+		$this->route( 'index/rebuild', 'POST', $this->rebuild( ... ) );
+		$this->route( 'custom-fields', 'GET', $this->suggest_fields( ... ) );
+		$this->route( 'words', 'POST', fn ( WP_REST_Request $request ) => ( $this->settings )()->posts_with( $request['words'] ), array( 'words' => array( 'maxItems' => 500 ) + $names ) );
+	}
+
+	/**
+	 * @param Closure(WP_REST_Request): mixed $answer
+	 * @param array<string, array<mixed>>     $args
+	 */
+	private function route( string $path, string $method, Closure $answer, array $args = array() ): void {
+		register_rest_route(
+			self::ROUTES,
+			"/$path",
+			array(
+				'methods'             => $method,
+				'permission_callback' => fn () => current_user_can( 'manage_options' ),
+				'args'                => $args,
+				'callback'            => function ( WP_REST_Request $request ) use ( $answer ): mixed {
+					try {
+						return $answer( $request );
+					} catch ( InvalidArgumentException $error ) {
+						return new WP_Error( 'fast_site_search_failed', $error->getMessage(), array( 'status' => 400 ) );
+					} catch ( Throwable $error ) {
+						wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+
+						return new WP_Error( 'fast_site_search_failed', __( 'Fast Site Search could not complete the request.', 'fast-site-search' ), array( 'status' => 500 ) );
+					}
+				},
+			)
+		);
+	}
+
+	/**
+	 * @return array<string, mixed>|null Null when WordPress answers this search.
+	 */
+	private function preview( WP_REST_Request $request ): ?array {
+		$index  = ( $this->index )();
+		$tuning = ( $this->tuning )();
+		$types  = array_values( array_diff( array_keys( $index->types() ), $request['left_out_types'] ) );
+
+		return ( $this->settings )( $index, $tuning )->shown( $tuning->preview( $request['search'], $request['weights'], $request['synonyms'], $types, $request['thorough'] ) );
+	}
+
+	/**
+	 * @return list<array<string, mixed>>
+	 */
+	private function suggest_fields(): array {
+		$index         = ( $this->index )();
+		$types         = array_keys( $index->types() );
+		$custom_fields = ( $this->custom_fields )();
+
+		return ( $this->settings )( $index )->suggested( $custom_fields->all( $types ), $custom_fields->posts( $types ) );
+	}
+
+	/**
+	 * @return array<string, mixed>|WP_Error How the index is doing after it.
+	 */
+	private function save( WP_REST_Request $request ): array|WP_Error {
+		$index  = ( $this->index )();
+		$tuning = ( $this->tuning )();
+
+		if ( ! array_diff( array_keys( $index->types() ), $request['left_out_types'] ) ) {
+			return new WP_Error( 'fast_site_search_nothing_found', __( 'Choose at least one kind of content.', 'fast-site-search' ), array( 'status' => 400 ) );
+		}
+
+		$unusable = $tuning->save( $request['weights'], $request['synonyms'] );
+
+		if ( $unusable ) {
+			return new WP_Error(
+				'fast_site_search_unusable_words',
+				__( 'Some synonyms are not single words.', 'fast-site-search' ),
+				array(
+					'status' => 400,
+					'words'  => $unusable,
+				)
+			);
+		}
+
+		$index->select( $request['left_out_types'], $request['meta_keys'] );
+
+		return ( $this->settings )( $index, $tuning )->status();
+	}
+
+	/**
+	 * With this an index gets ready while the page is open, also on a site where WP-Cron doesn't run.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function work(): array {
+		$index = ( $this->index )();
+		$index->work( self::AT_ONCE );
+
+		return ( $this->settings )( $index )->status();
+	}
+
+	/**
+	 * @return array<string, mixed>|WP_Error
+	 */
+	private function rebuild(): array|WP_Error {
+		$index = ( $this->index )();
+
+		return $index->rebuild()
+			? ( $this->settings )( $index )->status()
+			: new WP_Error( 'fast_site_search_busy', __( 'Another process is working on the index right now. Try again in a minute.', 'fast-site-search' ), array( 'status' => 409 ) );
+	}
+}

@@ -24,12 +24,13 @@ interface Draft {
 	/**
 	 * Saves the entries added since the last time, all or nothing.
 	 *
-	 * @param int $expected About how many posts the whole index will have.
+	 * @param int $expected  About how many posts the whole index will have.
+	 * @param int $last_post Highest post ID inspected so far, even when none were added.
 	 *
 	 * @throws DamagedIndex When a small part of it may have been done.
 	 * @throws TakenOver When another process may write to the index now.
 	 */
-	public function save( int $expected ): void;
+	public function save( int $expected, int $last_post = 0 ): void;
 
 	/**
 	 * Does one step of the sorting.

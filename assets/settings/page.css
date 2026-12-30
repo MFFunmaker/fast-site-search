@@ -1,0 +1,1638 @@
+/*
+ * The settings page: white sheets on the grey of the admin, in the colour that each user has chosen for it.
+ *
+ * Everything that is an amount is a line: a weight, a score, a share of the posts. Lines are ink, and colour is only for what
+ * somebody can change or is pointing at.
+ */
+
+.fss {
+	--fss-accent: var(--wp-admin-theme-color, #2271b1);
+	--fss-tint: color-mix(in srgb, var(--fss-accent) 16%, transparent);
+	--fss-ink: #1d2327;
+	--fss-soft: #50575e;
+	--fss-edge: #82868b;
+	--fss-line: rgb(0 0 0 / 0.08);
+	--fss-track: rgb(0 0 0 / 0.12);
+	--fss-score: rgb(29 35 39 / 0.42);
+	--fss-active: #f0f0f1;
+	--fss-error: #b32d2e;
+	/* Without any blur, because browsers draw it again for each frame in which something on the sheet moves. */
+	--fss-sheet: 0 0 0 1px rgb(0 0 0 / 0.07), 0 1px 0 1px rgb(0 0 0 / 0.03);
+	--fss-raised: 0 0 0 1px rgb(0 0 0 / 0.08), 0 2px 4px rgb(0 0 0 / 0.06), 0 12px 28px -8px rgb(0 0 0 / 0.24);
+	--fss-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--fss-onward: to right;
+	--fss-way: 1;
+
+	position: relative;
+	max-width: 1160px;
+	color: var(--fss-ink);
+	overflow-anchor: none;
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+}
+
+[dir="rtl"] .fss {
+	--fss-onward: to left;
+	--fss-way: -1;
+}
+
+.fss [hidden] {
+	display: none !important;
+}
+
+/* What the keyboard gets to isn't under the bar at the bottom. */
+html:has(.fss) {
+	scroll-padding-block-end: calc(var(--fss-bar, 56px) + 32px);
+}
+
+/* And to get to the bar itself, the page doesn't have to move. */
+.fss-bar button {
+	scroll-margin-block-end: calc(-1 * var(--fss-bar, 56px) - 32px);
+}
+
+.fss p {
+	margin: 0;
+	max-width: 62ch;
+	color: var(--fss-soft);
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+
+.fss h2 {
+	margin: 0;
+	padding: 0;
+	color: var(--fss-ink);
+	font-size: 15px;
+	font-weight: 600;
+	line-height: 1.4;
+	text-wrap: balance;
+}
+
+.fss mark {
+	border-radius: 2px;
+	background: var(--fss-tint);
+	color: inherit;
+}
+
+.fss :is(button, summary, a, [type="checkbox"]):focus-visible {
+	border-radius: 3px;
+	outline: 2px solid var(--fss-ink);
+	outline-offset: 2px;
+	box-shadow: none;
+}
+
+/* Head */
+
+.fss-head {
+	position: relative;
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 4px 24px;
+	align-items: center;
+	margin-block: 12px 24px;
+}
+
+.fss-head h1 {
+	padding: 0;
+	font-size: 23px;
+	letter-spacing: -0.01em;
+}
+
+.fss .fss-status {
+	position: relative;
+	max-width: none;
+	margin-top: 4px;
+	padding-inline-start: 16px;
+	font-variant-numeric: tabular-nums;
+}
+
+.fss-status::before {
+	position: absolute;
+	inset-block-start: 0.45em;
+	inset-inline-start: 0;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #007a3d;
+	transition: background-color 300ms ease;
+	content: "";
+}
+
+.fss-status[data-state="waiting"]::before {
+	background: #bd8600;
+}
+
+/* In the space under the head, so that nothing moves when it comes and goes */
+.fss-progress {
+	position: absolute;
+	inset-block-start: calc(100% + 8px);
+	inset-inline: 0;
+	width: 100%;
+	height: 4px;
+	border: 0;
+	border-radius: 2px;
+	overflow: hidden;
+	background: var(--fss-track);
+	accent-color: var(--fss-accent);
+	appearance: none;
+}
+
+.fss-progress::-webkit-progress-bar {
+	background: var(--fss-track);
+}
+
+.fss-progress::-webkit-progress-value {
+	background: var(--fss-accent);
+}
+
+.fss-progress::-moz-progress-bar {
+	background: var(--fss-accent);
+}
+
+.fss-failures {
+	margin-bottom: 24px;
+}
+
+.fss-failures summary {
+	width: fit-content;
+	cursor: pointer;
+}
+
+.fss-failures li {
+	margin: 8px 0 0;
+	overflow-wrap: anywhere;
+}
+
+/* Two columns: what can be set, and what it does */
+
+.fss-columns {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+	gap: 24px;
+	align-items: start;
+}
+
+.fss-settings {
+	display: grid;
+	gap: 24px;
+}
+
+.fss-settings section,
+.fss-preview {
+	padding: 24px;
+	border-radius: 8px;
+	background: #fff;
+	box-shadow: var(--fss-sheet);
+}
+
+/* Not a grid: when something in it closes, a negative margin takes away the gap as well. */
+.fss-settings section {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	align-items: flex-start;
+}
+
+.fss-title {
+	display: flex;
+	gap: 16px;
+	align-items: baseline;
+	justify-content: space-between;
+	width: 100%;
+}
+
+.fss .fss-note {
+	margin-top: 4px;
+	color: var(--fss-ink);
+}
+
+.fss .fss-error {
+	color: var(--fss-error);
+}
+
+.fss .fss-legend {
+	max-width: none;
+	font-size: 12px;
+}
+
+/* Its colour is above the sheets, and what has gone doesn't get in the way of what comes next. */
+.fss-ghost {
+	position: fixed !important;
+	z-index: 1;
+	margin: 0 !important;
+	pointer-events: none;
+}
+
+/* Buttons */
+
+.fss .button {
+	touch-action: manipulation;
+	transition: transform 150ms var(--fss-ease-out);
+}
+
+.fss .button:active {
+	transform: scale(0.97);
+}
+
+.fss-quiet {
+	position: relative;
+	padding: 4px 0;
+	border: 0;
+	background: none;
+	color: var(--fss-accent);
+	font: inherit;
+	font-weight: 500;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.fss-title .fss-quiet {
+	padding: 0;
+	font-weight: 400;
+}
+
+.fss-quiet::before,
+.fss-remove::before {
+	position: absolute;
+	inset: -8px;
+	content: "";
+}
+
+.fss-remove {
+	position: relative;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--fss-soft);
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.fss-remove::after {
+	display: block;
+	width: 10px;
+	height: 10px;
+	margin: auto;
+	background: currentcolor;
+	clip-path: polygon(14% 0, 50% 36%, 86% 0, 100% 14%, 64% 50%, 100% 86%, 86% 100%, 50% 64%, 14% 100%, 0 86%, 36% 50%, 0 14%);
+	transition: transform 150ms var(--fss-ease-out);
+	content: "";
+}
+
+.fss-remove:active::after {
+	transform: scale(0.85);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.fss-quiet:hover {
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+
+	.fss-remove:hover {
+		color: var(--fss-error);
+	}
+
+	/* This one takes nothing away. */
+	.fss-close:hover {
+		color: var(--fss-ink);
+	}
+}
+
+/* An amount */
+
+.fss-line {
+	display: block;
+	height: 3px;
+	border-radius: 2px;
+	overflow: hidden;
+	background: var(--fss-track);
+}
+
+.fss-line::before {
+	display: block;
+	width: calc(var(--share, 0) * 100%);
+	height: 100%;
+	border-radius: 2px;
+	background: var(--fss-score);
+	transition: background-color 150ms ease;
+	content: "";
+}
+
+/* Fields */
+
+.fss-fields {
+	display: grid;
+	grid-template-columns: fit-content(200px) minmax(0, 1fr) max-content;
+	box-sizing: border-box;
+	width: 100%;
+	margin-top: 12px;
+}
+
+/* Room for the crosses beside the values. The sliders give way to them once, and then all are equally long. */
+.fss-fields:has([data-custom]:not([data-leaving])) {
+	padding-inline-end: 40px;
+}
+
+html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
+	transition: padding 280ms var(--fss-ease-out), margin 280ms var(--fss-ease-out);
+}
+
+.fss-field {
+	position: relative;
+	display: grid;
+	grid-template-columns: subgrid;
+	grid-column: 1 / -1;
+	align-items: center;
+	min-height: 44px;
+	border-radius: 6px;
+}
+
+.fss-field label {
+	padding-block: 4px;
+	padding-inline-end: 24px;
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+	transition: color 150ms ease;
+}
+
+.fss-value {
+	min-width: 28px;
+	padding-inline-start: 16px;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+	text-align: end;
+}
+
+/* Keeps room for this word, so that the sliders don't change their length when one gets to 0. */
+.fss-value::after {
+	display: block;
+	height: 0;
+	overflow: hidden;
+	visibility: hidden;
+	content: attr(data-off);
+}
+
+.fss-field > .fss-remove {
+	position: absolute;
+	inset-inline-end: -40px;
+}
+
+.fss-fields:has([data-custom]) .fss-field::before {
+	inset-inline-end: -52px;
+}
+
+.fss-field[data-off] :is(label, .fss-value) {
+	color: var(--fss-soft);
+}
+
+.fss-field[data-off] .fss-value {
+	font-weight: 400;
+}
+
+/* Shows where a new one is, and where one is that is there already */
+.fss-field::before {
+	position: absolute;
+	inset: 0 -12px;
+	border-radius: inherit;
+	background: var(--fss-tint);
+	opacity: 0;
+	transition: opacity 900ms ease;
+	content: "";
+	pointer-events: none;
+}
+
+.fss-field[data-found]::before {
+	opacity: 1;
+	transition: none;
+}
+
+/* A slider. The browser's own is on top and does the work, but can't be seen. */
+
+.fss-slider {
+	--at: 0;
+	--usual: 0;
+	--pull: 0;
+	--stretch: 1;
+	--thin: 1;
+	--thumb: 20px;
+	--room: (100cqi - var(--thumb));
+
+	position: relative;
+	display: block;
+	height: 44px;
+	container-type: inline-size;
+}
+
+.fss-slider > * {
+	position: absolute;
+	inset-inline: 0;
+	pointer-events: none;
+}
+
+.fss-track {
+	inset-block-start: calc(50% - 2.5px);
+	height: 5px;
+	border-radius: 3px;
+	overflow: hidden;
+	background: var(--fss-track);
+	transform: translateX(calc(var(--fss-way) * var(--pull) * 0.5px)) scale(var(--stretch), var(--thin));
+}
+
+.fss-fill {
+	display: block;
+	width: 100%;
+	height: 100%;
+	background: var(--fss-accent);
+	transform: translateX(calc(var(--fss-way) * (var(--at) * var(--room) + var(--thumb) / 2 - 100cqi)));
+	transition: background-color 150ms ease;
+}
+
+.fss-field[data-quiet] .fss-fill {
+	background: var(--fss-edge);
+}
+
+/* Each step, which has no height until somebody is about to choose one */
+.fss-marks {
+	inset-block-start: calc(50% + 7px);
+	inset-inline: calc(var(--thumb) / 2 - 0.5px);
+	height: 4px;
+	background: linear-gradient(to right, var(--fss-edge) 1px, transparent 0) 0 0 / calc((100% - 1px) / 10) 0;
+}
+
+/* The usual value, which is always marked */
+.fss-marks::before {
+	position: absolute;
+	inset-inline-start: -0.5px;
+	width: 2px;
+	height: 6px;
+	background: var(--fss-ink);
+	transform: translateX(calc(var(--fss-way) * var(--usual) * var(--room)));
+	content: "";
+}
+
+.fss-slider input {
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: pointer;
+	appearance: none;
+	pointer-events: auto;
+	touch-action: pan-y;
+}
+
+/* As large as the one that is seen, so that both are at the same place. */
+.fss-slider input::-webkit-slider-thumb {
+	width: var(--thumb);
+	height: 44px;
+	appearance: none;
+}
+
+.fss-slider input::-moz-range-thumb {
+	width: var(--thumb);
+	height: 44px;
+	border: 0;
+}
+
+.fss-thumb {
+	inset-block-start: calc(50% - var(--thumb) / 2);
+	inset-inline-end: auto !important;
+	width: var(--thumb);
+	height: var(--thumb);
+	transform: translateX(calc(var(--fss-way) * (var(--at) * var(--room) + var(--pull) * 1px)));
+}
+
+.fss-thumb::before {
+	position: absolute;
+	inset: 0;
+	border-radius: 50%;
+	background: #fff;
+	box-shadow: 0 0 0 1px var(--fss-edge), 0 1px 3px rgb(0 0 0 / 0.2);
+	transition: transform 180ms var(--fss-ease-out), box-shadow 180ms ease;
+	content: "";
+}
+
+.fss-slider[data-held] .fss-thumb::before {
+	box-shadow: 0 0 0 1px var(--fss-accent), 0 0 0 9px var(--fss-tint), 0 1px 3px rgb(0 0 0 / 0.2);
+	transform: scale(1.1);
+}
+
+.fss-slider:has(input:focus-visible) .fss-thumb::before {
+	outline: 2px solid var(--fss-ink);
+	outline-offset: 2px;
+}
+
+/* A finger is over the thumb and the value, so it's also above them. */
+.fss-thumb::after {
+	position: absolute;
+	inset-block-end: calc(100% + 18px);
+	inset-inline-start: 50%;
+	min-width: 20px;
+	padding: 6px 10px;
+	border-radius: 6px;
+	background: var(--fss-ink);
+	color: #fff;
+	font-size: 15px;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+	line-height: 1.2;
+	text-align: center;
+	opacity: 0;
+	transform: translate(calc(var(--fss-way) * -50%), 8px) scale(0.95);
+	transform-origin: 50% 100%;
+	transition: opacity 120ms ease, transform 180ms var(--fss-ease-out);
+	content: attr(data-value);
+}
+
+.fss-slider[data-held="touch"] .fss-thumb::after {
+	opacity: 1;
+	transform: translate(calc(var(--fss-way) * -50%), 0);
+}
+
+/* Above the slider before it */
+.fss-field:has([data-held]) {
+	z-index: 1;
+}
+
+.fss-slider:is([data-held], :has(input:focus-visible)) .fss-marks {
+	background-size: calc((100% - 1px) / 10) 100%;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.fss-slider:hover .fss-marks {
+		background-size: calc((100% - 1px) / 10) 100%;
+	}
+
+	.fss-slider:not([data-held]):hover .fss-thumb::before {
+		box-shadow: 0 0 0 1px var(--fss-ink), 0 1px 4px rgb(0 0 0 / 0.28);
+	}
+}
+
+/* Adding a custom field */
+
+.fss-add {
+	position: relative;
+	width: 100%;
+	margin-top: 8px;
+}
+
+.fss-picker {
+	position: absolute;
+	z-index: 3;
+	inset-block-start: calc(100% + 8px);
+	inset-inline: -8px;
+	box-sizing: border-box;
+	padding: 16px;
+	border-radius: 8px;
+	/* While it rolls down */
+	overflow: clip;
+	background: #fff;
+	box-shadow: var(--fss-raised);
+}
+
+.fss-picker > label {
+	display: block;
+	margin-bottom: 8px;
+	padding-inline-end: 32px;
+	font-weight: 500;
+}
+
+/* Its cross ends where the text field does. */
+.fss-close {
+	position: absolute;
+	inset-block-start: 12px;
+	inset-inline-end: 9px;
+}
+
+/* From the corner of the list to the text field */
+.fss .fss-close::before {
+	inset-block: -12px -6px;
+	inset-inline: -11px -9px;
+}
+
+.fss-picker > input {
+	width: 100%;
+	margin: 0;
+}
+
+.fss-picker [data-picker-message] {
+	padding-block: 24px;
+}
+
+.fss-options {
+	max-height: min(372px, 48dvh);
+	margin: 8px -8px 0;
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+}
+
+.fss-group {
+	padding: 12px 8px 4px;
+	color: var(--fss-soft);
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.fss-option {
+	position: relative;
+	display: grid;
+	grid-template-columns: 36px minmax(0, 1fr) minmax(0, max-content);
+	gap: 0 12px;
+	align-items: center;
+	padding: 8px;
+	border-radius: 6px;
+	cursor: pointer;
+	line-height: 1.4;
+	scroll-margin-block: 40px 8px;
+	touch-action: manipulation;
+}
+
+.fss-option[aria-selected="true"] {
+	background: var(--fss-active);
+}
+
+.fss-look {
+	grid-row: 1 / 3;
+	display: grid;
+	place-items: center;
+	height: 36px;
+	border-radius: 6px;
+	background: var(--fss-active);
+	color: var(--fss-ink);
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+}
+
+.fss-option[aria-selected="true"] .fss-look {
+	background: #fff;
+}
+
+.fss-option .fss-label {
+	overflow: hidden;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fss-samples,
+.fss-share,
+.fss .fss-key {
+	color: var(--fss-soft);
+	font-size: 12px;
+}
+
+.fss-samples {
+	grid-row: 2;
+	grid-column: 2;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fss-share {
+	display: grid;
+	grid-template-columns: max-content 48px;
+	gap: 8px;
+	align-items: center;
+	justify-self: end;
+	font-variant-numeric: tabular-nums;
+}
+
+.fss .fss-key {
+	grid-row: 2;
+	grid-column: 3;
+	justify-self: end;
+	max-width: 232px;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	background: none;
+	font-family: ui-monospace, Menlo, Consolas, monospace;
+	font-size: 11px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fss-added {
+	grid-row: 1;
+	grid-column: 3;
+	justify-self: end;
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.fss-option:has(.fss-added:not([hidden])) .fss-share {
+	display: none;
+}
+
+.fss-option[data-new] :is(.fss-share, .fss-samples, .fss-key) {
+	display: none;
+}
+
+.fss-option[data-new] .fss-label {
+	grid-row: 1 / 3;
+	grid-column: 2 / -1;
+}
+
+.fss-foot {
+	display: grid;
+	gap: 4px;
+	margin-top: 8px;
+	padding-top: 12px;
+	border-top: 1px solid var(--fss-line);
+}
+
+/* Room for two lines, so that the list stays where it is. */
+.fss .fss-benefit {
+	min-height: 3em;
+	max-width: none;
+	color: var(--fss-ink);
+}
+
+.fss .fss-benefit:empty {
+	display: none;
+}
+
+.fss .fss-benefit[data-private] {
+	color: var(--fss-error);
+}
+
+.fss #fss-picker-help {
+	max-width: none;
+	font-size: 12px;
+}
+
+.fss-bones {
+	display: grid;
+	gap: 16px;
+	padding: 24px 0;
+	animation: fss-appear 200ms 150ms both;
+}
+
+.fss-bones span {
+	height: 36px;
+	border-radius: 6px;
+	background: linear-gradient(var(--fss-active), var(--fss-active)) 0 0 / 36px 100% no-repeat, linear-gradient(var(--fss-active), var(--fss-active)) 48px 4px / 40% 10px no-repeat, linear-gradient(var(--fss-active), var(--fss-active)) 48px 22px / 64% 10px no-repeat;
+}
+
+@keyframes fss-appear {
+	from {
+		opacity: 0;
+	}
+}
+
+/* Synonyms */
+
+.fss-synonyms {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	margin: 4px 0 0;
+}
+
+/* Without a set, not even the gap above it is left. */
+.fss-synonyms:not(:has(> :not([data-leaving]))) {
+	margin-top: -4px;
+}
+
+.fss-words {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 24px;
+	gap: 0 16px;
+	align-items: center;
+	margin: 8px 0 0;
+}
+
+.fss-words > p {
+	grid-column: 1;
+	padding-top: 4px;
+}
+
+/* It never makes the line higher, however low the box is while it opens. */
+.fss-words > .fss-remove {
+	margin-block: -12px;
+}
+
+.fss-box {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 20px;
+	align-content: flex-start;
+	box-sizing: border-box;
+	padding: 5px;
+	border: 1px solid var(--fss-edge);
+	border-radius: 6px;
+	background: #fff;
+	cursor: text;
+}
+
+.fss-box:focus-within {
+	border-color: var(--fss-accent);
+	box-shadow: 0 0 0 1px var(--fss-accent);
+}
+
+.fss-box:has([aria-invalid="true"]) {
+	border-color: var(--fss-error);
+}
+
+.fss-box:has([aria-invalid="true"]):focus-within {
+	box-shadow: 0 0 0 1px var(--fss-error);
+}
+
+.fss .fss-box input {
+	flex: 1 1 140px;
+	min-width: 0;
+	min-height: 30px;
+	margin: 0;
+	padding: 0 5px;
+	border: 0;
+	background: none;
+	box-shadow: none;
+	outline: none;
+	line-height: 30px;
+}
+
+.fss-word {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	height: 30px;
+	border-radius: 4px;
+	background: var(--fss-active);
+}
+
+/* One word counts as the other. */
+.fss-word:has(+ .fss-word)::after,
+.fss-box:focus-within .fss-word:has(+ input)::after,
+.fss-word:has(+ input[aria-invalid="true"])::after {
+	position: absolute;
+	inset-inline-start: 100%;
+	width: 20px;
+	color: var(--fss-soft);
+	text-align: center;
+	content: "=" / "";
+	pointer-events: none;
+}
+
+.fss-word button:first-child {
+	min-width: 0;
+	height: 100%;
+	padding: 0;
+	padding-inline-start: 10px;
+	border: 0;
+	border-radius: 4px;
+	overflow: hidden;
+	background: none;
+	color: inherit;
+	font: inherit;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: text;
+}
+
+.fss-word .fss-count {
+	margin-inline-start: 4px;
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.fss-word .fss-remove {
+	flex: none;
+	width: 28px;
+	height: 30px;
+}
+
+.fss-word .fss-remove::before {
+	inset: 0;
+}
+
+.fss-word .fss-remove::after {
+	width: 8px;
+	height: 8px;
+}
+
+.fss-word[data-nowhere] {
+	outline: 1px dashed var(--fss-edge);
+	outline-offset: -1px;
+	background: #fff;
+}
+
+.fss-count {
+	color: var(--fss-soft);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Kinds of content */
+
+.fss-types {
+	display: grid;
+	grid-template-columns: max-content fit-content(200px) minmax(0, 1fr) max-content;
+	width: 100%;
+	margin-top: 4px;
+}
+
+.fss-types label {
+	display: grid;
+	grid-template-columns: subgrid;
+	grid-column: 1 / -1;
+	align-items: center;
+	min-height: 40px;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.fss-types .fss-label {
+	padding-inline: 10px 24px;
+	overflow-wrap: anywhere;
+}
+
+.fss-types .fss-count {
+	min-width: 28px;
+	padding-inline-start: 16px;
+	text-align: end;
+}
+
+.fss-types input:not(:checked) ~ .fss-line::before {
+	background: transparent;
+}
+
+.fss-types input:not(:checked) ~ .fss-label {
+	color: var(--fss-soft);
+}
+
+.fss .fss-types input {
+	position: relative;
+	width: 20px;
+	height: 20px;
+	margin: 0;
+	border: 0;
+	border-radius: 4px;
+	background: #fff;
+	box-shadow: inset 0 0 0 1px var(--fss-edge);
+	appearance: none;
+	transition: background-color 150ms ease, box-shadow 150ms ease, transform 150ms var(--fss-ease-out);
+}
+
+.fss .fss-types input:checked {
+	background: var(--fss-accent);
+	box-shadow: inset 0 0 0 1px var(--fss-accent);
+}
+
+.fss .fss-types label:active input {
+	transform: scale(0.94);
+}
+
+/* The check is drawn from its short end to its long one. */
+.fss .fss-types input::before {
+	position: absolute;
+	inset: 0;
+	float: none;
+	width: auto;
+	height: auto;
+	margin: 0;
+	background: #fff;
+	clip-path: polygon(22% 50%, 30% 42%, 43% 55%, 71% 27%, 79% 35%, 43% 71%);
+	mask: linear-gradient(to right, #000 50%, transparent 0) 100% 0 / 200% 100%;
+	transition: mask-position 200ms var(--fss-ease-out);
+	content: "";
+}
+
+.fss .fss-types input:checked::before {
+	mask-position: 0 0;
+}
+
+/* Preview */
+
+.fss-preview {
+	position: sticky;
+	inset-block-start: calc(var(--wp-admin--admin-bar--height, 32px) + 24px);
+	max-height: calc(100dvh - var(--wp-admin--admin-bar--height, 32px) - 72px);
+	box-sizing: border-box;
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+}
+
+.fss-preview form label {
+	display: block;
+	margin-bottom: 8px;
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.fss-preview input[type="search"] {
+	width: 100%;
+	min-height: 40px;
+	margin: 0;
+	padding-inline: 12px;
+	border-radius: 6px;
+	font-size: 15px;
+}
+
+.fss .fss-speed {
+	display: flex;
+	gap: 6px;
+	align-items: baseline;
+	max-width: none;
+	margin-top: 20px;
+	font-variant-numeric: tabular-nums;
+}
+
+.fss-ms {
+	color: var(--fss-ink);
+	font-size: 44px;
+	font-weight: 600;
+	letter-spacing: -0.035em;
+	line-height: 1;
+}
+
+.fss-speed abbr {
+	color: var(--fss-ink);
+	font-size: 15px;
+	text-decoration: none;
+}
+
+.fss-total {
+	margin-inline-start: auto;
+}
+
+.fss .fss-message {
+	padding-top: 16px;
+}
+
+.fss-searches {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 12px;
+}
+
+.fss-searches button {
+	min-height: 32px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 6px;
+	background: var(--fss-active);
+	color: var(--fss-ink);
+	font: inherit;
+	font-weight: 500;
+	cursor: pointer;
+	touch-action: manipulation;
+	transition: background-color 150ms ease, transform 150ms var(--fss-ease-out);
+}
+
+.fss-searches button:active {
+	transform: scale(0.97);
+}
+
+/* Always as high as with all results, so that the page stays calm while somebody types or drags. */
+.fss-answer {
+	--fss-row: 65px;
+
+	min-height: calc(8 * var(--fss-row) + 12px);
+}
+
+.fss-list {
+	position: relative;
+	margin-top: 12px;
+}
+
+.fss-results {
+	margin: 0;
+	list-style: none;
+}
+
+.fss-gone {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.fss-gone .fss-result {
+	position: absolute;
+	inset-inline: 0;
+}
+
+.fss-result {
+	position: relative;
+	display: grid;
+	grid-template-columns: 20px minmax(0, 1fr) auto;
+	gap: 0 10px;
+	align-items: baseline;
+	align-content: center;
+	box-sizing: border-box;
+	height: var(--fss-row);
+	margin: 0;
+	border-top: 1px solid var(--fss-line);
+	background: #fff;
+	line-height: 1.4;
+	transition: box-shadow 200ms ease;
+}
+
+[data-pictures] .fss-result {
+	grid-template-columns: 20px 40px minmax(0, 1fr) auto;
+}
+
+/* What gets better goes over the others. */
+.fss-result[data-rising] {
+	z-index: 1;
+	box-shadow: 0 6px 16px -6px rgb(0 0 0 / 0.22);
+}
+
+.fss-place {
+	color: var(--fss-soft);
+	font-variant-numeric: tabular-nums;
+}
+
+.fss-picture {
+	display: none;
+	grid-row: 1 / 4;
+	grid-column: 2;
+	align-self: center;
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+	outline: 1px solid rgb(0 0 0 / 0.1);
+	outline-offset: -1px;
+	background: var(--fss-active) center / cover;
+}
+
+[data-pictures] .fss-picture {
+	display: block;
+}
+
+.fss-result a {
+	overflow: hidden;
+	color: var(--fss-ink);
+	font-weight: 500;
+	text-decoration: none;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The whole row leads to the post. */
+.fss-result a::after {
+	position: absolute;
+	z-index: 1;
+	inset: 0;
+	content: "";
+}
+
+.fss .fss-result a:focus-visible {
+	outline: none;
+}
+
+.fss .fss-result a:focus-visible::after {
+	border-radius: 3px;
+	outline: 2px solid var(--fss-ink);
+	outline-offset: -2px;
+}
+
+.fss-found,
+.fss-score {
+	grid-column: -3 / -1;
+}
+
+.fss-found {
+	overflow: hidden;
+	color: var(--fss-soft);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fss-found [data-on] {
+	color: var(--fss-accent);
+}
+
+.fss-score {
+	align-self: center;
+	height: 3px;
+	margin-top: 5px;
+	border-radius: 2px;
+}
+
+.fss-moved {
+	color: var(--fss-soft);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.fss-moved[data-up] {
+	color: var(--fss-accent);
+	font-weight: 600;
+}
+
+.fss-preview .fss-legend {
+	padding-top: 12px;
+	border-top: 1px solid var(--fss-line);
+}
+
+.fss-preview .fss-legend[hidden] {
+	display: block !important;
+	visibility: hidden;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.fss-searches button:hover {
+		background: #e2e3e5;
+	}
+
+	.fss-result a:hover {
+		color: var(--fss-accent);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+}
+
+/* What is not saved yet */
+
+.fss-bar {
+	position: sticky;
+	inset-block-end: 16px;
+	z-index: 2;
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	min-height: 40px;
+	padding: 10px 12px;
+	padding-inline-start: 20px;
+	border-radius: 8px;
+	background: #fff;
+	box-shadow: var(--fss-raised);
+	transition: transform 250ms var(--fss-ease-out), opacity 250ms var(--fss-ease-out);
+}
+
+.fss-bar[inert] {
+	opacity: 0;
+	/* No further, or the page would be longer without the bar than with it. */
+	transform: translateY(40px);
+	transition-duration: 180ms;
+	pointer-events: none;
+}
+
+.fss-bar > div {
+	flex: 1;
+	min-width: 0;
+}
+
+.fss .fss-bar p {
+	max-width: none;
+	color: var(--fss-ink);
+}
+
+.fss .fss-bar .fss-more {
+	overflow: hidden;
+	color: var(--fss-soft);
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fss-more:empty {
+	display: none;
+}
+
+.fss-bar .fss-quiet {
+	margin-inline: 8px;
+}
+
+.fss .fss-bar [data-save] {
+	display: inline-flex;
+	gap: 6px;
+	align-items: center;
+	justify-content: center;
+	min-width: 124px;
+}
+
+.fss-bar svg {
+	display: none;
+	width: 16px;
+	height: 16px;
+	fill: none;
+	stroke: currentcolor;
+	stroke-dasharray: 1;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	stroke-width: 2;
+}
+
+.fss-bar[data-mode="saved"] svg {
+	display: block;
+	animation: fss-draw 260ms 60ms cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+
+@keyframes fss-draw {
+	from {
+		stroke-dashoffset: 1;
+	}
+}
+
+/*
+ * Beside the settings, all results are in sight without scrolling. In a lower window they get closer first, then the
+ * explanation goes, then the last two of them. The numbers are what the rest of the card takes.
+ */
+@media (min-width: 1101px) {
+	.fss-answer {
+		--fss-row: clamp(56px, (100dvh - 360px) / 8, 65px);
+	}
+}
+
+@media (min-width: 1101px) and (max-height: 807px) {
+	.fss-answer {
+		--fss-row: clamp(56px, (100dvh - 311px) / 8, 65px);
+	}
+
+	.fss-preview .fss-legend {
+		display: none !important;
+	}
+}
+
+@media (min-width: 1101px) and (max-height: 758px) {
+	.fss-answer {
+		--fss-row: clamp(52px, (100dvh - 311px) / 6, 65px);
+
+		min-height: calc(6 * var(--fss-row) + 12px);
+	}
+
+	.fss-result:nth-child(n + 7) {
+		display: none;
+	}
+}
+
+/* One column. What a change does comes first, and its best results stay in sight above the sliders. */
+
+@media (max-width: 1100px) {
+	.fss {
+		max-width: 720px;
+	}
+
+	.fss-columns {
+		grid-template-columns: minmax(0, 1fr);
+		reading-flow: grid-order;
+	}
+
+	.fss-preview {
+		position: static;
+		z-index: 2;
+		order: -1;
+		max-height: none;
+		padding-bottom: 8px;
+		overflow: visible;
+	}
+
+	.fss-answer {
+		min-height: calc(3 * var(--fss-row) + 12px);
+	}
+
+	.fss-result:nth-child(n + 4),
+	.fss-preview .fss-legend {
+		display: none !important;
+	}
+
+	@media (min-height: 600px) {
+		.fss-preview {
+			position: sticky;
+			inset-block-start: calc(var(--fss-bar-above, 0px) - var(--fss-above, 0px));
+		}
+
+		/* What the keyboard gets to isn't under it. */
+		html:has(.fss) {
+			scroll-padding-block-start: calc(3 * 65px + 64px);
+		}
+
+		/* The keyboard of a phone needs the room, and so does the list of custom fields. */
+		.fss:has(:is([type="text"], [type="search"]):focus, .fss-picker:not([hidden], [data-leaving])) .fss-preview {
+			position: static;
+		}
+
+		html:has(.fss-picker:not([hidden], [data-leaving])) {
+			scroll-padding-block-start: 54px;
+		}
+	}
+}
+
+@media (min-width: 601px) and (max-width: 1100px) {
+	.fss {
+		--fss-bar-above: var(--wp-admin--admin-bar--height, 32px);
+	}
+}
+
+@media (max-width: 782px) {
+	.fss-settings,
+	.fss-columns {
+		gap: 12px;
+	}
+
+	.fss-settings section,
+	.fss-preview {
+		padding: 16px;
+	}
+
+	.fss-preview {
+		padding-bottom: 4px;
+	}
+
+	.fss-fields {
+		display: block;
+	}
+
+	.fss-field {
+		grid-template-columns: minmax(0, 1fr) max-content;
+		padding-top: 8px;
+	}
+
+	.fss-slider {
+		grid-row: 2;
+		grid-column: 1 / -1;
+	}
+
+	.fss-field > .fss-remove {
+		inset-block-start: 12px;
+	}
+
+	.fss-bar {
+		inset-block-end: calc(8px + env(safe-area-inset-bottom));
+		padding-inline-start: 16px;
+	}
+
+	.fss .fss-bar .fss-more {
+		display: none;
+	}
+
+	.fss-share {
+		grid-template-columns: 48px;
+	}
+
+	.fss-share span:first-child {
+		display: none;
+	}
+
+	.fss .fss-key {
+		max-width: 120px;
+	}
+}
+
+@media (max-width: 480px) {
+	.fss .fss-key {
+		display: none;
+	}
+}
+
+@media (pointer: coarse) {
+	.fss-slider {
+		--thumb: 28px;
+	}
+
+	.fss-quiet::before,
+	.fss-remove::before {
+		inset: -10px;
+	}
+
+	.fss-title .fss-quiet::before {
+		inset: -13px;
+	}
+
+	.fss-picker > label {
+		margin-bottom: 10px;
+	}
+
+	.fss .fss-close::before {
+		inset-block-end: -8px;
+	}
+
+	.fss input:is([type="text"], [type="search"]) {
+		font-size: 16px;
+	}
+
+	.fss .button,
+	.fss-types label,
+	.fss .fss-picker input,
+	.fss .fss-preview input {
+		min-height: 44px;
+	}
+
+	.fss-box {
+		row-gap: 8px;
+	}
+
+	.fss-word,
+	.fss .fss-box input,
+	.fss-searches button {
+		height: 44px;
+		min-height: 44px;
+	}
+
+	.fss-word .fss-remove {
+		width: 44px;
+		height: 44px;
+	}
+}
+
+@media (forced-colors: active) {
+	.fss-settings section,
+	.fss-preview,
+	.fss-picker,
+	.fss-bar,
+	.fss-word,
+	.fss-searches button {
+		border: 1px solid;
+	}
+
+	.fss-status::before,
+	.fss-track,
+	.fss-fill,
+	.fss-marks,
+	.fss-thumb,
+	.fss-line,
+	.fss-score,
+	.fss-remove::after,
+	.fss .fss-types input,
+	.fss-option[aria-selected="true"] {
+		forced-color-adjust: none;
+	}
+
+	.fss {
+		--fss-accent: Highlight;
+		--fss-tint: transparent;
+		--fss-track: GrayText;
+		--fss-edge: ButtonText;
+		--fss-score: CanvasText;
+	}
+
+	.fss-thumb::before {
+		background: ButtonText;
+	}
+
+	.fss-marks::before,
+	.fss-remove::after {
+		background: ButtonText;
+	}
+
+	.fss mark {
+		background: Mark;
+		color: MarkText;
+	}
+
+	.fss-option[aria-selected="true"] {
+		background: Highlight;
+		color: HighlightText;
+
+		& :not(mark) {
+			color: HighlightText;
+		}
+
+		& .fss-look {
+			background: none;
+		}
+	}
+
+	.fss .fss-types input {
+		background: Canvas;
+
+		&::before {
+			background: HighlightText;
+		}
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.fss .button:active,
+	.fss-searches button:active,
+	.fss .fss-types label:active input,
+	.fss-remove:active::after,
+	.fss-bar[inert],
+	.fss-slider[data-held] .fss-thumb::before {
+		transform: none;
+	}
+
+	html:not([data-fss-keyboard]) .fss-picker {
+		transition: opacity 120ms ease;
+
+		@starting-style {
+			opacity: 0;
+		}
+	}
+
+	html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
+		transition: none;
+	}
+
+	.fss-thumb::after {
+		transition: opacity 120ms ease;
+	}
+
+	.fss-bar[data-mode="saved"] svg,
+	.fss .fss-types input::before {
+		animation: none;
+		transition: none;
+	}
+}

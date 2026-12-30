@@ -25,6 +25,13 @@ it( 'tells which kinds of post meet a condition', function ( string $sql, ?bool 
 	'some password'                  => array( "wp_posts.post_password <> ''", false, false, true ),
 	'never'                          => array( '0 = 1', false, false, true ),
 	'dates with BETWEEN and AND'     => array( "wp_posts.post_date BETWEEN '2020' AND '2021' AND wp_posts.post_type = 'post'", null, false, false ),
+	'BETWEEN with functions'         => array( "1 = 1 AND wp_posts.post_date BETWEEN DATE_SUB(NOW(), INTERVAL 7 DAY) AND NOW() AND wp_posts.post_type = 'post'", null, false, false ),
+	'CASE WHEN with AND'             => array( "CASE WHEN wp_posts.post_author = 1 AND wp_posts.menu_order = 0 THEN 1 ELSE 0 END = 1 AND wp_posts.post_type = 'post'", null, false, false ),
+	'MySQL || operator'              => array( "wp_posts.post_type = 'post' AND wp_posts.post_author = 5 || wp_posts.post_type = 'page'", null, null, false ),
+	'MySQL XOR operator'             => array( "wp_posts.post_type = 'post' AND wp_posts.post_author = 5 XOR 1 = 1", null, null, false ),
+	'leading-zero numeric literal'   => array( "1 = 01 AND wp_posts.post_type = 'post'", true, false, true ),
+	'number compared to empty text'  => array( "0 = '' AND wp_posts.post_type = 'post'", null, false, false ),
+	'empty SQL'                      => array( '', null, null, true ),
 	'a subquery with its own types'  => array( "wp_posts.ID IN ( SELECT ID FROM x WHERE post_type = 'page' OR 1 = 1 ) AND wp_posts.post_type = 'post'", null, false, false ),
 	'a sum in parentheses'           => array( "( wp_posts.menu_order + 1 ) > 5 AND wp_posts.post_type = 'post'", null, false, false ),
 	'words that look like SQL'       => array( "wp_posts.post_title = 'x\\' OR wp_posts.post_type = \\'page' AND wp_posts.post_type = 'post'", null, false, false ),
@@ -43,6 +50,9 @@ it( 'gives the conditions that are about something else', function ( string $sql
 	'as they are written'  => array( "( a.b=1  OR CAST(c.d AS CHAR) = 'AND  )' ) AND wp_posts.post_type = 'post' AND NOT f(x)", array( "( a.b=1  OR CAST(c.d AS CHAR) = 'AND  )' )", 'NOT f(x)' ) ),
 	'mixed in parentheses' => array( "( wp_posts.post_type = 'post' AND a.b = 1 ) AND ( wp_posts.post_status = 'publish' )", array( "( wp_posts.post_type = 'post' AND a.b = 1 )" ) ),
 	'with OR'              => array( "wp_posts.post_type = 'post' AND a.b = 1 OR a.c = 2", array( "wp_posts.post_type = 'post' AND a.b = 1 OR a.c = 2" ) ),
+	'BETWEEN functions'    => array( "1 = 1 AND wp_posts.post_date BETWEEN DATE_SUB(NOW(), INTERVAL 7 DAY) AND NOW() AND wp_posts.post_type = 'post'", array( 'wp_posts.post_date BETWEEN DATE_SUB(NOW(), INTERVAL 7 DAY) AND NOW()' ) ),
+	'CASE WHEN with AND'   => array( "CASE WHEN wp_posts.post_author = 1 AND wp_posts.menu_order = 0 THEN 1 ELSE 0 END = 1 AND wp_posts.post_type = 'post'", array( 'CASE WHEN wp_posts.post_author = 1 AND wp_posts.menu_order = 0 THEN 1 ELSE 0 END = 1' ) ),
+	'block comment'        => array( "1 = 1 AND /* check type AND status */ wp_posts.post_author = 1 AND wp_posts.post_type = 'post'", array( '/* check type AND status */ wp_posts.post_author = 1' ) ),
 	'with a wrong end'     => array( 'a.b = 1 ) AND a.c = 2', array( 'a.b = 1 ) AND a.c = 2' ) ),
 ) );
 

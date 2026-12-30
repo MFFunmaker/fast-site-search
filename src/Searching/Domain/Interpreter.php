@@ -46,7 +46,7 @@ final readonly class Interpreter {
 			return self::clause( $word->terms[0], array( $this->starting_with( $word->terms[0] ) ) );
 		}
 
-		$whole = $word->whole === null ? new Reading() : $this->reading( $word->whole, $typed->may_be_unfinished, $synonyms, $forms );
+		$whole = $word->whole === null ? Reading::empty() : $this->reading( $word->whole, $typed->may_be_unfinished, $synonyms, $forms );
 
 		// The parts of a number mean something else, so they are only looked for when the site doesn't have the whole.
 		if ( $word->is_number && ! $whole->is_empty() ) {
@@ -60,7 +60,7 @@ final readonly class Interpreter {
 			$reading = $this->reading( $term, $typed->may_be_unfinished && $i === $last, $synonyms, $forms );
 
 			if ( $is_doubtful || ( $reading->is_empty() && $whole->is_empty() ) ) {
-				$this->add_corrections( $term, $reading );
+				$reading = $this->with_corrections( $term, $reading );
 			}
 
 			array_push( $clauses, ...self::clause( $term, array( $reading, $whole ), 1 / ( $last + 1 ) ) );
@@ -73,44 +73,37 @@ final readonly class Interpreter {
 	 * @param array<int|string, list<KnownTerm>> $forms By stem.
 	 */
 	private function reading( string $term, bool $may_be_unfinished, Synonyms $synonyms, array $forms ): Reading {
-		$reading = new Reading();
+		$reading = Reading::empty();
 		$stem    = $this->stemmer->stem( $term );
 
 		foreach ( $forms[ $stem ] ?? array() as $known ) {
-			$reading->add( $known, $known->text === $term ? Closeness::SAME : Closeness::OTHER_FORM );
+			$reading = $reading->with( $known, $known->text === $term ? Closeness::SAME : Closeness::OTHER_FORM );
 		}
 
 		foreach ( $synonyms->for_stem( $stem ) as $synonym ) {
-			foreach ( $forms[ $this->stemmer->stem( $synonym ) ] ?? array() as $known ) {
-				$reading->add( $known, Closeness::SYNONYM );
-			}
+			$reading = $reading->with_all( $forms[ $this->stemmer->stem( $synonym ) ] ?? array(), Closeness::SYNONYM );
 		}
 
 		if ( $may_be_unfinished && mb_strlen( $term ) >= self::SHORTEST_BEGINNING ) {
-			foreach ( $this->dictionary->starting_with( $term ) as $known ) {
-				$reading->add( $known, Closeness::BEGINNING );
-			}
+			$reading = $reading->with_all( $this->dictionary->starting_with( $term ), Closeness::BEGINNING );
 		}
 
 		return $reading;
 	}
 
 	private function starting_with( string $character ): Reading {
-		$reading = new Reading();
-
-		foreach ( $this->dictionary->starting_with( $character ) as $known ) {
-			$reading->add( $known, Closeness::SAME );
-		}
-
-		return $reading;
+		return Reading::empty()->with_all( $this->dictionary->starting_with( $character ), Closeness::SAME );
 	}
 
-	private function add_corrections( string $term, Reading $reading ): void {
-		$edits = $this->spelling->most_edits( $term );
+	/**
+	 * The word that was meant stands for its other forms too, as it would if it had been typed right.
+	 */
+	private function with_corrections( string $term, Reading $reading ): Reading {
+		$edits       = $this->spelling->most_edits( $term );
+		$corrections = $edits ? $this->spelling->corrections( $term, $this->dictionary->near( $term, $edits ) ) : array();
+		$forms       = $corrections ? $this->dictionary->with_stems( array_values( array_unique( array_column( $corrections, 'stem' ) ) ) ) : array();
 
-		foreach ( $edits ? $this->spelling->corrections( $term, $this->dictionary->near( $term, $edits ) ) : array() as $known ) {
-			$reading->add( $known, Closeness::MISSPELLED );
-		}
+		return $reading->with_all( array( ...$corrections, ...$forms ), Closeness::MISSPELLED );
 	}
 
 	/**

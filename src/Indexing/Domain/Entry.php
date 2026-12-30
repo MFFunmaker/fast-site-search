@@ -27,7 +27,7 @@ final readonly class Entry {
 		$fields = array_filter( array_map( $tokenizer->count( ... ), $document->fields ), fn ( TermCounts $terms ) => $terms->length > 0 );
 		$prints = array_map( fn ( TermCounts $terms ) => array( $terms->length, $terms->counts ), $fields );
 
-		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, md5( serialize( array( $document->type, $document->status, $prints ) ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the fingerprint. It is never unserialized.
+		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, hash( 'xxh128', serialize( array( $document->type, $document->status, $prints ) ), true ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the fingerprint. It is never unserialized.
 	}
 
 	/**

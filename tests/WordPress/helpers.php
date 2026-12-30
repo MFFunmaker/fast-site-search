@@ -1,7 +1,7 @@
 <?php
 
+use FastSiteSearch\Indexing\Application\Contracts\IndexDescription;
 use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Application\IndexDescription;
 use FastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
 use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
 use FastSiteSearch\Language\Domain\EnglishStemmer;
@@ -26,6 +26,7 @@ function empty_site(): void {
 	wp_cache_flush();
 	wp_set_current_user( 0 );
 	_set_cron_array( array() );
+	array_map( delete_option( ... ), array( 'fast_site_search_tuning', 'fast_site_search_selection' ) );
 	new_request();
 	check_everything();
 

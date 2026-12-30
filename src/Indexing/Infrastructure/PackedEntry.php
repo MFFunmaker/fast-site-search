@@ -60,7 +60,7 @@ final readonly class PackedEntry {
 		$db->insert(
 			'REPLACE INTO %i (post_id, kind_id, modified, fingerprint, lengths, terms)',
 			array( $table ),
-			'(%d,%d,%s,UNHEX(%s),UNHEX(%s),UNHEX(%s))',
+			'(%d,%d,%s,%b,%b,%b)',
 			$rows
 		);
 	}
@@ -69,6 +69,10 @@ final readonly class PackedEntry {
 	 * @return array<int, int> By field number.
 	 */
 	public static function lengths( string $stored ): array {
+		if ( strlen( $stored ) % 6 !== 0 ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
 		$lengths = array();
 
 		foreach ( $stored === '' ? array() : str_split( $stored, 6 ) as $pair ) {
@@ -83,7 +87,21 @@ final readonly class PackedEntry {
 	 * @return list<string>
 	 */
 	public static function terms( string $stored ): array {
-		$terms = $stored[0] === '1' ? gzinflate( substr( $stored, 1 ) ) : substr( $stored, 1 );
+		if ( $stored === '' ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
+		if ( $stored[0] === '1' ) {
+			if ( ! function_exists( 'gzinflate' ) ) {
+				throw new RuntimeException( 'This server needs the PHP extension "zlib" to read compressed index entries.' );
+			}
+
+			$terms = @gzinflate( substr( $stored, 1 ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Corrupt blobs are checked below and turned into an exception.
+		} elseif ( $stored[0] === '0' ) {
+			$terms = substr( $stored, 1 );
+		} else {
+			$terms = false;
+		}
 
 		if ( $terms === false ) {
 			throw new RuntimeException( 'What the index has of the post is damaged.' );
@@ -106,8 +124,9 @@ final readonly class PackedEntry {
 
 		$terms = implode( ' ', array_keys( $this->postings ) );
 		// Nearly every server has zlib.
-		$terms = function_exists( 'gzdeflate' ) ? '1' . gzdeflate( $terms, 1 ) : "0$terms";
+		$compressed = function_exists( 'gzdeflate' ) ? gzdeflate( $terms, 1 ) : false;
+		$terms      = $compressed !== false ? "1$compressed" : "0$terms";
 
-		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, bin2hex( $lengths ), bin2hex( $terms ) );
+		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, $lengths, $terms );
 	}
 }

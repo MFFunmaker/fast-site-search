@@ -1,0 +1,120 @@
+<?php
+
+namespace FastSiteSearch\Searching\WordPress;
+
+use Closure;
+use FastSiteSearch\Language\Domain\Analysis;
+use FastSiteSearch\Searching\Application\Contracts\Preview;
+use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use FastSiteSearch\Searching\Application\CountPosts;
+use FastSiteSearch\Searching\Application\PreviewSearch;
+use FastSiteSearch\Searching\Application\TuneSearch;
+use FastSiteSearch\Searching\Domain\Engine;
+use FastSiteSearch\Searching\Domain\PostsOfTypes;
+use FastSiteSearch\Searching\Domain\Synonyms;
+use FastSiteSearch\Searching\Domain\Tuning;
+use FastSiteSearch\Searching\Domain\Tunings;
+use WP_Query;
+
+/**
+ * The settings of the current site's search.
+ */
+final readonly class SiteTuning implements SearchTuning {
+
+	/** So many results show whether the best ones are at the top. */
+	private const int PREVIEWED = 8;
+
+	/**
+	 * @param Closure(): Analysis       $analysis
+	 * @param Closure(): TuneSearch     $tune_search
+	 * @param Closure(): ?PreviewSearch $preview_search Gives null as long as the site has no index.
+	 * @param Closure(): ?CountPosts    $count_posts    The same.
+	 * @param Closure(): list<string>   $types          The post types that visitors can find now.
+	 */
+	public function __construct(
+		private Tunings $tunings,
+		private Closure $analysis,
+		private Closure $tune_search,
+		private Closure $preview_search,
+		private Closure $count_posts,
+		private Closure $types,
+	) {}
+
+	public function weights( array $fields ): array {
+		return self::worth( $this->tunings->current(), $fields );
+	}
+
+	public function usual_weights( array $fields ): array {
+		return self::worth( new Tuning(), $fields );
+	}
+
+	public function most(): int {
+		return Tuning::MOST;
+	}
+
+	public function synonyms(): array {
+		return $this->tunings->current()->synonyms;
+	}
+
+	public function has_other_influence(): bool {
+		return has_filter( 'fast_site_search_weights' ) || has_filter( 'fast_site_search_synonyms' );
+	}
+
+	public function save( array $weights, array $synonyms ): array {
+		return ( $this->tune_search )()( $this->tunings->current()->with( $weights, $synonyms ) );
+	}
+
+	public function preview( string $search, array $weights, array $synonyms, array $types, bool $is_thorough = false ): ?Preview {
+		$preview_search = ( $this->preview_search )();
+		$query          = $preview_search ? $this->query( $search ) : null;
+
+		if ( ! $preview_search || ! $query ) {
+			return null;
+		}
+
+		$analysis = ( $this->analysis )();
+		$current  = $this->tunings->current();
+		$tried    = ( new SiteEngine( $current->with( $weights, $synonyms ) ) )->for( $query, $analysis );
+		$live     = ( new SiteEngine( $current ) )->for( $query, $analysis );
+
+		return $preview_search( $search, $tried, $live, new PostsOfTypes( $types ), new PostsOfTypes( ( $this->types )() ), self::PREVIEWED, $is_thorough ? array_map( strval( ... ), array_keys( $weights ) ) : null );
+	}
+
+	public function posts_with( array $words ): ?array {
+		$count_posts = ( $this->count_posts )();
+
+		return $count_posts ? $count_posts( $words ) : null;
+	}
+
+	/**
+	 * @param list<string> $fields
+	 *
+	 * @return array<string, float>
+	 */
+	private static function worth( Tuning $tuning, array $fields ): array {
+		$engine = new Engine( $tuning->weights(), Synonyms::none() );
+
+		return array_combine( $fields, array_map( $engine->weight( ... ), $fields ) );
+	}
+
+	/**
+	 * What a visitor's search would be, without running it.
+	 *
+	 * @return WP_Query|null Null when WordPress answers it, because it asks for exact text.
+	 */
+	private function query( string $search ): ?WP_Query {
+		$query = new class() extends WP_Query {
+
+			public string $conditions = '';
+
+			public function read( string $search ): void {
+				$this->query_vars = $this->fill_query_vars( array( 's' => wp_slash( $search ) ) );
+				$this->conditions = $this->parse_search( $this->query_vars );
+			}
+		};
+
+		$query->read( $search );
+
+		return ( new WordPressSearch( $query->conditions ) )->needs_exact_text( $query ) ? null : $query;
+	}
+}

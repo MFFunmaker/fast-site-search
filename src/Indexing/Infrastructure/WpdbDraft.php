@@ -30,8 +30,10 @@ final class WpdbDraft implements Draft {
 	private const int PLACES       = 1000;
 	private const int PLACE_SLICES = 64;
 
-	/** Not a slice, but where the alphabet is cut. */
-	private const int CUTS = 65535;
+	/** Not a slice, but how far reading and sorting have gone and where the alphabet is cut. */
+	private const int SORTED = 65533;
+	private const int CURSOR = 65534;
+	private const int CUTS   = 65535;
 
 	private ?Catalog $catalog = null;
 
@@ -51,7 +53,10 @@ final class WpdbDraft implements Draft {
 	) {}
 
 	public function last_post(): int {
-		return (int) $this->db->value( 'SELECT MAX( post_id ) FROM %i', array( $this->tables->posts ) );
+		$saved  = (int) $this->db->value( 'SELECT MAX( post_id ) FROM %i', array( $this->tables->posts ) );
+		$cursor = (int) $this->db->value( 'SELECT content FROM %i WHERE slice = %d', array( $this->tables->drafts, self::CURSOR ) );
+
+		return max( $saved, $cursor );
 	}
 
 	public function add( Entry $entry ): void {
@@ -60,7 +65,7 @@ final class WpdbDraft implements Draft {
 		$packed       = PackedEntry::of( $entry, $this->catalog );
 		$row          = $packed->row();
 		$this->rows[] = $row;
-		$this->size  += self::TERM * count( $row ) + strlen( implode( '', $row ) );
+		$this->size  += 631 + strlen( (string) $row[3] ) + strlen( (string) $row[4] ) + strlen( (string) $row[5] );
 		$this->catalog->count( $packed->kind, $packed->lengths, 1 );
 
 		foreach ( $packed->postings as $term => $postings ) {
@@ -79,20 +84,36 @@ final class WpdbDraft implements Draft {
 		return $this->size >= self::FULL;
 	}
 
-	public function save( int $expected ): void {
-		if ( ! $this->rows ) {
+	public function save( int $expected, int $last_post = 0 ): void {
+		$highest_row = $this->rows ? max( array_column( $this->rows, 0 ) ) : 0;
+
+		if ( ! $this->rows && $last_post <= 0 ) {
 			return;
 		}
 
-		ksort( $this->postings, SORT_STRING );
+		if ( $this->postings ) {
+			ksort( $this->postings, SORT_STRING );
+		}
 
 		( $this->transaction )(
-			function () use ( $expected ): void {
-				$cuts = $this->cuts() ?? $this->cut( $expected / count( $this->rows ) );
+			function () use ( $expected, $last_post, $highest_row ): void {
+				if ( $this->postings ) {
+					$cuts = $this->cuts() ?? $this->cut( max( 1.0, $expected / count( $this->rows ) ) );
 
-				$this->write( $this->by_slice( $this->postings, $cuts ), $this->rows[0][0] );
-				PackedEntry::save( $this->rows, $this->db, $this->tables->posts );
-				$this->catalog->save();
+					$this->write( $this->by_slice( $this->postings, $cuts ), $this->rows[0][0] );
+				}
+
+				if ( $this->rows ) {
+					PackedEntry::save( $this->rows, $this->db, $this->tables->posts );
+					$this->catalog->save();
+				}
+
+				if ( $last_post > $highest_row ) {
+					$this->db->run(
+						'REPLACE INTO %i (slice, source, part, content) VALUES (%d, 0, 1, %s)',
+						array( $this->tables->drafts, self::CURSOR, (string) $last_post )
+					);
+				}
 			}
 		);
 
@@ -102,10 +123,19 @@ final class WpdbDraft implements Draft {
 	}
 
 	public function sort_next(): bool {
-		$slice = $this->db->value( 'SELECT MIN( slice ) FROM %i WHERE slice < %d', array( $this->tables->drafts, self::CUTS ) );
+		$last  = $this->db->value( 'SELECT content FROM %i WHERE slice = %d', array( $this->tables->drafts, self::SORTED ) );
+		$slice = $last === null
+			? $this->db->value( 'SELECT MIN( slice ) FROM %i WHERE slice < %d', array( $this->tables->drafts, self::SORTED ) )
+			: $this->db->value( 'SELECT MIN( slice ) FROM %i WHERE slice > %d AND slice < %d', array( $this->tables->drafts, (int) $last, self::SORTED ) );
 
 		if ( $slice === null ) {
 			$this->db->run( 'TRUNCATE TABLE %i', array( $this->tables->drafts ) );
+			$this->tables->finish_indexes();
+
+			if ( function_exists( 'wp_cache_set_last_changed' ) ) {
+				wp_cache_set_last_changed( WpdbIndex::CACHE_GROUP );
+			}
+
 			return false;
 		}
 
@@ -119,7 +149,10 @@ final class WpdbDraft implements Draft {
 					$this->finish_places( $contents );
 				}
 
-				$this->db->run( 'DELETE FROM %i WHERE slice = %d', array( $this->tables->drafts, (int) $slice ) );
+				$this->db->run(
+					'REPLACE INTO %i (slice, source, part, content) VALUES (%d, 0, 1, %s)',
+					array( $this->tables->drafts, self::SORTED, (string) (int) $slice )
+				);
 			}
 		);
 
@@ -201,7 +234,7 @@ final class WpdbDraft implements Draft {
 
 				if ( strlen( $contents[ $slice ] ) >= self::ROW ) {
 					$parts[ $slice ] = ( $parts[ $slice ] ?? 0 ) + 1;
-					yield array( $slice, $source, $parts[ $slice ], bin2hex( $contents[ $slice ] ) );
+					yield array( $slice, $source, $parts[ $slice ], $contents[ $slice ] );
 					unset( $contents[ $slice ] );
 				}
 			}
@@ -209,11 +242,11 @@ final class WpdbDraft implements Draft {
 			ksort( $contents );
 
 			foreach ( $contents as $slice => $content ) {
-				yield array( $slice, $source, 1 + ( $parts[ $slice ] ?? 0 ), bin2hex( $content ) );
+				yield array( $slice, $source, 1 + ( $parts[ $slice ] ?? 0 ), $content );
 			}
 		};
 
-		$this->db->insert( 'INSERT INTO %i (slice, source, part, content)', array( $this->tables->drafts ), '(%d,%d,%d,UNHEX(%s))', $rows() );
+		$this->db->insert( 'INSERT INTO %i (slice, source, part, content)', array( $this->tables->drafts ), '(%d,%d,%d,%b)', $rows() );
 	}
 
 	/**
@@ -222,7 +255,7 @@ final class WpdbDraft implements Draft {
 	private function finish_terms( int $slice, array $contents ): void {
 		$postings = array();
 
-		foreach ( $contents as $content ) {
+		foreach ( $contents as $i => $content ) {
 			for ( $at = 0, $end = strlen( $content ); $at < $end; ) {
 				$sizes = unpack( 'vterm/Vpostings', $content, $at );
 				$term  = substr( $content, $at + 6, $sizes['term'] );
@@ -231,26 +264,45 @@ final class WpdbDraft implements Draft {
 				$postings[ $term ] = ( $postings[ $term ] ?? '' ) . substr( $content, $at, $sizes['postings'] );
 				$at               += $sizes['postings'];
 			}
+
+			unset( $contents[ $i ] );
 		}
 
 		ksort( $postings, SORT_STRING );
 
-		$terms = function () use ( $postings ) {
+		$next_id  = 1 + (int) $this->db->value( 'SELECT COALESCE( MAX( id ), 0 ) FROM %i', array( $this->tables->terms ) );
+		$term_ids = array();
+
+		$terms = function () use ( $postings, &$next_id, &$term_ids ) {
 			foreach ( $postings as $term => $of_term ) {
-				yield array( (string) $term, $this->stemmer->stem( (string) $term ), self::count_posts( $of_term ) );
+				$word              = (string) $term;
+				$id                = $next_id++;
+				$term_ids[ $word ] = $id;
+				$prefix            = mb_substr( $word, 0, 2 );
+
+				yield array( $id, $word, $this->stemmer->stem( $word ), $prefix, self::count_posts( $of_term ) );
 			}
 		};
 
-		$places = function () use ( $postings ) {
-			foreach ( array_keys( $postings ) as $term ) {
-				foreach ( NearbyWords::places( (string) $term ) as $place ) {
-					yield array( self::PLACES + $place % self::PLACE_SLICES, "$place $term\n" );
+		$this->db->insert( 'INSERT INTO %i (id, term, stem, prefix, posts)', array( $this->tables->terms ), '(%d,%s,%s,%s,%d)', $terms() );
+		( new Blocks( $this->db, $this->tables->postings ) )->add( $postings );
+
+		$places = function () use ( $term_ids ) {
+			foreach ( $term_ids as $word => $id ) {
+				$buckets = NearbyWords::places( $word );
+
+				if ( ! $buckets ) {
+					continue;
+				}
+
+				$packed = NearbyWords::encode( $id, $word );
+
+				foreach ( $buckets as $place ) {
+					yield array( self::PLACES + $place % self::PLACE_SLICES, pack( 'VV', $place, $packed ) );
 				}
 			}
 		};
 
-		$this->db->insert( 'INSERT INTO %i (term, stem, posts)', array( $this->tables->terms ), '(%s,%s,%d)', $terms() );
-		( new Blocks( $this->db, $this->tables->postings ) )->add( $postings );
 		$this->write( $places(), $slice );
 	}
 
@@ -260,30 +312,46 @@ final class WpdbDraft implements Draft {
 	private function finish_places( array $contents ): void {
 		$places = array();
 
-		foreach ( $contents as $content ) {
-			foreach ( explode( "\n", rtrim( $content, "\n" ) ) as $line ) {
-				[ $place, $term ] = explode( ' ', $line, 2 );
-				$places[ $place ] = isset( $places[ $place ] ) ? "{$places[ $place ]} $term" : $term;
+		foreach ( $contents as $i => $content ) {
+			if ( $content !== '' ) {
+				$ints = unpack( 'V*', $content );
+
+				for ( $at = 1, $end = count( $ints ); $at < $end; $at += 2 ) {
+					$places[ $ints[ $at ] ][ $ints[ $at + 1 ] ] = true;
+				}
 			}
+
+			unset( $contents[ $i ] );
 		}
 
-		ksort( $places );
-		( new NearbyWords( $this->db, $this->tables->nearby ) )->save( $places );
+		ksort( $places, SORT_NUMERIC );
+		$packed = array();
+
+		foreach ( $places as $place => $entries ) {
+			$packed[ $place ] = pack( 'V*', ...array_keys( $entries ) );
+		}
+
+		( new NearbyWords( $this->db, $this->tables->nearby ) )->add( $packed );
 	}
 
 	private static function count_posts( string $postings ): int {
+		$length = strlen( $postings );
+
 		// Most terms are in one field of one post.
-		if ( strlen( $postings ) === PackedEntry::BYTES ) {
+		if ( $length === PackedEntry::BYTES ) {
 			return 1;
 		}
 
 		$posts = 0;
-		$last  = 0;
+		$last  = '';
 
-		foreach ( str_split( $postings, PackedEntry::BYTES ) as $posting ) {
-			$post_id = unpack( 'V', $posting )[1];
-			$posts  += $post_id === $last ? 0 : 1;
-			$last    = $post_id;
+		for ( $at = 0; $at < $length; $at += PackedEntry::BYTES ) {
+			$post_id = substr( $postings, $at, 4 );
+
+			if ( $post_id !== $last ) {
+				++$posts;
+				$last = $post_id;
+			}
 		}
 
 		return $posts;

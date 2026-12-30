@@ -2,6 +2,8 @@
 
 namespace FastSiteSearch\Searching\Domain;
 
+use InvalidArgumentException;
+
 /**
  * One thing that a post should have: a typed word, or a part of one such as the "wi" of "wi-fi". A post meets it in any
  * of its readings, and the best one counts.
@@ -12,7 +14,7 @@ final readonly class Clause {
 	private array $typical_terms;
 
 	/**
-	 * @param string                  $word     The word as it was typed.
+	 * @param string                  $word     The tokenized term, such as "wi" for "Wi-Fi".
 	 * @param non-empty-list<Reading> $readings None of them empty.
 	 * @param float                   $share    How much of a whole word it is.
 	 */
@@ -21,6 +23,10 @@ final readonly class Clause {
 		public array $readings,
 		public float $share = 1,
 	) {
+		if ( ! $readings ) {
+			throw new InvalidArgumentException( 'A clause needs at least one reading.' );
+		}
+
 		$certain = array_replace( ...array_map( fn ( Reading $reading ) => $reading->certain_terms(), $readings ) );
 
 		// A guess may be a very common word, and tells nothing about the one that was typed.
@@ -51,6 +57,15 @@ final readonly class Clause {
 	 */
 	public function terms(): array {
 		return array_map( strval( ... ), array_keys( $this->all_terms() ) );
+	}
+
+	/**
+	 * @return list<string> What was probably meant, when the word is misspelled.
+	 */
+	public function corrections(): array {
+		$guesses = array_replace( ...array_map( fn ( Reading $reading ) => $reading->corrections(), $this->readings ) );
+
+		return count( $guesses ) === count( $this->all_terms() ) ? array_map( strval( ... ), array_keys( $guesses ) ) : array();
 	}
 
 	/**

@@ -1,0 +1,202 @@
+/**
+ * How the index is doing, at the top of the settings page. While the page is open, it goes on with the work.
+ */
+( function ( app ) {
+	const { __, _n, sprintf } = wp.i18n;
+	const { Spring } = app.motion;
+	const { say, number, safeUrl } = app.text;
+	const page = document.getElementById( 'fast-site-search' );
+	const find = ( selector, within = page ) => within.querySelector( selector );
+	const pause = ( ms ) => new Promise( ( done ) => setTimeout( done, ms ) );
+
+	/**
+	 * @param {Object}   options
+	 * @param {Function} options.ask     Asks the server.
+	 * @param {Object}   options.start   What the page came with.
+	 * @param {Function} options.isReady Is called whenever there is a new index.
+	 */
+	app.status = ( { ask, start, isReady } ) => {
+		const line = find( '[data-status]' );
+		const more = find( '[data-status-more]' );
+		const progress = find( '[data-progress]' );
+		const rebuildButton = find( '[data-rebuild]' );
+		const failures = find( '[data-failures]' );
+		// The server tells every two seconds or so how far it is. In between, the line goes on.
+		const done = new Spring( 0, ( value ) => ( progress.value = value ), { response: 2.4, isOwn: true } );
+
+		let status = start.status;
+		let since = null;
+		let epoch = 0;
+
+		/** From how fast it has been so far. */
+		const timeLeft = ( { read, expected } ) => {
+			since ??= { read, time: performance.now() };
+
+			const speed = ( read - since.read ) / ( performance.now() - since.time );
+			const minutes = ( expected - read ) / speed / 60000;
+
+			if ( ! ( performance.now() - since.time > 4000 && speed > 0 ) || minutes < 0 ) {
+				return '';
+			}
+
+			return minutes < 1
+				? __( 'Less than a minute left.', 'fast-site-search' )
+				/* translators: %s: number of minutes */
+				: sprintf( _n( 'About %s minute left.', 'About %s minutes left.', Math.round( minutes ), 'fast-site-search' ), number.format( Math.round( minutes ) ) );
+		};
+
+		/** What is read out when it changes, and what is only there to be seen because it changes all the time. */
+		const textsFor = ( now ) => {
+			if ( now.held_up ) {
+				return [ __( 'The new index has to wait, because too many items could not be read.', 'fast-site-search' ) ];
+			}
+
+			if ( now.stage === 'reading' ) {
+				return [
+					__( 'Building the index.', 'fast-site-search' ),
+					/* translators: 1: number of posts, pages and so on, 2: how many there are */
+					sprintf( __( '%1$s of %2$s items read.', 'fast-site-search' ), number.format( now.read ), number.format( Math.max( now.read, now.expected ) ) ),
+					timeLeft( now ),
+				];
+			}
+
+			if ( now.stage ) {
+				return [ __( 'Building the index: sorting the words.', 'fast-site-search' ) ];
+			}
+
+			if ( ! now.searchable ) {
+				return [ __( 'The first index is about to be built.', 'fast-site-search' ) ];
+			}
+
+			return [
+				now.waiting
+					/* translators: %s: number of posts, pages and so on that have changed */
+					? sprintf( _n( '%s change is waiting.', '%s changes are waiting.', now.waiting, 'fast-site-search' ), number.format( now.waiting ) )
+					: __( 'The index is up to date.', 'fast-site-search' ),
+				/* translators: %s: number of posts, pages and so on */
+				sprintf( _n( '%s item in it.', '%s items in it.', now.posts, 'fast-site-search' ), number.format( now.posts ) ),
+			];
+		};
+
+		const drawFailures = ( now ) => {
+			failures.hidden = ! now.failures.length;
+			failures.open ||= now.held_up;
+
+			if ( now.failures.length ) {
+				find( 'summary', failures ).textContent = __( 'Some items could not be read. They are tried again within the hour.', 'fast-site-search' );
+				find( 'ul', failures ).replaceChildren( ...now.failures.map( ( failure ) => {
+					const item = document.createElement( 'li' );
+					const href = safeUrl( failure.url );
+					const link = document.createElement( href ? 'a' : 'span' );
+
+					link.textContent = failure.title;
+					if ( href ) {
+						link.href = href;
+					}
+					item.append( link, ` ${ failure.reason }` );
+
+					return item;
+				} ) );
+			}
+		};
+
+		const draw = ( now, fromPoll = false ) => {
+			if ( ! fromPoll ) {
+				epoch++;
+			}
+
+			const isBuilding = Boolean( now.stage ) && ! now.held_up;
+			const isNew = now.searchable && ( ! status.searchable || ( status.stage && ! now.stage ) );
+
+			if ( now.stage === 'reading' && since && now.read < since.read ) {
+				since = null;
+			}
+
+			const [ heard, ...seen ] = textsFor( now );
+
+			if ( now.stage || ! now.searchable ) {
+				seen.push( now.searchable
+					? __( 'Visitors search the previous one until then.', 'fast-site-search' )
+					: __( 'WordPress answers searches until then.', 'fast-site-search' ) );
+			}
+
+			status = now;
+			line.parentElement.dataset.state = now.stage || ! now.searchable ? 'waiting' : 'ready';
+			say( line, heard );
+			say( more, seen.filter( Boolean ).join( ' ' ) );
+
+			progress.hidden = ! isBuilding;
+			progress.max = Math.max( 1, now.expected );
+			rebuildButton.disabled = isBuilding;
+
+			if ( now.stage === 'reading' ) {
+				now.read < done.value ? done.set( now.read ) : done.to( now.read );
+			} else {
+				done.stop();
+				since = null;
+				progress.removeAttribute( 'value' );
+			}
+
+			drawFailures( now );
+			isNew && isReady();
+		};
+
+		let isFollowing = false;
+
+		/** Goes on with the work as long as there is some and somebody is looking. */
+		const follow = async () => {
+			if ( isFollowing ) {
+				return;
+			}
+
+			isFollowing = true;
+
+			while ( ! status.held_up && ( status.stage || status.waiting || ! status.searchable ) ) {
+				while ( document.hidden ) {
+					await new Promise( ( seen ) => document.addEventListener( 'visibilitychange', seen, { once: true } ) );
+				}
+
+				const myEpoch = epoch;
+
+				try {
+					const before = JSON.stringify( status );
+					const next = await ask( 'index/work', { method: 'POST' } );
+
+					// A save or manual rebuild superseded this poll while it was in flight.
+					if ( myEpoch !== epoch ) {
+						continue;
+					}
+
+					draw( next, true );
+					// If nothing has changed, another process is at it.
+					await pause( before === JSON.stringify( status ) ? 2000 : 0 );
+				} catch ( error ) {
+					const code = error?.data?.status;
+
+					if ( code === 401 || code === 403 ) {
+						say( line, error.message );
+						break;
+					}
+
+					await pause( 10000 );
+				}
+			}
+
+			isFollowing = false;
+		};
+
+		rebuildButton.addEventListener( 'click', async () => {
+			rebuildButton.disabled = true;
+
+			try {
+				draw( await ask( 'index/rebuild', { method: 'POST' } ) );
+				follow();
+			} catch ( error ) {
+				say( line, error.message );
+				rebuildButton.disabled = false;
+			}
+		} );
+
+		return { draw, follow, now: () => status };
+	};
+}( window.fastSiteSearch ??= {} ) );

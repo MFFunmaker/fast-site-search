@@ -59,6 +59,9 @@ final readonly class Tokenizer {
 	/** @var array<string, string> Regular expressions and what to put in place of what they find. */
 	private array $rules;
 
+	/** @var array<string, string> Faster non-Unicode rules for pure ASCII text. */
+	private array $ascii_rules;
+
 	public function __construct(
 		private AccentFolder $accents,
 		string $locale = 'en_US',
@@ -68,10 +71,17 @@ final readonly class Tokenizer {
 		$this->rules = array(
 			...( $elisions ? array( "/(?<![\p{L}\p{N}])(?:$elisions)['’ʼ](?=\p{L})/u" => ' ' ) : array() ),
 			// "Browning's" is "browning", and "don't" is "dont".
-			"/['’ʼ]s\b/u"                 => '',
-			"/(?<=\p{L})['’ʼ](?=\p{L})/u" => '',
+			"/(?<=[\p{L}\p{N}])['’ʼ]s\b/u" => '',
+			"/(?<=\p{L})['’ʼ](?=\p{L})/u"  => '',
 			// "1,500" is "1500".
-			'/(?<=\d),(?=\d{3}(?!\d))/'   => '',
+			'/(?<=\d),(?=\d{3}(?!\d))/'    => '',
+		);
+
+		$this->ascii_rules = array(
+			...( $elisions ? array( "/(?<![a-z0-9])(?:$elisions)'(?=[a-z])/" => ' ' ) : array() ),
+			"/(?<=[a-z0-9])'s\b/"       => '',
+			"/(?<=[a-z])'(?=[a-z])/"    => '',
+			'/(?<=\d),(?=\d{3}(?!\d))/' => '',
 		);
 	}
 
@@ -91,13 +101,16 @@ final readonly class Tokenizer {
 
 		foreach ( $this->written_words( $text ) as $written ) {
 			// Most words are like this, and need no more work.
-			if ( ! preg_match( '/[^a-z0-9]/', $written ) ) {
-				$groups = array( new Word( array( $written ) ) );
-			} else {
-				$groups = $this->split( $written, false );
+			if ( strspn( $written, 'abcdefghijklmnopqrstuvwxyz0123456789' ) === strlen( $written ) ) {
+				if ( strlen( $written ) <= self::LONGEST ) {
+					$counts[ $written ] = ( $counts[ $written ] ?? 0 ) + 1;
+					++$length;
+				}
+
+				continue;
 			}
 
-			foreach ( $groups as $word ) {
+			foreach ( $this->split( $written, false ) as $word ) {
 				foreach ( $word->terms as $term ) {
 					if ( $this->is_word_length( $term ) ) {
 						$counts[ $term ] = ( $counts[ $term ] ?? 0 ) + 1;
@@ -124,9 +137,16 @@ final readonly class Tokenizer {
 
 		foreach ( $this->written_words( $text ) as $written ) {
 			foreach ( $this->split( $written, true ) as $word ) {
-				if ( ! array_filter( $word->terms, fn ( string $term ) => ! $this->is_word_length( $term ) ) ) {
-					$words[] = $word;
+				$terms = array_values( array_filter( $word->terms, $this->is_word_length( ... ) ) );
+
+				if ( ! $terms ) {
+					continue;
 				}
+
+				$whole   = $word->whole !== null && $this->is_word_length( $word->whole ) ? $word->whole : null;
+				$words[] = $terms === $word->terms && $whole === $word->whole
+					? $word
+					: new Word( $terms, $whole, $word->is_number && $whole !== null, $word->is_start );
 			}
 		}
 
@@ -137,13 +157,27 @@ final readonly class Tokenizer {
 	 * @return list<string> Letters and digits, with single - _ . / between them.
 	 */
 	private function written_words( string $text ): array {
-		$text = mb_strtolower( $this->accents->fold( mb_scrub( $text ) ) );
+		if ( ! preg_match( '/[\x80-\xFF]/', $text ) ) {
+			$text = strtolower( $text );
 
-		if ( preg_match( '/[^\x00-\x7F]/', $text ) ) {
-			$text = strtr( preg_replace( self::UNWRITTEN, '', $text ), self::SAME_LETTERS );
+			if ( strpbrk( $text, "'," ) !== false ) {
+				$text = preg_replace( array_keys( $this->ascii_rules ), array_values( $this->ascii_rules ), $text ) ?? $text;
+			}
+
+			preg_match_all( '~[a-z0-9]+(?:[-_./][a-z0-9]+)*~', $text, $matches );
+
+			return $matches[0];
 		}
 
-		$text = preg_replace( array_keys( $this->rules ), array_values( $this->rules ), $text );
+		$text = mb_strtolower( $this->accents->fold( mb_scrub( $text ) ) );
+
+		if ( preg_match( '/[\x80-\xFF]/', $text ) ) {
+			$text = strtr( preg_replace( self::UNWRITTEN, '', $text ) ?? $text, self::SAME_LETTERS );
+		}
+
+		if ( strpbrk( $text, "'’ʼ," ) !== false ) {
+			$text = preg_replace( array_keys( $this->rules ), array_values( $this->rules ), $text ) ?? $text;
+		}
 
 		preg_match_all( '~[\p{L}\p{N}\p{M}]+(?:[-_./][\p{L}\p{N}\p{M}]+)*~u', $text, $matches );
 
@@ -162,7 +196,7 @@ final readonly class Tokenizer {
 		}
 
 		$is_one_word = count( $parts ) > 1 && count( $parts ) <= self::MOST_PARTS && count( $words ) === count( $parts )
-			&& ! preg_match( '/[' . self::UNSPACED . ']/u', $written );
+			&& ! preg_match( '~[./]|[' . self::UNSPACED . ']~u', $written );
 
 		if ( ! $is_one_word ) {
 			return $words;

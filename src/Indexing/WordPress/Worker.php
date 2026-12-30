@@ -9,6 +9,7 @@ use FastSiteSearch\Indexing\Application\KeepIndex;
 use FastSiteSearch\Indexing\Application\RebuildIndex;
 use FastSiteSearch\Indexing\Domain\Blueprint;
 use FastSiteSearch\Indexing\Domain\DamagedIndex;
+use FastSiteSearch\Shared\Infrastructure\DatabaseError;
 use FastSiteSearch\Shared\Infrastructure\Lock;
 use Throwable;
 
@@ -52,7 +53,7 @@ final readonly class Worker {
 	) {}
 
 	public function boot(): void {
-		add_action( self::WORK, fn () => $this->attempt( $this->keep( ... ) ) );
+		add_action( self::WORK, fn () => $this->work() );
 		add_action( self::CHECK, fn () => $this->attempt( $this->check( ... ) ) );
 		// This is all that a visitor's request does, also on a new site of a network. The event does the rest.
 		add_action( 'init', $this->schedule_checks( ... ) );
@@ -76,9 +77,15 @@ final readonly class Worker {
 		$this->attempt(
 			function () use ( $post_ids ): void {
 				$index_changes = ( $this->index_changes )();
-				$end           = microtime( true ) + self::AFTER_RESPONSE;
 
-				foreach ( $index_changes ? array_chunk( $post_ids, 50 ) : array() as $chunk ) {
+				if ( ! $index_changes ) {
+					$this->continue_later();
+					return;
+				}
+
+				$end = microtime( true ) + self::AFTER_RESPONSE;
+
+				foreach ( array_chunk( $post_ids, 50 ) as $chunk ) {
 					if ( microtime( true ) >= $end ) {
 						$this->continue_later();
 						return;
@@ -100,10 +107,19 @@ final readonly class Worker {
 	public function rebuild( Closure $report ): bool {
 		return $this->alone(
 			function () use ( $report ): void {
-				( $this->rebuild_index )()( ( $this->wanted )() );
+				$wanted  = ( $this->wanted )();
+				$lock    = ( $this->lock )();
+				$renewed = microtime( true );
+
+				( $this->rebuild_index )()( $wanted );
 				( $this->keep_index )()(
-					( $this->wanted )(),
-					function () use ( $report ): bool {
+					$wanted,
+					function () use ( $report, $lock, &$renewed ): bool {
+						if ( microtime( true ) - $renewed >= 60 ) {
+							$lock->renew();
+							$renewed = microtime( true );
+						}
+
 						$this->free_memory();
 						$report();
 
@@ -112,6 +128,27 @@ final readonly class Worker {
 				);
 			}
 		);
+	}
+
+	/**
+	 * Has a new index made in the background.
+	 *
+	 * @return bool False when another process is at work.
+	 */
+	public function start_over(): bool {
+		$has_started = $this->alone( fn () => ( $this->rebuild_index )()( ( $this->wanted )() ) );
+		$this->continue_later();
+
+		return $has_started;
+	}
+
+	/**
+	 * Does some of the work that waits.
+	 *
+	 * @param float $seconds About how long.
+	 */
+	public function work( float $seconds = self::AT_ONCE ): void {
+		$this->attempt( fn () => $this->keep( $seconds ) );
 	}
 
 	public function unschedule(): void {
@@ -125,10 +162,10 @@ final readonly class Worker {
 		}
 	}
 
-	private function keep(): void {
+	private function keep( float $seconds = self::AT_ONCE ): void {
 		// Servers often stop PHP after 30 seconds.
 		$limit = (int) ini_get( 'max_execution_time' );
-		$end   = microtime( true ) + ( $limit > 0 ? min( self::AT_ONCE, $limit / 2 ) : self::AT_ONCE );
+		$end   = microtime( true ) + ( $limit > 0 ? min( $seconds, $limit / 2 ) : $seconds );
 		$done  = ( $this->keep_index )()(
 			( $this->wanted )(),
 			function () use ( $end ): bool {
@@ -191,7 +228,10 @@ final readonly class Worker {
 			( $this->rebuild_index )()( ( $this->wanted )() );
 			throw $error;
 		} finally {
-			$lock->release();
+			try {
+				$lock->release();
+			} catch ( DatabaseError ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- The lock expires on its own, and the first error says more.
+			}
 		}
 
 		return true;

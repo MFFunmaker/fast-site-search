@@ -1,6 +1,6 @@
 # Fast Site Search: design
 
-`Language`, `Indexing` and `Searching` are built. `Insights` (statistics) and a settings screen are not.
+`Language`, `Indexing`, `Searching` and `Administration` are built. `Insights` (statistics) is not.
 
 ## Goal
 
@@ -64,6 +64,7 @@ The first index of them takes about 135 seconds and 420 MB. For 57,638 posts it 
 | `Language` | Turns text into terms, the same way for posts and for searches | Word, term, stem, tokenizer, analysis |
 | `Indexing` | Keeps an index equal to what the site's visitors may read | Document, field, corpus, blueprint, generation, stage, change, failure |
 | `Searching` | Ranks posts for what somebody typed | Phrase, clause, reading, closeness, engine, weight, requirement, eligibility, ranking |
+| `Administration` | Lets an owner set the search and see what that does | Setting, status, preview, in the words of WordPress: categories, pages, products |
 | `Insights` (later) | Shows owners what visitors look for and don't find | Search record |
 
 How they relate, from upstream to downstream:
@@ -71,9 +72,10 @@ How they relate, from upstream to downstream:
 | Upstream | Downstream | Relationship |
 |---|---|---|
 | WordPress | `Indexing` | Anticorruption layer. `Infrastructure` turns posts, terms and custom fields into documents, and what the site has registered into a corpus. |
-| `Language` | `Indexing`, `Searching` | Shared kernel. Both must cut words in exactly the same way, or nothing is found. It is small and pure, and each index remembers which analysis it was made with. |
-| `Indexing` | `Searching` | Customer and supplier, through one published contract: `Indexing\Application\Contracts\IndexReader`. Names of fields, such as `meta:_sku`, are part of it. How the index is stored is not. |
+| `Language` | `Indexing`, `Searching` | Shared kernel. Both must cut words and budget typo edits (`Typos`) in exactly the same way, or nothing is found. It is small and pure, and each index remembers which analysis it was made with. |
+| `Indexing` | `Searching` | Customer and supplier, through published contracts: `Indexing\Application\Contracts\IndexReader` and `Field` (names such as `title` and `meta:_sku`). How the index is stored is not part of it. |
 | WordPress | `Searching` | Conformist. A search is whatever `WP_Query` says it is, and its conditions are taken as they are written. |
+| `Indexing`, `Searching` | `Administration` | Customer and supplier, through two contracts: `IndexManagement` and `SearchTuning`. `Administration\Domain` holds only the rules for classifying and warning about custom fields (`CustomField`, `ValueKind`). |
 | `Searching` | `Insights` | Published events, once `Insights` exists. |
 
 `Searching` has ports of its own, `Dictionary`, `Occurrences` and `Eligibility`. Their adapters translate the contract into
@@ -92,6 +94,9 @@ to one a term is something that a document holds, to the other something that a 
 - **`Interpreter`, `Requirement`, `Relevance` and `Spelling`** hold the rules of `Searching`. Ranking is plain PHP that needs no
   database, so it is tested by itself.
 - **`Corpus`** says what is indexed. Reading posts and deciding whether the index can answer a search both go by it.
+- **`Tuning` and `Selection`** are what an owner has set: the first belongs to `Searching` and works at once, the second to
+  `Indexing` and needs a new index. Both keep only what differs from the defaults, so better defaults and post types that
+  come later reach every site.
 - Domain and Application are pure PHP. `tests/ArchitectureTest.php` reads every file and fails when a layer or a context uses
   what it must not, even through an import, a callable or a function's name as text.
 
@@ -214,16 +219,67 @@ About 80 % of misspellings are one wrong, missing, extra or swapped letter [3]. 
 one letter out of each at most leaves the same text. `nearby` lists all terms by what is left of them, so finding those near a
 word is a few lookups by key [4]. PHP then orders them by edit distance, and by how common they are.
 
+The word that was probably meant then stands for its other forms too, as if it had been typed right: "jaket" finds "jackets".
+Without that, a typo cost more than it had to. With one made-up typo in each search, nDCG@10 went from .303 to .308 on
+nfcorpus (p = .002), from .673 to .677 on scifact (p = .05) and from .556 to .559 on trec-covid (p = .34, so within chance).
+It takes about 1 ms more for each misspelled word on the 171,332 posts of trec-covid, which the table above doesn't have yet.
+
 One mistake is looked for in words of four to seven letters, up to two in longer ones, and none in words with digits. Compared
 with the trigrams of the first version, this finds the word that was meant for 81 % of made-up typos in words of four or five
 letters instead of 74 %, and as many in longer words, two to four times as fast. It takes 242 MB instead of 181.
 
+## The settings page
+
+An owner can't know whether a title should count 5 or 6. They can see which of two results belongs at the top. So the page
+shows the results of their own site next to the controls, and a control changes them while it is dragged.
+
+- **The preview is the real search.** It runs the same code with other settings, filters of other plugins included, and
+  compares the places with those that visitors get now. `Findings` collects what speaks for each post by field, and the
+  settings page lists the fields that counted most first. On the 171,332 posts of trec-covid the server needs 11 ms for
+  that in the median of nine searches, and up to 45 for very common words.
+- **The browser ranks by itself while a slider moves.** Asking the server for each step showed 11 orders in a whole drag, and
+  fewer when it is far away. So after each answer the page asks for the *evidence* too: the amounts that go into the formula,
+  for all posts found if they are few, or else for the best ones as things are and with each weight at its highest and at 0
+  (`FindContenders`). `ranking.js` puts them into the same formula as `Relevance`, 2 ms after a step. On trec-covid the
+  evidence takes up to 35 KB and, in the median of 16 searches, 80 ms, but nobody waits for it.
+- **The server has the last word.** It is asked again after each change, one question at a time and always about the latest
+  settings, so an old answer never comes after a new one. Without the evidence, or when another plugin's filter changes the
+  weights too, the page waits for the server.
+- **Both rank alike,** which is tested. `tests/Searching/BrowserRankingTest.php` writes what the server says about many
+  searches and weights to `tests/scripts/rankings.json`, and `ranking.test.js` compares the browser with it. That found a case
+  where they differed: with fewer than 30 posts that have all the words, those with only some of them follow, and the browser
+  didn't know these. Now `Breadth` says how far a search goes, and the preview says whether it has all posts (`has_all`).
+- **The custom fields are shown with what is in them,** not as the names in the database. `ValueKind` tells texts and codes
+  from numbers, dates and data that nobody searches for, `FieldNames` finds what people call a field, and each one says
+  which search would find something with it. Private ones are marked, because everybody can search what is indexed.
+- **Motion shows where something went,** and nothing else. Results slide to their new place on springs that can change course at
+  any moment. What the keyboard does is there at once, and with less motion asked for, everything is.
+- **What opens or closes really gets higher or lower,** a little in each frame (`Fold` in `motion.js`). Before, the page changed at
+  once and then only looked as if things were still on their way, so texts lay over each other for a tenth of a second and
+  buttons hung out of their cards. Moving the page itself costs a layout per frame, but no frame is lost by it. CSS can't do
+  this alone yet: `interpolate-size` is missing in Firefox and Safari. A row that is closing is marked with `data-leaving`: it
+  can't be used any more, is no part of the settings, and comes back from where it is when somebody undoes it.
+- **Each control is the browser's own underneath:** the sliders are `input type="range"`, so keyboards, screen readers and touch
+  work as everywhere. What only the eye gets from the moving results is also said: which result is first now, and how far each
+  one moved. There are no shortcuts of a single letter (WCAG 2.1.4), and Ctrl+S, Ctrl+Z and Ctrl+Shift+Z do what they always do.
+- **Nothing is saved by itself.** Visitors keep their results until the owner saves. Until then each change can be undone, and so
+  can discarding all of them.
+- **The page works on the index while it is open,** two seconds per request, and shows how far it is. So an index gets
+  ready on a site where WP-Cron doesn't run.
+- **It says what is true.** When too many posts failed, a new index is not used, and the page names them with the reason
+  instead of showing progress that will never end.
+- **Other requests don't pay for it.** The page is registered only in the admin, its routes don't read anything until one of
+  them is called, and only `manage_options` gets an answer.
+- **It is plain PHP, one stylesheet and a few small scripts,** without a build step or a framework. Each script does one thing,
+  and they share only `window.fastSiteSearch`.
+
 ## Tests
 
-- `tests/Language`, `tests/Indexing`, `tests/Searching`: rules, without WordPress or a database.
+- `tests/Language`, `tests/Indexing`, `tests/Searching`, `tests/Administration`: rules, without WordPress or a database.
 - `tests/WordPress`: a real site. These compare results with WordPress's own, break the connection in the middle of a
-  transaction, let two processes compete, and change posts while an index is being made. CI runs them on MySQL 5.7 and 8.0
-  and MariaDB 10.11, on WordPress 6.5 and the latest, and on a network.
+  transaction, let two processes compete, change posts while an index is being made, and use the settings page's routes as
+  each kind of user. CI runs them on MySQL 5.7 and 8.0 and MariaDB 10.11, on WordPress 6.5 and the latest, and on a network.
+- `tests/scripts`: the ranking in the browser, with Node.js and nothing else.
 
 ## Free and paid
 
@@ -231,7 +287,8 @@ Decided 2026-12-28: this plugin is free and complete. wordpress.org does not all
 
 A separate add-on, sold elsewhere as a low-priced yearly subscription, connects it to other plugins: WooCommerce, FacetWP and
 more. The add-on uses only this plugin's public interface, which is its [filters and actions](../README.md#hooks). Whatever the
-add-on needs from the core becomes a documented filter that anyone can use.
+add-on needs from the core becomes a documented filter that anyone can use. As a built-in default so shops work out of the
+box, core indexes `_sku`, weighs `meta:_sku` at 5, and lists the SKU slider when a `product` post type exists.
 
 ## Later
 
