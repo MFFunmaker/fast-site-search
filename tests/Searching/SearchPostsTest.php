@@ -1,11 +1,11 @@
 <?php
 
-use FastSiteSearch\Searching\Application\SearchPosts;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Ranking;
-use FastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Application\SearchPosts;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
 use Tests\Fakes\SmallLibrary;
 use Tests\Fakes\SomePosts;
 

@@ -5,10 +5,10 @@
  * scripts/rankings.json. This checks that the file is right, and scripts/ranking.test.js that the browser says the same.
  */
 
-use FastSiteSearch\Searching\Application\FindContenders;
-use FastSiteSearch\Searching\Application\PreviewSearch;
-use FastSiteSearch\Searching\Application\SearchPosts;
-use FastSiteSearch\Searching\Domain\PostsOfTypes;
+use IkesFastSiteSearch\Searching\Application\FindContenders;
+use IkesFastSiteSearch\Searching\Application\PreviewSearch;
+use IkesFastSiteSearch\Searching\Application\SearchPosts;
+use IkesFastSiteSearch\Searching\Domain\PostsOfTypes;
 use Tests\Fakes\SmallLibrary;
 
 /**

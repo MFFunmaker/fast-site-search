@@ -1,13 +1,13 @@
 <?php
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexDescription;
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
-use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Plugin;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexDescription;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Plugin;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 
 /**
  * An empty site with an empty index that is ready.
@@ -21,12 +21,12 @@ function empty_site(): void {
 
 	$wpdb->query( "DELETE t, x FROM $wpdb->terms t JOIN $wpdb->term_taxonomy x USING ( term_id ) WHERE t.slug <> 'uncategorized'" );
 	$wpdb->query( "DELETE FROM $wpdb->users WHERE user_login <> 'admin'" );
-	// A test that failed may still have it.
-	$wpdb->query( "DELETE FROM $wpdb->options WHERE option_name = 'fast_site_search_lock'" );
+	// A test that failed may still have these.
+	$wpdb->query( "DELETE FROM $wpdb->options WHERE option_name = 'ikes_fast_site_search_lock' OR option_name LIKE 'ikes\\_fast\\_site\\_search\\_printing%'" );
 	wp_cache_flush();
 	wp_set_current_user( 0 );
 	_set_cron_array( array() );
-	array_map( delete_option( ... ), array( 'fast_site_search_tuning', 'fast_site_search_selection' ) );
+	array_map( delete_option( ... ), array( 'ikes_fast_site_search_tuning', 'ikes_fast_site_search_selection' ) );
 	new_request();
 	check_everything();
 
@@ -47,7 +47,7 @@ function empty_site(): void {
  */
 function new_request(): void {
 	take_plugin_away();
-	( new Plugin() )->boot( WP_PLUGIN_DIR . '/fast-site-search/fast-site-search.php' );
+	( new Plugin() )->boot( WP_PLUGIN_DIR . '/ikes-fast-site-search/ikes-fast-site-search.php' );
 }
 
 /**
@@ -57,7 +57,7 @@ function take_plugin_away(): void {
 	foreach ( $GLOBALS['wp_filter'] as $hook => $listeners ) {
 		foreach ( $listeners->callbacks as $priority => $callbacks ) {
 			foreach ( array_column( $callbacks, 'function' ) as $callback ) {
-				if ( $callback instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback ) )->getClosureScopeClass()?->getName(), 'FastSiteSearch\\' ) ) {
+				if ( $callback instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback ) )->getClosureScopeClass()?->getName(), 'IkesFastSiteSearch\\' ) ) {
 					remove_filter( $hook, $callback, $priority );
 				}
 			}
@@ -77,10 +77,25 @@ function end_request(): void {
  * The work that was left for the background, in a request of its own.
  */
 function background_work(): void {
-	expect( wp_next_scheduled( 'fast_site_search_work' ) )->not->toBeFalse();
-	wp_clear_scheduled_hook( 'fast_site_search_work' );
+	expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->not->toBeFalse();
+	wp_clear_scheduled_hook( 'ikes_fast_site_search_work' );
 	new_request();
-	do_action( 'fast_site_search_work' );
+	do_action( 'ikes_fast_site_search_work' );
+}
+
+/**
+ * Runs the events that are due, as WP-Cron does, each in a request of its own.
+ */
+function run_events(): void {
+	foreach ( _get_cron_array() as $time => $hooks ) {
+		foreach ( $time > time() ? array() : $hooks as $hook => $events ) {
+			foreach ( str_starts_with( $hook, 'ikes_fast_site_search' ) && $hook !== 'ikes_fast_site_search_check' ? $events : array() as $event ) {
+				wp_unschedule_event( $time, $hook, $event['args'] );
+				new_request();
+				do_action_ref_array( $hook, $event['args'] );
+			}
+		}
+	}
 }
 
 /**
@@ -88,14 +103,14 @@ function background_work(): void {
  */
 function hourly_check(): void {
 	new_request();
-	do_action( 'fast_site_search_check' );
+	do_action( 'ikes_fast_site_search_check' );
 }
 
 /**
  * What happens once a day: every post is compared with the index.
  */
 function check_everything(): void {
-	delete_option( 'fast_site_search_checked' );
+	delete_option( 'ikes_fast_site_search_checked' );
 	hourly_check();
 }
 
@@ -109,10 +124,19 @@ function index(): IndexDescription {
 }
 
 /**
+ * Notes that a post has ended PHP when it was printed.
+ *
+ * @param string $name Of the block or shortcode that did it.
+ */
+function give_up_on( int $post_id, string $name = 'map' ): void {
+	WpdbStorage::printing( new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb'] )->give_up( $post_id, "[$name]: No such key", $name );
+}
+
+/**
  * The lock that whoever works on the index has to have.
  */
 function index_lock( ?Database $db = null ): Lock {
-	return new Lock( $db ?? new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb']->options, 'fast_site_search_lock' );
+	return new Lock( $db ?? new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb']->options, 'ikes_fast_site_search_lock' );
 }
 
 /**
@@ -124,6 +148,21 @@ function another_connection(): wpdb {
 	$wpdb->set_blog_id( get_current_blog_id() );
 
 	return $wpdb;
+}
+
+/**
+ * Somebody else asks WordPress for an event in an hour. This process doesn't hear of that.
+ */
+function ask_elsewhere_for_event( wpdb $wpdb, string $hook ): void {
+	$events = unserialize( $wpdb->get_var( "SELECT option_value FROM $wpdb->options WHERE option_name = 'cron'" ) );
+
+	$events[ time() + HOUR_IN_SECONDS ][ $hook ][ md5( serialize( array() ) ) ] = array( 'schedule' => false, 'args' => array() );
+	$wpdb->update( $wpdb->options, array( 'option_value' => serialize( $events ) ), array( 'option_name' => 'cron' ) );
+
+	// Redis belongs to all requests, so whoever changes an option says so there.
+	if ( wp_using_ext_object_cache() ) {
+		( new WP_Object_Cache() )->delete( 'alloptions', 'options' );
+	}
 }
 
 /**
@@ -248,7 +287,7 @@ function found( string $search, array $more = array() ): array {
  * @return T
  */
 function by_wordpress( Closure $work ): mixed {
-	return with_filter( 'fast_site_search_answers', '__return_false', $work );
+	return with_filter( 'ikes_fast_site_search_answers', '__return_false', $work );
 }
 
 /**
@@ -265,7 +304,7 @@ function is_answered( array $query ): bool {
 	$is_answered = false;
 
 	with_filter(
-		'fast_site_search_answers',
+		'ikes_fast_site_search_answers',
 		function ( bool $answers ) use ( &$is_answered ) {
 			return $is_answered = $answers;
 		},
@@ -282,7 +321,7 @@ function is_answered( array $query ): bool {
 function own_statements( Closure $work ): array {
 	$statements = array();
 	$listen     = function ( string $sql ) use ( &$statements ) {
-		if ( str_contains( $sql, 'fast_site_search' ) ) {
+		if ( str_contains( $sql, 'ikes_fast_site_search' ) ) {
 			$statements[] = $sql;
 		}
 

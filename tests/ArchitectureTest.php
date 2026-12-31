@@ -8,7 +8,7 @@
 
 use Tests\Fakes\UsedNames;
 
-const ROOT = 'FastSiteSearch\\';
+const ROOT = 'IkesFastSiteSearch\\';
 
 /** What each layer may know of its own context. */
 const LAYERS = array(
@@ -89,7 +89,7 @@ it( 'keeps layers and contexts apart', function () {
 } );
 
 it( 'notices what an inner layer must not use', function ( string $code, string $name ) {
-	$code = "<?php\nnamespace FastSiteSearch\\Searching\\Domain;\n$code";
+	$code = "<?php\nnamespace IkesFastSiteSearch\\Searching\\Domain;\n$code";
 
 	expect( forbidden_uses( 'Searching/Domain/Any.php', $code ) )->toBe( array( $name ) );
 } )->with( array(
@@ -102,7 +102,7 @@ it( 'notices what an inner layer must not use', function ( string $code, string 
 	'the same, through leading backslash' => array( '\array_map( \'get_post\', $ids );', 'get_post' ),
 	'the same, through an aliased caller' => array( "use function array_map as m;\nm( 'get_post', \$ids );", 'get_post' ),
 	'a class in an array callable'        => array( 'call_user_func( array( \'WP_Query\', \'x\' ) );', 'WP_Query' ),
-	'a WordPress translation function'    => array( '__( \'Oak\', \'fast-site-search\' );', '__' ),
+	'a WordPress translation function'    => array( '__( \'Oak\', \'ikes-fast-site-search\' );', '__' ),
 	'asking whether it exists'            => array( 'if ( function_exists( "get_post" ) ) {}', 'get_post' ),
 	'a class'                             => array( '$q = new \WP_Query();', 'WP_Query' ),
 	'a class, imported'                   => array( "use WP_Query;\n", 'WP_Query' ),
@@ -114,21 +114,21 @@ it( 'notices what an inner layer must not use', function ( string $code, string 
 	'all global variables'                => array( '$db = $GLOBALS["wpdb"];', '$GLOBALS' ),
 	'the request'                         => array( '$s = $_GET["s"];', '$_GET' ),
 	'another file'                        => array( 'require "x.php";', 'require' ),
-	'a use case'                          => array( "use FastSiteSearch\\Searching\\Application\\SearchPosts;\n", 'FastSiteSearch\Searching\Application\SearchPosts' ),
-	'a use case, in a group'              => array( "use FastSiteSearch\\Searching\\{Domain\\Engine, Application\\SearchPosts};\n", 'FastSiteSearch\Searching\Application\SearchPosts' ),
-	'a use case, by part of its name'     => array( "use FastSiteSearch\\Searching\\Domain;\nnew \\FastSiteSearch\\Searching\\Application\\SearchPosts();", 'FastSiteSearch\Searching\Application\SearchPosts' ),
-	'the database'                        => array( "use FastSiteSearch\\Shared\\Infrastructure\\Database;\n", 'FastSiteSearch\Shared\Infrastructure\Database' ),
-	'what another context offers'         => array( "use FastSiteSearch\\Indexing\\Application\\Contracts\\IndexReader;\n", 'FastSiteSearch\Indexing\Application\Contracts\IndexReader' ),
+	'a use case'                          => array( "use IkesFastSiteSearch\\Searching\\Application\\SearchPosts;\n", 'IkesFastSiteSearch\Searching\Application\SearchPosts' ),
+	'a use case, in a group'              => array( "use IkesFastSiteSearch\\Searching\\{Domain\\Engine, Application\\SearchPosts};\n", 'IkesFastSiteSearch\Searching\Application\SearchPosts' ),
+	'a use case, by part of its name'     => array( "use IkesFastSiteSearch\\Searching\\Domain;\nnew \\IkesFastSiteSearch\\Searching\\Application\\SearchPosts();", 'IkesFastSiteSearch\Searching\Application\SearchPosts' ),
+	'the database'                        => array( "use IkesFastSiteSearch\\Shared\\Infrastructure\\Database;\n", 'IkesFastSiteSearch\Shared\Infrastructure\Database' ),
+	'what another context offers'         => array( "use IkesFastSiteSearch\\Indexing\\Application\\Contracts\\IndexReader;\n", 'IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader' ),
 ) );
 
 it( 'accepts what an inner layer may use', function () {
 	$code = <<<'PHP'
 		<?php
-		namespace FastSiteSearch\Searching\Application;
+		namespace IkesFastSiteSearch\Searching\Application;
 
 		use Closure;
-		use FastSiteSearch\Language\Domain\{Stemmer, Word as Written};
-		use FastSiteSearch\Searching\Domain\Engine;
+		use IkesFastSiteSearch\Language\Domain\{Stemmer, Word as Written};
+		use IkesFastSiteSearch\Searching\Domain\Engine;
 
 		final readonly class A {
 			private const int MOST = 3;
@@ -147,7 +147,7 @@ it( 'accepts what an inner layer may use', function () {
 } );
 
 it( 'notices when a context goes past the doors of another', function ( string $path, string $name, bool $is_allowed ) {
-	$code = "<?php\nnamespace FastSiteSearch\\Any;\nuse " . ROOT . "$name;";
+	$code = "<?php\nnamespace IkesFastSiteSearch\\Any;\nuse " . ROOT . "$name;";
 
 	expect( forbidden_uses( $path, $code ) )->toBe( $is_allowed ? array() : array( ROOT . $name ) );
 } )->with( array(

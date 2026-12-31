@@ -2,10 +2,10 @@
 
 namespace Tests\Fakes;
 
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Indexing\Domain\Draft;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Domain\Index;
+use IkesFastSiteSearch\Indexing\Domain\Changes;
+use IkesFastSiteSearch\Indexing\Domain\Draft;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Index;
 use Throwable;
 
 /**
@@ -56,8 +56,13 @@ final class SmallIndex implements Changes, Draft, Index {
 		$this->unsaved = array();
 	}
 
-	public function next( int $limit ): array {
-		return array_slice( array_diff_key( $this->waiting, $this->aside ), 0, $limit, true );
+	public function next( int $limit, int $skip = 0 ): array {
+		$all = array_diff_key( $this->waiting, $this->aside );
+		uksort( $all, fn ( int $a, int $b ) => array( $all[ $b ], $b ) <=> array( $all[ $a ], $a ) );
+		$next = array_slice( $all, $skip, $limit, true );
+		ksort( $next );
+
+		return $next;
 	}
 
 	public function among( array $post_ids ): array {

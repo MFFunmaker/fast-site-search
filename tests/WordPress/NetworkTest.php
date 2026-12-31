@@ -4,9 +4,9 @@
  * Every site of a network has an index of its own.
  */
 
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Plugin;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Plugin;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 if ( ! is_multisite() ) {
 	return;
@@ -51,10 +51,10 @@ function tables_of( int $site_id ): array {
 
 it( 'makes an index for a new site as soon as someone visits it', function () {
 	on_site( $this->other, function () {
-		expect( wp_next_scheduled( 'fast_site_search_check' ) )->toBeFalse();
+		expect( wp_next_scheduled( 'ikes_fast_site_search_check' ) )->toBeFalse();
 		new_request();
 		with_filter( 'doing_it_wrong_trigger_error', '__return_false', fn () => do_action( 'init' ) );
-		expect( wp_next_scheduled( 'fast_site_search_check' ) )->toBeLessThanOrEqual( time() );
+		expect( wp_next_scheduled( 'ikes_fast_site_search_check' ) )->toBeLessThanOrEqual( time() );
 
 		hourly_check();
 		$id = a_post( 'Oak cabinet' );
@@ -103,8 +103,8 @@ it( 'searches each site in its own language', function () {
 it( 'lets each site have settings of its own', function () {
 	$here  = array( a_post( 'Oak cabinet', 'Made of pine.' ), a_post( 'Cabinet', 'Made of oak.' ) );
 	$there = on_site( $this->other, function () {
-		update_option( 'fast_site_search_tuning', array( 'weights' => array( 'title' => 0 ), 'synonyms' => array( array( 'oak', 'elm' ) ) ) );
-		update_option( 'fast_site_search_selection', array( 'left_out_types' => array( 'page' ), 'meta_keys' => array() ) );
+		update_option( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'title' => 0 ), 'synonyms' => array( array( 'oak', 'elm' ) ) ) );
+		update_option( 'ikes_fast_site_search_selection', array( 'left_out_types' => array( 'page' ), 'meta_keys' => array() ) );
 		hourly_check();
 		a_post( 'Oak guide', 'About elm.', array( 'post_type' => 'page' ) );
 
@@ -117,7 +117,7 @@ it( 'lets each site have settings of its own', function () {
 	// Also in one request that prepares the plugin before it goes to the other site.
 	take_plugin_away();
 	( new Plugin() )->uninstall();
-	expect( on_site( $this->other, fn () => array( get_option( 'fast_site_search_tuning' ), get_option( 'fast_site_search_selection' ) ) ) )->toBe( array( false, false ) );
+	expect( on_site( $this->other, fn () => array( get_option( 'ikes_fast_site_search_tuning' ), get_option( 'ikes_fast_site_search_selection' ) ) ) )->toBe( array( false, false ) );
 } );
 
 it( 'renames an author on every site', function () {
@@ -155,9 +155,9 @@ it( 'goes with a site that is deleted', function () {
 
 it( 'stops on every site when it is turned off for the network', function ( bool $everywhere ) {
 	on_site( $this->other, fn () => hourly_check() );
-	do_action( 'deactivate_fast-site-search/fast-site-search.php', $everywhere );
+	do_action( 'deactivate_ikes-fast-site-search/ikes-fast-site-search.php', $everywhere );
 
-	$is_stopped = fn () => ! wp_next_scheduled( 'fast_site_search_check' ) && ! index()->is_searchable;
+	$is_stopped = fn () => ! wp_next_scheduled( 'ikes_fast_site_search_check' ) && ! index()->is_searchable;
 	expect( $is_stopped() )->toBeTrue()
 		->and( on_site( $this->other, $is_stopped ) )->toBe( $everywhere );
 } )->with( array( 'for the network' => true, 'for one site' => false ) );
@@ -168,7 +168,7 @@ it( 'leaves nothing behind on any site when it is deleted', function () {
 	( new Plugin() )->uninstall();
 
 	foreach ( array( get_main_site_id(), $this->other ) as $site_id ) {
-		$options = on_site( $site_id, fn () => $GLOBALS['wpdb']->get_col( "SELECT option_name FROM {$GLOBALS['wpdb']->options} WHERE option_name LIKE '%fast\\_site\\_search%' OR ( option_name = 'cron' AND option_value LIKE '%fast\\_site\\_search%' )" ) );
+		$options = on_site( $site_id, fn () => $GLOBALS['wpdb']->get_col( "SELECT option_name FROM {$GLOBALS['wpdb']->options} WHERE option_name LIKE '%ikes\\_fast\\_site\\_search%' OR ( option_name = 'cron' AND option_value LIKE '%ikes\\_fast\\_site\\_search%' )" ) );
 		expect( $options )->toBe( array() )
 			->and( tables_of( $site_id ) )->toBe( array() );
 	}

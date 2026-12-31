@@ -4,8 +4,8 @@
  * What an owner is told about a custom field before they let everyone search it.
  */
 
-use FastSiteSearch\Administration\Domain\CustomField;
-use FastSiteSearch\Administration\Domain\ValueKind;
+use IkesFastSiteSearch\Administration\Domain\CustomField;
+use IkesFastSiteSearch\Administration\Domain\ValueKind;
 
 it( 'sees what a value is', function ( string $value, ValueKind $kind ) {
 	expect( ValueKind::of( $value ) )->toBe( $kind );

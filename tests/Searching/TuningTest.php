@@ -4,16 +4,16 @@
  * How an owner sets the search, and what they see of it before it is saved.
  */
 
-use FastSiteSearch\Searching\Application\Contracts\Preview;
-use FastSiteSearch\Searching\Application\CountPosts;
-use FastSiteSearch\Searching\Application\FindContenders;
-use FastSiteSearch\Searching\Application\PreviewSearch;
-use FastSiteSearch\Searching\Application\SearchPosts;
-use FastSiteSearch\Searching\Application\TuneSearch;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\PostsOfTypes;
-use FastSiteSearch\Searching\Domain\Tuning;
-use FastSiteSearch\Searching\Domain\Tunings;
+use IkesFastSiteSearch\Searching\Application\Contracts\Preview;
+use IkesFastSiteSearch\Searching\Application\CountPosts;
+use IkesFastSiteSearch\Searching\Application\FindContenders;
+use IkesFastSiteSearch\Searching\Application\PreviewSearch;
+use IkesFastSiteSearch\Searching\Application\SearchPosts;
+use IkesFastSiteSearch\Searching\Application\TuneSearch;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\PostsOfTypes;
+use IkesFastSiteSearch\Searching\Domain\Tuning;
+use IkesFastSiteSearch\Searching\Domain\Tunings;
 use Tests\Fakes\SmallLibrary;
 
 it( 'remembers only what the owner has changed', function () {
@@ -26,10 +26,21 @@ it( 'remembers only what the owner has changed', function () {
 
 it( 'keeps an explicit field weight when its wildcard default was overridden', function () {
 	$tuning = new Tuning( array( 'taxonomy:*' => 0, 'taxonomy:category' => 3 ) );
-	$engine = new Engine( $tuning->weights(), \FastSiteSearch\Searching\Domain\Synonyms::none() );
+	$engine = new Engine( $tuning->weights(), \IkesFastSiteSearch\Searching\Domain\Synonyms::none() );
 
 	expect( $engine->weight( 'taxonomy:category' ) )->toBe( 3.0 )
 		->and( $engine->weight( 'taxonomy:post_tag' ) )->toBe( 0.0 );
+} );
+
+it( 'follows what a plugin says its fields are worth, until the owner has another opinion', function () {
+	$tuning = new Tuning( array( 'barcodes' => 5, 'reviews' => 2, 'title' => 9 ), usual: array( 'barcodes' => 5.0, 'reviews' => 0.5, 'extras' => 50.0, 'title' => 1.0 ) );
+
+	expect( $tuning->changed_weights )->toBe( array( 'reviews' => 2.0, 'title' => 9.0 ) )
+		->and( $tuning->weights() )->toMatchArray( array( 'barcodes' => 5.0, 'reviews' => 2.0, 'title' => 9.0, '*' => 1.0 ) )
+		// No field can be worth more than the page has room for, and nobody else says what a title is worth.
+		->and( $tuning->weights()['extras'] )->toBe( 10.0 )
+		->and( $tuning->untouched()->weights() )->toMatchArray( array( 'barcodes' => 5.0, 'reviews' => 0.5, 'title' => 5.0 ) )
+		->and( $tuning->with( array( 'barcodes' => 5, 'reviews' => 0.5 ), array() )->changed_weights )->toBe( array( 'title' => 9.0 ) );
 } );
 
 it( 'accepts only weights that its scale has', function ( float $weight ) {

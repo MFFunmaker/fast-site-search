@@ -1,15 +1,15 @@
 <?php
 
-use FastSiteSearch\Indexing\Application\CheckIndex;
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Application\IndexChanges;
-use FastSiteSearch\Indexing\Application\KeepIndex;
-use FastSiteSearch\Indexing\Application\RebuildIndex;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\DamagedIndex;
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Domain\TakenOver;
+use IkesFastSiteSearch\Indexing\Application\CheckIndex;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Application\IndexChanges;
+use IkesFastSiteSearch\Indexing\Application\KeepIndex;
+use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Domain\TakenOver;
 use Tests\Fakes\SmallSite;
 
 function blueprint( string $analysis = 'words', array $types = array( 'post' ) ): Blueprint {
@@ -306,6 +306,103 @@ it( 'keeps a change that was made while it worked', function () {
 
 	index_changes( $site );
 	expect( $site->found() )->toBe( array( 1 => 'cherry' ) )->and( live_index( $site )->count() )->toBe( 0 );
+} );
+
+it( 'does not make a new index wait until very many changes are in the one that is in use', function () {
+	$site = indexed_site( ...many_titles( 1200 ) );
+	$old  = live_index( $site );
+	array_map( fn ( int $i ) => $site->change( $i, "changed$i" ), range( 1, 1200 ) );
+
+	// Not even when its time is over right away does a process read posts for the new one.
+	expect( keep( $site, blueprint( 'second' ), 1 ) )->toBeFalse()->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 0 );
+
+	expect( keep( $site, blueprint( 'second' ) ) )->toBeTrue()
+		->and( $site->found() )->toBe( $site->posts )
+		->and( array_sum( $old->writes ) )->toBeLessThan( 600 );
+} );
+
+it( 'brings the index in use up to date all the same when the new one can not be used', function () {
+	$site         = indexed_site( ...many_titles( 1200 ) );
+	$old          = live_index( $site );
+	$site->broken = range( 1, 100 );
+	array_map( fn ( int $i ) => $site->change( $i, "changed$i" ), range( 101, 1200 ) );
+
+	expect( keep( $site, blueprint( 'second' ) ) )->toBeTrue()
+		->and( live_index( $site ) )->toBe( $old )
+		->and( $old->count() )->toBe( 0 )
+		->and( array_slice( $site->found(), 100, null, true ) )->toBe( array_slice( $site->posts, 100, null, true ) );
+} );
+
+it( 'finds a changed post at once by what it can read of it, and leaves the rest to another process', function () {
+	$site             = indexed_site( 'oak', 'walnut' );
+	$site->incomplete = array( 1 );
+	$site->change( 1, 'maple' );
+	$site->change( 2, 'ash' );
+
+	index_changes( $site, array( 1, 2 ) );
+	expect( $site->found() )->toBe( array( 1 => 'maple', 2 => 'ash' ) )->and( live_index( $site )->next( 5 ) )->toBe( array( 1 => 1 ) );
+
+	$site->incomplete = array();
+	expect( keep( $site ) )->toBeTrue()->and( live_index( $site )->count() )->toBe( 0 );
+} );
+
+it( 'keeps what is known of a post when it can read only a part of it, and goes on with the others', function () {
+	$site             = indexed_site( ...many_titles( 120 ) );
+	$before           = $site->posts;
+	$site->incomplete = range( 1, 70 );
+	array_map( fn ( int $i ) => $site->change( $i, "changed$i" ), range( 1, 120 ) );
+
+	// It ends, and says that there is more to do.
+	expect( keep( $site ) )->toBeFalse()
+		->and( $site->found() )->toBe( array_slice( $before, 0, 70, true ) + $site->posts )
+		->and( live_index( $site )->count() )->toBe( 70 );
+
+	$site->incomplete = array();
+	expect( keep( $site ) )->toBeTrue()->and( $site->found() )->toBe( $site->posts );
+} );
+
+it( 'does not go through very many changes in vain that all need another process', function () {
+	$site             = indexed_site( ...many_titles( 3000 ) );
+	$site->incomplete = range( 1, 3000 );
+	array_map( fn ( int $i ) => $site->change( $i, "changed$i" ), $site->incomplete );
+	$batches = 0;
+	$count   = function () use ( &$batches ): bool {
+		$batches++;
+
+		return true;
+	};
+
+	expect( ( new KeepIndex( $site, $site, fn () => analysis()->tokenizer ) )( blueprint(), $count ) )->toBeFalse()
+		->and( $batches )->toBe( 20 )
+		->and( live_index( $site )->count() )->toBe( 3000 );
+} );
+
+it( 'reads a new index up to the post that needs another process, which goes on from there', function () {
+	$site             = new SmallSite( ...many_titles( 120 ) );
+	$site->incomplete = array( 60, 90 );
+
+	foreach ( array( 1, 2 ) as $try ) {
+		expect( keep( $site ) )->toBeFalse()
+			->and( $site->found() )->toBeNull()
+			->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 59 );
+	}
+
+	$site->incomplete = array();
+	expect( keep( $site ) )->toBeTrue()->and( $site->found() )->toBe( $site->posts );
+} );
+
+it( 'loses little of what was slow to read when something ends the process', function () {
+	$site = new SmallSite( ...many_titles( 30 ) );
+	$slow = new KeepIndex( $site, $site, fn () => analysis()->tokenizer, seconds: 0 );
+	$step = 0;
+	$kill = function () use ( &$step ) {
+		return ++$step < 5 ?: throw new Error( 'Killed' );
+	};
+
+	expect( fn () => $slow( blueprint(), $kill ) )->toThrow( Error::class, 'Killed' )
+		->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 4 )
+		->and( keep( $site ) )->toBeTrue()
+		->and( $site->found() )->toBe( $site->posts );
 } );
 
 it( 'sets a post aside that fails, and indexes the others', function () {

@@ -4,8 +4,8 @@
  * The plugin is turned off and on again, updated, deleted, and the site gets another language.
  */
 
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( fn () => empty_site() );
 
@@ -21,13 +21,13 @@ function write_in( string $locale ): void {
 }
 
 function turn_off(): void {
-	do_action( 'deactivate_fast-site-search/fast-site-search.php', false );
+	do_action( 'deactivate_ikes-fast-site-search/ikes-fast-site-search.php', false );
 	take_plugin_away();
 }
 
 function turn_on(): void {
 	new_request();
-	do_action( 'activate_fast-site-search/fast-site-search.php', false );
+	do_action( 'activate_ikes-fast-site-search/ikes-fast-site-search.php', false );
 	new_request();
 	// WordPress doesn't expect to start twice.
 	with_filter( 'doing_it_wrong_trigger_error', '__return_false', fn () => do_action( 'init' ) );
@@ -39,7 +39,7 @@ function turn_on(): void {
 function stored_indexes(): array {
 	$tables = Tables::all( new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb']->prefix );
 
-	return array_values( array_unique( array_map( fn ( string $table ) => preg_replace( '/^.*fast_site_search_(\d+)_.*$/', '$1', $table ), $tables ) ) );
+	return array_values( array_unique( array_map( fn ( string $table ) => preg_replace( '/^.*ikes_fast_site_search_(\d+)_.*$/', '$1', $table ), $tables ) ) );
 }
 
 it( 'notices what changed while it was off', function ( bool $is_told ) {
@@ -49,8 +49,8 @@ it( 'notices what changed while it was off', function ( bool $is_told ) {
 
 	if ( $is_told ) {
 		turn_off();
-		expect( wp_next_scheduled( 'fast_site_search_check' ) )->toBeFalse()
-			->and( wp_next_scheduled( 'fast_site_search_work' ) )->toBeFalse();
+		expect( wp_next_scheduled( 'ikes_fast_site_search_check' ) )->toBeFalse()
+			->and( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->toBeFalse();
 	}
 
 	take_plugin_away();
@@ -78,6 +78,21 @@ it( 'notices what changed while it was off', function ( bool $is_told ) {
 	'without WordPress saying' => false,
 ) );
 
+it( 'loads none of its files after an update, because they may be those of its next version', function () {
+	$code = '$_SERVER["HTTP_HOST"] = "example.test"; define( "DISABLE_WP_CRON", true ); require getenv( "WP_TESTS_PATH" ) . "/wp-load.php";'
+		// WordPress would ask its server for more updates.
+		. 'array_map( fn ( $ask ) => remove_action( "upgrader_process_complete", $ask ), array( "wp_version_check", "wp_update_plugins", "wp_update_themes" ) );'
+		. '$ours = fn () => preg_grep( "/^IkesFastSiteSearch/", get_declared_classes() ); $before = $ours(); do_action( "upgrader_process_complete", null, array() );'
+		. 'echo count( $before ) > 5 ? implode( " ", array( "New:", ...array_diff( $ours(), $before ) ) ) : "It is not there.";';
+
+	exec( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
+	expect( end( $output ) )->toBe( 'New:' );
+
+	// But soon the next version looks whether it needs another index.
+	wp_cache_flush();
+	expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->not->toBeFalse();
+} );
+
 it( 'removes the index of the time before', function () {
 	a_post( 'Oak cabinet' );
 	turn_off();
@@ -95,19 +110,20 @@ it( 'needs next to nothing of the request in which it is turned on', function ()
 } );
 
 it( 'leaves nothing behind when it is deleted', function () {
-	a_post( 'Oak cabinet' );
-	update_option( 'fast_site_search_tuning', array( 'weights' => array( 'title' => 9 ), 'synonyms' => array() ) );
-	update_option( 'fast_site_search_selection', array( 'left_out_types' => array(), 'meta_keys' => array( 'colour' ) ) );
+	give_up_on( a_post( 'Oak cabinet' ) );
+	a_post( 'Oak', '', array( 'post_type' => 'wp_block' ) );
+	update_option( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'title' => 9 ), 'synonyms' => array() ) );
+	update_option( 'ikes_fast_site_search_selection', array( 'left_out_types' => array(), 'meta_keys' => array( 'colour' ) ) );
 	hourly_check();
 	turn_off();
 	$hooks = array_keys( $GLOBALS['wp_filter'] );
 
-	defined( 'WP_UNINSTALL_PLUGIN' ) || define( 'WP_UNINSTALL_PLUGIN', 'fast-site-search/fast-site-search.php' );
+	defined( 'WP_UNINSTALL_PLUGIN' ) || define( 'WP_UNINSTALL_PLUGIN', 'ikes-fast-site-search/ikes-fast-site-search.php' );
 	require dirname( __DIR__, 2 ) . '/uninstall.php';
 
 	global $wpdb;
 	expect( stored_indexes() )->toBe( array() )
-		->and( $wpdb->get_col( "SELECT option_name FROM $wpdb->options WHERE option_name LIKE '%fast\\_site\\_search%' OR option_value LIKE '%fast\\_site\\_search%'" ) )->toBe( array() )
+		->and( $wpdb->get_col( "SELECT option_name FROM $wpdb->options WHERE option_name LIKE '%ikes\\_fast\\_site\\_search%' OR option_value LIKE '%ikes\\_fast\\_site\\_search%'" ) )->toBe( array() )
 		// It must not start to work only to be deleted.
 		->and( array_diff( array_keys( $GLOBALS['wp_filter'] ), $hooks ) )->toBe( array() );
 } );
@@ -115,12 +131,12 @@ it( 'leaves nothing behind when it is deleted', function () {
 it( 'starts from nothing on a site that never had it', function () {
 	$id = a_post( 'Oak cabinet' );
 	turn_off();
-	( new FastSiteSearch\Plugin() )->uninstall();
+	( new IkesFastSiteSearch\Plugin() )->uninstall();
 	turn_on();
 
 	expect( found( 'oak' ) )->toBe( array( $id ) )
 		->and( is_answered( array( 's' => 'oak' ) ) )->toBeFalse()
-		->and( wp_next_scheduled( 'fast_site_search_check' ) )->toBeLessThanOrEqual( time() );
+		->and( wp_next_scheduled( 'ikes_fast_site_search_check' ) )->toBeLessThanOrEqual( time() );
 
 	hourly_check();
 	expect( found( 'oak' ) )->toBe( array( $id ) )
@@ -129,8 +145,8 @@ it( 'starts from nothing on a site that never had it', function () {
 
 it( 'makes the index again that another version made, and removes the old one', function ( Closure $spoil ) {
 	$id    = a_post( 'Oak cabinet' );
-	$state = json_decode( get_option( 'fast_site_search_index' ), true );
-	update_option( 'fast_site_search_index', $spoil( $state ) );
+	$state = json_decode( get_option( 'ikes_fast_site_search_index' ), true );
+	update_option( 'ikes_fast_site_search_index', $spoil( $state ) );
 	new_request();
 
 	expect( found( 'oak' ) )->toBe( array( $id ) )
@@ -179,7 +195,7 @@ it( 'finds words after a French article', function () {
 
 it( 'makes a new index when a plugin brings another stemmer', function () {
 	$id      = a_post( 'Mice' );
-	$stemmer = new class() implements FastSiteSearch\Language\Domain\Stemmer {
+	$stemmer = new class() implements IkesFastSiteSearch\Language\Domain\Stemmer {
 		public function name(): string {
 			return 'mice';
 		}
@@ -192,7 +208,7 @@ it( 'makes a new index when a plugin brings another stemmer', function () {
 	expect( found( 'mouse' ) )->toBe( array() );
 
 	with_filter(
-		'fast_site_search_stemmer',
+		'ikes_fast_site_search_stemmer',
 		fn () => $stemmer,
 		function () use ( $id ) {
 			hourly_check();

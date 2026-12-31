@@ -1,16 +1,16 @@
 <?php
 
 /**
- * "wp fast-site-search" says what is true, and fails when something is wrong, so that a script can notice.
+ * "wp ikes-fast-site-search" says what is true, and fails when something is wrong, so that a script can notice.
  */
 
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
-use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
-use FastSiteSearch\Indexing\WordPress\IndexCommand;
-use FastSiteSearch\Indexing\WordPress\Worker;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
+use IkesFastSiteSearch\Indexing\WordPress\IndexCommand;
+use IkesFastSiteSearch\Indexing\WordPress\Worker;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 if ( ! class_exists( 'WP_CLI' ) ) {
 	/**
@@ -50,7 +50,7 @@ beforeEach( fn () => empty_site() );
  * @return array{int, string} The exit code and what it said.
  */
 function command( string $name ): array {
-	$listeners = array_column( $GLOBALS['wp_filter']['fast_site_search_work']->callbacks[10], 'function' );
+	$listeners = array_column( $GLOBALS['wp_filter']['ikes_fast_site_search_work']->callbacks[10], 'function' );
 	$worker    = Closure::bind( fn () => ( new ReflectionFunction( reset( $listeners ) ) )->getClosureThis(), null )();
 	$db        = new Database( $GLOBALS['wpdb'] );
 	$describe  = fn () => new DescribeIndex( new OptionIndexStates( $db, $GLOBALS['wpdb']->options ), new WpdbStorage( $db, $GLOBALS['wpdb'], index_lock( $db ), fn () => new EnglishStemmer() ) );
@@ -88,7 +88,7 @@ it( 'fails when a post could not be indexed, and names it', function ( int $othe
 		return $post_id === $id ? throw new RuntimeException( 'No such oak' ) : $fields;
 	};
 
-	with_filter( 'fast_site_search_fields', $fail, function () use ( $id, $is_used ) {
+	with_filter( 'ikes_fast_site_search_fields', $fail, function () use ( $id, $is_used ) {
 		[ $code, $said ] = command( 'rebuild' );
 		expect( $code )->toBe( 1 )
 			->and( $said )->toContain( "Post $id could not be indexed", 'No such oak', $is_used ? 'All others are.' : 'the new index is not used' )
@@ -98,6 +98,25 @@ it( 'fails when a post could not be indexed, and names it', function ( int $othe
 	'one in many, which the index can do without' => array( 120, true ),
 	'one of two, which it can not'                => array( 1, false ),
 ) );
+
+it( 'names the posts that are indexed without what their blocks and shortcodes show', function () {
+	$id = a_post( 'Oak cabinet' );
+	give_up_on( $id );
+
+	foreach ( array( 'status', 'rebuild' ) as $name ) {
+		[ $code, $said ] = command( $name );
+		expect( $code )->toBe( 0 )->and( $said )->toContain( "Warning: Post $id is indexed without what its blocks and shortcodes show", '[map]: No such key' );
+	}
+} );
+
+it( 'makes no index for somebody who is logged in', function () {
+	$id    = a_post( 'Oak cabinet' );
+	$index = get_option( 'ikes_fast_site_search_index' );
+	wp_set_current_user( 1 );
+	[ $code, $said ] = command( 'rebuild' );
+
+	expect( $code )->toBe( 1 )->and( $said )->toContain( 'without --user' )->and( get_option( 'ikes_fast_site_search_index' ) )->toBe( $index );
+} );
 
 it( 'fails when the database does', function () {
 	a_post( 'Oak cabinet' );
@@ -128,8 +147,26 @@ it( 'fails when another process is at work', function () {
 	}
 } );
 
+it( 'fails when another process has taken over, because a post took too long', function () {
+	global $wpdb;
+	a_post( 'Oak cabinet' );
+	$take = function ( array $fields ) use ( $wpdb ) {
+		$wpdb->query( "UPDATE $wpdb->options SET option_value = '99999999999-other' WHERE option_name = 'ikes_fast_site_search_lock'" );
+		return $fields;
+	};
+
+	with_filter(
+		'ikes_fast_site_search_fields',
+		$take,
+		function () {
+			[ $code, $said ] = command( 'rebuild' );
+			expect( $code )->toBe( 1 )->and( $said )->toContain( 'Error: Another process' );
+		}
+	);
+} );
+
 it( 'fails as long as WordPress has to answer', function () {
-	do_action( 'deactivate_fast-site-search/fast-site-search.php', false );
+	do_action( 'deactivate_ikes-fast-site-search/ikes-fast-site-search.php', false );
 	[ $code, $said ] = command( 'status' );
 
 	expect( $code )->toBe( 1 )->and( $said )->toContain( 'WordPress answers searches until the index is ready.' );

@@ -272,8 +272,8 @@ final class SqliteWpdb extends \wpdb {
 		// MySQL LIMIT offset, count -> SQLite LIMIT count OFFSET offset.
 		$sql = (string) preg_replace( '/\bLIMIT\s+(\d+)\s*,\s*(\d+)/i', 'LIMIT $2 OFFSET $1', $sql );
 
-		// Parenthesized SELECT ... LIMIT N inside UNION ALL (supporting nested parens in WHERE) -> SELECT * FROM (SELECT ... LIMIT N).
-		if ( stripos( $sql, 'UNION ALL' ) !== false ) {
+		// Parenthesized SELECT ... LIMIT N, alone or inside UNION ALL (supporting nested parens in WHERE) -> SELECT * FROM (SELECT ... LIMIT N).
+		if ( $sql[0] === '(' || stripos( $sql, 'UNION ALL' ) !== false ) {
 			$sql = self::wrap_union_branches( $sql );
 		}
 

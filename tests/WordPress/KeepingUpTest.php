@@ -52,7 +52,7 @@ it( 'follows the terms of a post', function ( string $taxonomy, Closure $change,
 	$change( $id, $term, $taxonomy );
 	end_request();
 
-	if ( wp_next_scheduled( 'fast_site_search_work' ) ) {
+	if ( wp_next_scheduled( 'ikes_fast_site_search_work' ) ) {
 		background_work();
 	}
 
@@ -163,6 +163,21 @@ it( 'does not read a post again for each comment', function () {
 
 	expect( $statements )->toBe( array() );
 
+	// WooCommerce saves the new rating of a product when its reviews have been counted.
+	$statements = with_filter(
+		'wp_update_comment_count',
+		clean_post_cache( ... ),
+		fn () => own_statements(
+			function () use ( $id ) {
+				wp_insert_comment( array( 'comment_post_ID' => $id, 'comment_content' => 'Five stars', 'comment_approved' => 1 ) );
+				end_request();
+			}
+		),
+		20
+	);
+
+	expect( $statements )->toBe( array() );
+
 	// Something else in the same request still counts.
 	wp_insert_comment( array( 'comment_post_ID' => $id, 'comment_content' => 'Again', 'comment_approved' => 1 ) );
 	rename_post( $id, 'Walnut cabinet' );
@@ -174,21 +189,21 @@ it( 'reads posts again when another plugin asks for it', function () {
 	$text = 'marquetry';
 
 	with_filter(
-		'fast_site_search_fields',
+		'ikes_fast_site_search_fields',
 		function ( array $fields ) use ( &$text ) {
 			return array( 'extra' => $text ) + $fields;
 		},
 		function () use ( $id, &$text ) {
 			$weights = fn ( array $weights ) => array( 'extra' => 1 ) + $weights;
 
-			do_action( 'fast_site_search_reindex', $id );
+			do_action( 'ikes_fast_site_search_reindex', $id );
 			end_request();
-			expect( with_filter( 'fast_site_search_weights', $weights, fn () => found( 'marquetry' ) ) )->toBe( array( $id ) );
+			expect( with_filter( 'ikes_fast_site_search_weights', $weights, fn () => found( 'marquetry' ) ) )->toBe( array( $id ) );
 
 			$text = 'veneer';
-			do_action( 'fast_site_search_reindex', array( $id ) );
+			do_action( 'ikes_fast_site_search_reindex', array( $id ) );
 			end_request();
-			expect( with_filter( 'fast_site_search_weights', $weights, fn () => found( 'veneer' ) ) )->toBe( array( $id ) );
+			expect( with_filter( 'ikes_fast_site_search_weights', $weights, fn () => found( 'veneer' ) ) )->toBe( array( $id ) );
 		}
 	);
 } );
@@ -198,14 +213,21 @@ it( 'lets another plugin leave posts out', function () {
 	$shown  = a_post( 'Oak table' );
 
 	with_filter(
-		'fast_site_search_post_ids',
+		'ikes_fast_site_search_post_ids',
 		fn ( array $ids ) => array_diff( $ids, array( $hidden ) ),
 		function () use ( $hidden, $shown ) {
-			do_action( 'fast_site_search_reindex', array( $hidden, $shown ) );
+			do_action( 'ikes_fast_site_search_reindex', array( $hidden, $shown ) );
 			end_request();
-			expect( found( 'oak' ) )->toBe( array( $shown ) );
+			expect( found( 'oak' ) )->toBe( array( $shown ) )->and( index()->posts )->toBe( 1 );
+
+			check_everything();
+			expect( found( 'oak' ) )->toBe( array( $shown ) )->and( index()->posts )->toBe( 1 );
 		}
 	);
+
+	// The daily check notices that nobody leaves it out any more.
+	check_everything();
+	expect( found( 'oak' ) )->toEqualCanonicalizing( array( $hidden, $shown ) )->and( index()->posts )->toBe( 2 );
 } );
 
 it( 'indexes a change that is made late in the shutdown', function () {

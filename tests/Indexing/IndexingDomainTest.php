@@ -1,16 +1,16 @@
 <?php
 
-use FastSiteSearch\Indexing\Application\Contracts\Field;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Deletions;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Domain\IndexState;
-use FastSiteSearch\Indexing\Domain\Posting;
-use FastSiteSearch\Indexing\Domain\Stage;
-use FastSiteSearch\Language\Domain\Typos;
-use FastSiteSearch\Searching\Domain\Spelling;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Deletions;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Domain\IndexState;
+use IkesFastSiteSearch\Indexing\Domain\Posting;
+use IkesFastSiteSearch\Indexing\Domain\Stage;
+use IkesFastSiteSearch\Language\Domain\Typos;
+use IkesFastSiteSearch\Searching\Domain\Spelling;
 
 function entry( array $fields, string $status = 'publish', string $modified = '2020-01-01 00:00:00' ): Entry {
 	return Entry::of( new Document( 7, 'post', $status, $modified, $fields ), analysis()->tokenizer );
@@ -97,6 +97,12 @@ it( 'sees what an index has to be made again for', function () {
 	expect( blueprint()->equals( blueprint() ) )->toBeTrue()
 		->and( blueprint()->equals( blueprint( 'other words' ) ) )->toBeFalse()
 		->and( blueprint()->equals( blueprint( types: array( 'post', 'page' ) ) ) )->toBeFalse();
+
+	$corpus = fn ( string ...$influences ) => new Corpus( array( 'post' ), array( 'publish' ), array(), array(), $influences );
+
+	expect( $corpus( 'reviews:1', 'barcodes:1' )->equals( $corpus( 'barcodes:1', 'reviews:1' ) ) )->toBeTrue()
+		->and( $corpus( 'barcodes:1' )->equals( $corpus( 'barcodes:2' ) ) )->toBeFalse()
+		->and( $corpus( 'barcodes:1' )->equals( $corpus() ) )->toBeFalse();
 } );
 
 it( 'publishes only an index that has everything', function ( Stage $stage, int $waiting, int $failed, bool $is_good ) {

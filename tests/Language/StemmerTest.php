@@ -1,7 +1,7 @@
 <?php
 
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Language\Domain\NoStemmer;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Language\Domain\NoStemmer;
 
 it( 'reduces English words as the paper does', function () {
 	// The examples in Porter's paper, all steps applied.

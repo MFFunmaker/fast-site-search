@@ -4,8 +4,8 @@
  * The settings page: who may use it, what it shows, and what visitors find after a change.
  */
 
-use FastSiteSearch\Administration\WordPress\FieldNames;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Administration\WordPress\FieldNames;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( function () {
 	empty_site();
@@ -24,7 +24,7 @@ afterEach( function () {
  */
 function ask( string $method, string $path, ?array $data = null ): WP_REST_Response {
 	$GLOBALS['wp_rest_server'] = null;
-	$request                   = new WP_REST_Request( $method, "/fast-site-search/v1/$path" );
+	$request                   = new WP_REST_Request( $method, "/ikes-fast-site-search/v1/$path" );
 
 	if ( $data !== null ) {
 		$request->set_header( 'Content-Type', 'application/json' );
@@ -78,7 +78,7 @@ function tried( string $search, array $changed = array() ): ?array {
  * @return array{html: string, script: string, data: array<string, mixed>, handles: list<string>} With what its scripts
  *     start from, and the plugin's own scripts and styles on it.
  */
-function settings_page( string $screen = 'settings_page_fast-site-search' ): array {
+function settings_page( string $screen = 'settings_page_ikes-fast-site-search' ): array {
 	set_current_screen( $screen );
 	new_request();
 	$GLOBALS['submenu']          = array();
@@ -88,19 +88,19 @@ function settings_page( string $screen = 'settings_page_fast-site-search' ): arr
 	do_action( "admin_print_styles-$screen" );
 
 	ob_start();
-	do_action( 'settings_page_fast-site-search' );
+	do_action( 'settings_page_ikes-fast-site-search' );
 	$html = (string) ob_get_clean();
 	// Or the plugin would leave the searches that follow to WordPress, as it does in the admin.
 	unset( $GLOBALS['current_screen'] );
-	$before = wp_scripts()->registered['fast-site-search-page']->extra['before'] ?? array();
+	$before = wp_scripts()->registered['ikes-fast-site-search-page']->extra['before'] ?? array();
 	$script = (string) end( $before );
-	preg_match( '/^window\.fastSiteSearch\.start = (.*);$/s', $script, $match );
+	preg_match( '/^window\.ikesFastSiteSearch\.start = (.*);$/s', $script, $match );
 
 	return array(
 		'html'    => $html,
 		'script'  => $script,
 		'data'    => json_decode( $match[1] ?? '[]', true ),
-		'handles' => array_values( preg_grep( '/^fast-site-search/', array( ...wp_scripts()->queue, ...wp_styles()->queue ) ) ),
+		'handles' => array_values( preg_grep( '/^ikes-fast-site-search/', array( ...wp_scripts()->queue, ...wp_styles()->queue ) ) ),
 	);
 }
 
@@ -108,13 +108,13 @@ it( 'answers only who may change the settings of the site', function ( string $m
 	a_post( 'Oak cabinet' );
 	expect( ask( $method, $path, $data )->get_status() )->toBe( 200 );
 
-	$before = array( get_option( 'fast_site_search_index' ), get_option( 'fast_site_search_tuning' ) );
+	$before = array( get_option( 'ikes_fast_site_search_index' ), get_option( 'ikes_fast_site_search_tuning' ) );
 	wp_set_current_user( wp_insert_user( array( 'user_login' => 'thessaly', 'user_pass' => 'x', 'role' => 'editor' ) ) );
 	expect( ask( $method, $path, $data )->get_status() )->toBe( 403 );
 
 	wp_set_current_user( 0 );
 	expect( ask( $method, $path, $data )->get_status() )->toBe( 401 )
-		->and( array( get_option( 'fast_site_search_index' ), get_option( 'fast_site_search_tuning' ) ) )->toBe( $before );
+		->and( array( get_option( 'ikes_fast_site_search_index' ), get_option( 'ikes_fast_site_search_tuning' ) ) )->toBe( $before );
 } )->with( array(
 	'preview'       => array( 'POST', 'preview', array( 'search' => 'oak' ) + settings() ),
 	'settings'      => array( 'POST', 'settings', settings( array( 'weights' => array( 'title' => 9 ) ) ) ),
@@ -140,7 +140,7 @@ it( 'changes at once what visitors find first', function () {
 
 	save_settings( array( 'weights' => array( 'title' => 5, 'content' => 1 ) ) );
 	expect( found( 'oak' ) )->toBe( array( $title, $text ) )
-		->and( get_option( 'fast_site_search_tuning' )['weights'] )->toBe( array() );
+		->and( get_option( 'ikes_fast_site_search_tuning' )['weights'] )->toBe( array() );
 } );
 
 it( 'finds the synonyms of its owner in every direction', function () {
@@ -156,7 +156,7 @@ it( 'finds the synonyms of its owner in every direction', function () {
 
 it( 'keeps everything as it was when some of it makes no sense', function ( array $changed, string $code, ?array $words = null ) {
 	save_settings( array( 'weights' => array( 'title' => 7 ), 'synonyms' => array( array( 'sofa', 'couch' ) ) ) );
-	$options  = fn () => array( get_option( 'fast_site_search_tuning' ), get_option( 'fast_site_search_selection' ), get_option( 'fast_site_search_index' ) );
+	$options  = fn () => array( get_option( 'ikes_fast_site_search_tuning' ), get_option( 'ikes_fast_site_search_selection' ), get_option( 'ikes_fast_site_search_index' ) );
 	$before   = $options();
 	$response = ask( 'POST', 'settings', array( 'weights' => $changed['weights'] ?? array( 'title' => 2 ) ) + settings( $changed ) );
 
@@ -165,19 +165,19 @@ it( 'keeps everything as it was when some of it makes no sense', function ( arra
 		->and( $response->get_data()['data']['words'] ?? null )->toBe( $words )
 		->and( $options() )->toBe( $before );
 } )->with( array(
-	'several words as a synonym' => array( array( 'synonyms' => array( array( 'sofa', 'day bed' ) ) ), 'fast_site_search_unusable_words', array( 'day bed' ) ),
-	'nothing to find'            => array( array( 'left_out_types' => array( 'post', 'page' ) ), 'fast_site_search_nothing_found' ),
-	'a weight below nothing'     => array( array( 'weights' => array( 'title' => -1 ) ), 'fast_site_search_failed' ),
-	'a weight above the most'    => array( array( 'weights' => array( 'title' => 11 ) ), 'fast_site_search_failed' ),
+	'several words as a synonym' => array( array( 'synonyms' => array( array( 'sofa', 'day bed' ) ) ), 'ikes_fast_site_search_unusable_words', array( 'day bed' ) ),
+	'nothing to find'            => array( array( 'left_out_types' => array( 'post', 'page' ) ), 'ikes_fast_site_search_nothing_found' ),
+	'a weight below nothing'     => array( array( 'weights' => array( 'title' => -1 ) ), 'ikes_fast_site_search_failed' ),
+	'a weight above the most'    => array( array( 'weights' => array( 'title' => 11 ) ), 'ikes_fast_site_search_failed' ),
 	'a weight in words'          => array( array( 'weights' => array( 'title' => 'much' ) ), 'rest_invalid_param' ),
 	'synonyms without sets'      => array( array( 'synonyms' => array( 5 => array( array( 'sofa' ) ) ) ), 'rest_invalid_param' ),
 ) );
 
 it( 'keeps what a field is worth whose plugin is off', function () {
-	update_option( 'fast_site_search_tuning', array( 'weights' => array( 'taxonomy:brand' => 8.0, 'title' => 2.0 ), 'synonyms' => array() ) );
+	update_option( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'taxonomy:brand' => 8.0, 'title' => 2.0 ), 'synonyms' => array() ) );
 	save_settings( array( 'weights' => array( 'title' => 3 ) ) );
 
-	expect( get_option( 'fast_site_search_tuning' )['weights'] )->toEqual( array( 'title' => 3, 'taxonomy:brand' => 8 ) );
+	expect( get_option( 'ikes_fast_site_search_tuning' )['weights'] )->toEqual( array( 'title' => 3, 'taxonomy:brand' => 8 ) );
 } );
 
 it( 'tries settings without changing anything for visitors', function () {
@@ -263,7 +263,7 @@ it( 'makes a new index when other content is chosen, and the old one answers unt
 		->and( found( 'oak' ) )->toBe( $both )->toHaveCount( 2 );
 
 	// The page does the work while it is open. Without it, the background does.
-	expect( wp_next_scheduled( 'fast_site_search_work' ) )->not->toBeFalse()
+	expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->not->toBeFalse()
 		->and( ask( 'POST', 'index/work' )->get_data() )->toMatchArray( array( 'stage' => null, 'posts' => 1, 'waiting' => 0 ) )
 		->and( ask( 'GET', 'index' )->get_data() )->toMatchArray( array( 'stage' => null, 'posts' => 1 ) )
 		->and( found( 'oak' ) )->toBe( array( $page ) )
@@ -277,6 +277,22 @@ it( 'makes a new index when other content is chosen, and the old one answers unt
 	expect( index()->stage )->toBe( 'reading' );
 	background_work();
 	expect( found( 'oak' ) )->toBe( $both )->toContain( $post );
+} );
+
+it( 'does not find a kind of content that is left out, not even when WordPress has to answer', function () {
+	$post = a_post( 'Oak cabinet', 'Made of solid oak.' );
+	$page = a_post( 'Oak guide', 'All about solid oak.', array( 'post_type' => 'page' ) );
+	save_settings( array( 'left_out_types' => array( 'page' ) ) );
+	background_work();
+
+	expect( found( 'solid oak' ) )->toBe( array( $post ) )
+		->and( found( '"solid oak"' ) )->toBe( array( $post ) )
+		->and( found( 'oak -cabinet' ) )->toBe( array() )
+		->and( found( '"solid oak"', array( 'post_type' => 'any' ) ) )->toBe( array( $post ) )
+		// Another plugin may look for the words elsewhere too.
+		->and( with_filter( 'posts_where', fn ( string $where ) => "$where OR 1 = 0", fn () => found( '"solid oak"' ) ) )->toBe( array( $post ) )
+		// Code that names it gets it.
+		->and( found( '"solid oak"', array( 'post_type' => 'page' ) ) )->toBe( array( $page ) );
 } );
 
 it( 'finds a kind of content that a plugin brings later', function () {
@@ -331,7 +347,7 @@ it( 'tells which posts hold a new index up, and why', function () {
 	$id   = a_post( 'Oak &amp; pine' );
 	$fail = fn ( array $fields, int $post_id ) => $post_id === $id ? throw new RuntimeException( 'No such oak' ) : $fields;
 
-	with_filter( 'fast_site_search_fields', $fail, function () use ( $id ) {
+	with_filter( 'ikes_fast_site_search_fields', $fail, function () use ( $id ) {
 		ask( 'POST', 'index/rebuild' );
 		$status = ask( 'POST', 'index/work' )->get_data();
 
@@ -342,6 +358,35 @@ it( 'tells which posts hold a new index up, and why', function () {
 			->and( $status['failures'][0]['reason'] )->toContain( 'No such oak' )
 			->and( $status['failures'][0]['url'] )->toBe( get_edit_post_link( $id, 'raw' ) );
 	} );
+} );
+
+it( 'tells which posts are found without what their blocks and shortcodes show, and why', function () {
+	$id = a_post( 'Oak &amp; pine' );
+	give_up_on( $id );
+	$told = array( array( 'title' => 'Oak & pine', 'url' => get_edit_post_link( $id, 'raw' ), 'reason' => '[map]: No such key' ) );
+
+	expect( ask( 'GET', 'index' )->get_data()['unprinted'] )->toBe( $told );
+	[ 'html' => $html, 'data' => $data ] = settings_page();
+	expect( $data['status']['unprinted'] )->toBe( $told )->and( $html )->toContain( 'data-unprinted' );
+
+	rename_post( $id, 'Oak' );
+	expect( ask( 'GET', 'index' )->get_data()['unprinted'] )->toBe( array() );
+} );
+
+it( 'tells that a changed pattern waits until the posts with it are found', function () {
+	$pattern = a_post( 'Woods', 'Oak', array( 'post_type' => 'wp_block' ) );
+	run_events();
+	expect( ask( 'GET', 'index' )->get_data()['waiting'] )->toBe( 0 );
+
+	rename_post( $pattern, 'Other woods' );
+	expect( ask( 'GET', 'index' )->get_data()['waiting'] )->toBe( 1 );
+
+	run_events();
+	expect( ask( 'GET', 'index' )->get_data()['waiting'] )->toBe( 0 );
+} );
+
+it( 'tells the page where to have the work done that only visitors can do', function () {
+	expect( settings_page()['data']['cron'] )->toBe( 'http://example.test/wp-cron.php?ikes_fast_site_search_work=1' );
 } );
 
 it( 'suggests the custom fields that people see, with what is in them', function () {
@@ -378,8 +423,8 @@ it( 'calls a custom field what a plugin calls it', function () {
 
 it( 'searches as if nothing was set when something else has written to the settings', function ( mixed $nonsense ) {
 	$id = a_post( 'Oak cabinet' );
-	update_option( 'fast_site_search_tuning', $nonsense );
-	update_option( 'fast_site_search_selection', $nonsense );
+	update_option( 'ikes_fast_site_search_tuning', $nonsense );
+	update_option( 'ikes_fast_site_search_selection', $nonsense );
 	hourly_check();
 
 	expect( found( 'oak' ) )->toBe( array( $id ) )
@@ -415,7 +460,7 @@ it( 'shows the site as it is', function () {
 		->and( (array) $data['words'] )->toBe( array( 'sofa' => 0, 'couch' => 0 ) )
 		->and( $html )->toContain( 'data-word="sofa"', 'data-word="couch"', 'id="fss-field-taxonomy:mood"', 'data-custom' )
 		->and( substr_count( $html, 'type="range"' ) )->toBe( 8 + 1 )
-		->and( $handles )->toContain( 'fast-site-search', 'fast-site-search-ranking' );
+		->and( $handles )->toContain( 'ikes-fast-site-search', 'ikes-fast-site-search-ranking' );
 
 	unregister_taxonomy( 'mood' );
 } );
@@ -424,15 +469,61 @@ it( 'tells when other plugins have a say', function () {
 	$others = fn () => array_intersect_key( settings_page()['data'], array( 'has_other_weights' => 1, 'has_other_contents' => 1 ) );
 
 	expect( $others() )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => false ) )
-		->and( with_filter( 'fast_site_search_weights', fn ( array $weights ) => $weights, $others ) )->toBe( array( 'has_other_weights' => true, 'has_other_contents' => false ) )
-		->and( with_filter( 'fast_site_search_post_ids', fn ( array $ids ) => $ids, $others ) )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => true ) );
+		->and( with_filter( 'ikes_fast_site_search_weights', fn ( array $weights ) => $weights, $others ) )->toBe( array( 'has_other_weights' => true, 'has_other_contents' => false ) )
+		->and( with_filter( 'ikes_fast_site_search_post_ids', fn ( array $ids ) => $ids, $others ) )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => true ) );
+} );
+
+it( 'warns when it can not tell which posts a membership plugin protects', function () {
+	$told = fn () => settings_page()['data']['unknown_memberships'];
+	$html = fn () => settings_page()['html'];
+
+	expect( $told() )->toBe( array() )->and( $html() )->not->toContain( 'are protected with' );
+
+	with_filter( 'pre_option_active_plugins', fn () => array( 'ikes-fast-site-search/ikes-fast-site-search.php', 's2member/s2member.php', 'memberpress/memberpress.php', 'members/members.php', 'hello.php' ), function () use ( $told, $html ) {
+		expect( $told() )->toBe( array( 'MemberPress', 's2Member' ) )
+			->and( $html() )->toContain( 'which posts are protected with MemberPress and s2Member.' )
+			// Somebody tells it.
+			->and( with_filter( 'ikes_fast_site_search_members_only', fn ( array $ids ) => $ids, $told ) )->toBe( array() );
+	} );
+} );
+
+it( 'shows what other plugins add as they call it, and lets the owner decide what it is worth', function () {
+	$text  = fn ( array $fields ) => array_map( fn ( array $of_post ) => $of_post + array( 'barcodes' => '4006381333931', 'reviews' => 'Lovely.' ), $fields );
+	$named = fn ( array $fields ) => $fields + array(
+		'barcodes' => array( 'label' => fn () => 'Barcodes <b>', 'weight' => 5 ),
+		'reviews'  => array( 'label' => 'Reviews', 'weight' => 0.4 ),
+		'nothing'  => array(),
+	);
+
+	with_filter( 'ikes_fast_site_search_batch_fields', $text, fn () => with_filter( 'ikes_fast_site_search_added_fields', $named, function () {
+		hourly_check();
+		a_post( 'Oak cabinet' );
+
+		[ 'html' => $html, 'data' => $data ] = settings_page();
+		$fields = array_column( $data['fields'], null, 'name' );
+
+		expect( array_column( $data['fields'], 'label' ) )->toBe( array( 'Title', 'Categories', 'Tags', 'Excerpt', 'Text', 'Author', 'Barcodes <b>', 'Reviews', 'nothing' ) )
+			->and( $fields['barcodes'] )->toEqual( array( 'name' => 'barcodes', 'label' => 'Barcodes <b>', 'weight' => 5, 'usual' => 5, 'is_custom' => false ) )
+			// The sliders have no 0.4, and browsers would show the nearest number that they have.
+			->and( $fields['reviews'] )->toEqual( array( 'name' => 'reviews', 'label' => 'Reviews', 'weight' => 1, 'usual' => 1, 'is_custom' => false ) )
+			->and( $html )->toContain( 'Barcodes &lt;b&gt;' )
+			// The browser can rank by itself, because no filter changes a weight after the owner.
+			->and( $data['has_other_weights'] )->toBeFalse()
+			->and( tried( 'lovely' )['labels']->reviews )->toBe( 'Reviews' );
+
+		save_settings( array( 'weights' => array( 'barcodes' => 5, 'reviews' => 0 ) ) );
+
+		expect( get_option( 'ikes_fast_site_search_tuning' )['weights'] )->toEqual( array( 'reviews' => 0 ) )
+			->and( found( '4006381333931' ) )->toHaveCount( 1 )
+			->and( found( 'lovely' ) )->toBe( array() );
+	} ) );
 } );
 
 it( 'works on an empty site and before there is an index', function () {
 	expect( settings_page()['data'] )->toMatchArray( array( 'search' => '', 'preview' => null ) );
 
 	take_plugin_away();
-	( new FastSiteSearch\Plugin() )->uninstall();
+	( new IkesFastSiteSearch\Plugin() )->uninstall();
 	wp_insert_post( array( 'post_title' => 'Oak cabinet', 'post_status' => 'publish' ) );
 	$data = settings_page()['data'];
 
@@ -470,11 +561,11 @@ it( 'is in the menu and on the Plugins screen for those who may use it', functio
 	}
 
 	settings_page();
-	$links = apply_filters( 'plugin_action_links_fast-site-search/fast-site-search.php', array( 'deactivate' => 'Deactivate' ) );
+	$links = apply_filters( 'plugin_action_links_ikes-fast-site-search/ikes-fast-site-search.php', array( 'deactivate' => 'Deactivate' ) );
 
-	expect( in_array( 'fast-site-search', array_column( $GLOBALS['submenu']['options-general.php'] ?? array(), 2 ), true ) )->toBe( $is_owner )
+	expect( in_array( 'ikes-fast-site-search', array_column( $GLOBALS['submenu']['options-general.php'] ?? array(), 2 ), true ) )->toBe( $is_owner )
 		->and( array_keys( $links ) )->toBe( $is_owner ? array( 'settings', 'deactivate' ) : array( 'deactivate' ) )
-		->and( $links['settings'] ?? 'options-general.php?page=fast-site-search' )->toContain( 'options-general.php?page=fast-site-search' );
+		->and( $links['settings'] ?? 'options-general.php?page=ikes-fast-site-search' )->toContain( 'options-general.php?page=ikes-fast-site-search' );
 } )->with( array( 'an owner' => true, 'an editor' => false ) );
 
 it( 'leaves all other pages alone', function () {
@@ -483,7 +574,7 @@ it( 'leaves all other pages alone', function () {
 	unset( $GLOBALS['current_screen'] );
 	new_request();
 	expect( own_statements( fn () => do_action( 'admin_menu' ) ) )->toBe( array() )
-		->and( has_filter( 'plugin_action_links_fast-site-search/fast-site-search.php' ) )->toBeFalse();
+		->and( has_filter( 'plugin_action_links_ikes-fast-site-search/ikes-fast-site-search.php' ) )->toBeFalse();
 
 	// Every REST request of any plugin gets there.
 	$GLOBALS['wp_rest_server'] = null;

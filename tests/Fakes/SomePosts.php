@@ -2,7 +2,7 @@
 
 namespace Tests\Fakes;
 
-use FastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
 
 /**
  * Lets a search find only some types and statuses, and not some posts.

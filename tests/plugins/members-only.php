@@ -1,0 +1,274 @@
+<?php
+/**
+ * Tries the real membership plugins: nobody may find a post by a word that its page keeps from visitors.
+ *
+ *     wp eval-file tests/plugins/members-only.php
+ *
+ * For a throwaway site that is open at its own address, with Fast Site Search and at least one of the plugins below: it makes
+ * posts and rules and takes them away again, also some rules that were there before. Each rule is set and taken back with the
+ * plugin's own functions, in a process of its own. Then the site's background work runs, and the page and the search are looked
+ * at as a visitor sees them.
+ */
+
+/** @var list<string> $args */
+
+$cc_rule = function ( bool $on, string $name, array $options ): void {
+	foreach ( get_posts( array( 'post_type' => 'cc_restriction', 'numberposts' => -1, 'fields' => 'ids' ) ) as $rule ) {
+		wp_delete_post( $rule, true );
+	}
+
+	if ( $on ) {
+		$rule = wp_insert_post( array( 'post_type' => 'cc_restriction', 'post_status' => 'publish', 'post_title' => 'Members only' ) );
+		update_post_meta(
+			$rule,
+			'restriction_settings',
+			array(
+				'userStatus'       => 'logged_in',
+				'protectionMethod' => 'replace',
+				'conditions'       => array(
+					'logicalOperator' => 'or',
+					'items'           => array( array( 'id' => 'a', 'type' => 'rule', 'name' => $name, 'options' => $options, 'notOperand' => false ) ),
+				),
+			)
+		);
+	}
+};
+
+$ppress_rule = function ( bool $on, string $condition, array $value ): void {
+	$sql = \ProfilePress\Core\Classes\PROFILEPRESS_sql::class;
+
+	foreach ( (array) $sql::get_meta_data_by_key( 'content_restrict_data' ) as $rule ) {
+		if ( $rule ) {
+			$sql::delete_meta_data( $rule['id'] );
+		}
+	}
+
+	if ( $on ) {
+		$sql::add_meta_data(
+			'content_restrict_data',
+			array(
+				'title'            => 'Members only',
+				'is_active'        => 'true',
+				'is_new'           => 'true',
+				'content'          => array( 'a' => array( 'b' => array( 'condition' => $condition, 'value' => $value ) ) ),
+				'exempt'           => array(),
+				'access_condition' => array( 'who_can_access' => 'login', 'noaccess_action' => 'message', 'noaccess_action_message_type' => 'global' ),
+			)
+		);
+	}
+};
+
+$um_rule = function ( bool $on, string $kind, int $id ): void {
+	$options                                       = (array) get_option( 'um_options', array() );
+	$options['restricted_access_post_metabox']     = array( 'post' => 1, 'page' => 1 );
+	$options['restricted_access_taxonomy_metabox'] = array( 'category' => 1, 'post_tag' => 1 );
+	update_option( 'um_options', $options );
+	$on ? update_metadata( $kind, $id, 'um_content_restriction', array( '_um_custom_access_settings' => '1', '_um_accessible' => '2', '_um_access_roles' => array(), '_um_access_hide_from_queries' => '0', '_um_noaccess_action' => '0', '_um_restrict_by_custom_message' => '0' ) ) : delete_metadata( $kind, $id, 'um_content_restriction' );
+};
+
+$pmpro_level = function (): int {
+	global $wpdb;
+	$level = (int) $wpdb->get_var( "SELECT id FROM $wpdb->pmpro_membership_levels ORDER BY id LIMIT 1" );
+
+	if ( ! $level ) {
+		$wpdb->insert( $wpdb->pmpro_membership_levels, array( 'name' => 'Gold', 'description' => '', 'confirmation' => '', 'allow_signups' => 1 ) );
+		$level = (int) $wpdb->insert_id;
+	}
+
+	return $level;
+};
+
+$uam_rule = function ( bool $on, string $type, int $id ): void {
+	global $userAccessManager;
+	$groups = $userAccessManager->getUserGroupHandler();
+	$group  = array_values( $groups->getUserGroups() )[0] ?? null;
+
+	if ( ! $group ) {
+		$group = $userAccessManager->getUserGroupFactory()->createUserGroup();
+		$group->setName( 'Members' );
+		$group->setDescription( '' );
+		$group->setIpRange( '' );
+		$group->save();
+	}
+
+	$on ? $group->addObject( $type, $id ) : $group->removeObject( $type, $id );
+};
+
+/*
+ * For each plugin: is it here, and its rules. The rule "post" is for one post, "category" for the posts of a category, "type"
+ * for all pages, and "parent" for a page whose parent page is protected.
+ */
+$plugins = array(
+	'Members'                  => array(
+		'here'   => fn (): bool => function_exists( 'members_set_post_roles' ),
+		'post'   => fn ( bool $on, int $post ) => $on ? members_set_post_roles( $post, array( 'editor' ) ) : members_delete_post_roles( $post ),
+		'parent' => fn ( bool $on, int $post ) => $on ? members_set_post_roles( $post, array( 'editor' ) ) : members_delete_post_roles( $post ),
+	),
+	'Ultimate Member'          => array(
+		'here'     => fn (): bool => function_exists( 'UM' ),
+		'post'     => fn ( bool $on, int $post ) => $um_rule( $on, 'post', $post ),
+		'category' => fn ( bool $on, int $post, int $category ) => $um_rule( $on, 'term', $category ),
+	),
+	'Paid Memberships Pro'     => array(
+		'here'     => fn (): bool => function_exists( 'pmpro_has_membership_access' ),
+		'post'     => function ( bool $on, int $post ) use ( $pmpro_level ): void {
+			wp_set_current_user( 1 );
+			$request = new WP_REST_Request( 'POST', '/pmpro/v1/post_restrictions' );
+			$request->set_body_params( array( 'post_id' => $post, 'level_ids' => $on ? array( $pmpro_level() ) : array() ) );
+			rest_do_request( $request );
+		},
+		'category' => function ( bool $on, int $post, int $category ) use ( $pmpro_level ): void {
+			pmpro_updateMembershipCategories( $pmpro_level(), $on ? array( $category ) : array() );
+			do_action( 'pmpro_save_membership_level', $pmpro_level() );
+		},
+	),
+	'Simple Membership'        => array(
+		'here'     => fn (): bool => class_exists( 'SwpmProtection', false ),
+		'post'     => fn ( bool $on, int $post ) => $on ? SwpmProtection::apply_protection_to_post( $post ) : SwpmProtection::get_instance()->remove( array( $post ), 'post' )->save(),
+		'category' => fn ( bool $on, int $post, int $category ) => ( $on ? SwpmProtection::get_instance()->apply( array( $category ), 'category' ) : SwpmProtection::get_instance()->remove( array( $category ), 'category' ) )->save(),
+	),
+	'WP-Members'               => array(
+		'here' => fn (): bool => function_exists( 'wpmem_is_blocked' ),
+		'post' => fn ( bool $on, int $post ) => update_post_meta( $post, '_wpmem_block', $on ? '1' : '0' ),
+		'type' => function ( bool $on ): void {
+			$settings                  = get_option( 'wpmembers_settings' );
+			$settings['block']['page'] = $on ? 1 : 0;
+			update_option( 'wpmembers_settings', $settings );
+		},
+	),
+	'Restrict Content'         => array(
+		'here'     => fn (): bool => function_exists( 'rcp_is_restricted_content' ),
+		'post'     => fn ( bool $on, int $post ) => $on ? update_post_meta( $post, 'rcp_user_level', array( 'subscriber' ) ) : delete_post_meta( $post, 'rcp_user_level' ),
+		'category' => fn ( bool $on, int $post, int $category ) => $on ? update_term_meta( $category, 'rcp_restricted_meta', array( 'access_level' => '2' ) ) : delete_term_meta( $category, 'rcp_restricted_meta' ),
+		'type'     => fn ( bool $on ) => $on ? update_option( 'rcp_restricted_post_types', array( 'page' => array( 'user_level' => array( 'all' ) ) ) ) : delete_option( 'rcp_restricted_post_types' ),
+	),
+	// The plugin still has its old version in it, and uses that one on sites that already did.
+	'Restrict Content, old'    => array(
+		'here' => fn (): bool => function_exists( 'rcMetaDisplayNone' ),
+		'post' => fn ( bool $on, int $post ) => update_post_meta( $post, 'rcp_user_level', $on ? 'Subscriber' : 'None' ),
+	),
+	'Groups'                   => array(
+		'here' => fn (): bool => class_exists( 'Groups_Post_Access', false ),
+		'post' => function ( bool $on, int $post ): void {
+			$group = Groups_Group::read_by_name( 'Premium' );
+			$group = $group ? $group->group_id : Groups_Group::create( array( 'name' => 'Premium' ) );
+			Groups_Post_Access::update( array( 'post_id' => $post, 'groups_read' => $on ? array( $group ) : array() ) );
+		},
+	),
+	'Paid Member Subscriptions' => array(
+		'here'     => fn (): bool => function_exists( 'pms_is_post_restricted' ),
+		'post'     => fn ( bool $on, int $post ) => $on ? update_post_meta( $post, 'pms-content-restrict-user-status', 'loggedin' ) : delete_post_meta( $post, 'pms-content-restrict-user-status' ),
+		'category' => fn ( bool $on, int $post, int $category ) => $on ? update_term_meta( $category, 'pms-content-restrict-user-status', 'loggedin' ) : delete_term_meta( $category, 'pms-content-restrict-user-status' ),
+	),
+	'ProfilePress'             => array(
+		'here'     => fn (): bool => defined( 'PPRESS_VERSION_NUMBER' ),
+		'post'     => fn ( bool $on, int $post ) => $ppress_rule( $on, 'post_selected', array( (string) $post ) ),
+		'category' => fn ( bool $on, int $post, int $category ) => $ppress_rule( $on, 'post_w_category', array( (string) $category ) ),
+		'type'     => fn ( bool $on ) => $ppress_rule( $on, 'page_all', array() ),
+	),
+	'Content Control'          => array(
+		'here'     => fn (): bool => function_exists( 'ContentControl\content_is_restricted' ),
+		'post'     => fn ( bool $on, int $post ) => $cc_rule( $on, 'content_is_selected_post', array( 'selected' => array( $post ) ) ),
+		'category' => fn ( bool $on, int $post, int $category ) => $cc_rule( $on, 'content_is_post_with_category', array( 'selected' => array( $category ) ) ),
+		'type'     => fn ( bool $on ) => $cc_rule( $on, 'content_is_page', array() ),
+	),
+	'User Access Manager'      => array(
+		'here'     => fn (): bool => isset( $GLOBALS['userAccessManager'] ),
+		'post'     => fn ( bool $on, int $post ) => $uam_rule( $on, 'post', $post ),
+		'category' => fn ( bool $on, int $post, int $category ) => $uam_rule( $on, 'category', $category ),
+		'parent'   => fn ( bool $on, int $post ) => $uam_rule( $on, 'page', $post ),
+	),
+);
+
+// The steps that have a process of their own: "set <plugin> <rule> <on or off> <post> <category>" and "find <word>".
+if ( isset( $args[4] ) ) {
+	$plugins[ $args[0] ][ $args[1] ]( $args[2] === 'on', (int) $args[3], (int) $args[4] );
+
+	return;
+}
+
+if ( isset( $args[0] ) ) {
+	wp_set_current_user( 1 );
+	echo 'found: ' . implode( ', ', wp_list_pluck( get_posts( array( 's' => $args[0], 'post_type' => array( 'post', 'page' ), 'suppress_filters' => false ) ), 'post_title' ) );
+
+	return;
+}
+
+$run  = fn ( string $command ) => WP_CLI::runcommand( $command, array( 'return' => 'all', 'exit_error' => false ) );
+$word = fn (): string => implode( '', array_map( fn (): string => array( 'ba', 'de', 'fi', 'go', 'ku', 'la', 'me', 'ni', 'po', 'ru' )[ wp_rand( 0, 9 ) ], range( 1, 5 ) ) );
+$look = fn ( string $address ): string => (string) wp_remote_retrieve_body( wp_remote_get( $address, array( 'timeout' => 30, 'redirection' => 0 ) ) );
+
+$failed = 0;
+$check  = function ( string $what, bool $is_right ) use ( &$failed ): void {
+	$failed += $is_right ? 0 : 1;
+	WP_CLI::log( ( $is_right ? '  ok      ' : '  FAILED  ' ) . $what );
+};
+
+if ( ! $look( home_url( '/' ) ) ) {
+	WP_CLI::error( 'The site has to be open at ' . home_url( '/' ) );
+}
+
+$category = (int) ( term_exists( 'Lounge', 'category' )['term_id'] ?? wp_insert_term( 'Lounge', 'category' )['term_id'] );
+$tried    = 0;
+
+foreach ( $plugins as $plugin => $rules ) {
+	if ( ! $rules['here']() ) {
+		continue;
+	}
+
+	unset( $rules['here'] );
+
+	foreach ( $rules as $rule => $set ) {
+		// Words of their own for each rule, so that nothing left over from before is taken for the post. If they were nearly the
+		// same, a search for the secret would take it for a mistyped name, and rightly find the post by its title.
+		$secret = $word();
+		do {
+			$name = $word();
+		} while ( levenshtein( $name, $secret ) < 5 );
+		$create = function ( string $title, int $parent = 0, string $more = '' ) use ( $run, $rule, $secret ): int {
+			$type = in_array( $rule, array( 'type', 'parent' ), true ) ? 'page' : 'post';
+			$made = $run( "post create --porcelain --post_status=publish --post_type=$type --post_parent=$parent --post_title='$title' --post_content='The code of the door is $secret.' $more" );
+
+			// PHP's own notices about WP-CLI may stand before the number.
+			return (int) preg_replace( '/^.*\D/s', '', trim( $made->stdout ) );
+		};
+		$parent = $rule === 'parent' ? $create( 'Parent' ) : 0;
+		$post   = $create( "Handbook $name", $parent, $rule === 'category' ? "--post_category=$category" : '' );
+		$step   = fn ( string $on ) => $run( sprintf( 'eval-file %s %s %s %s %d %d', escapeshellarg( __FILE__ ), escapeshellarg( $plugin ), $rule, $on, $parent ? $parent : $post, $category ) );
+
+		$is_shown = fn (): bool => str_contains( $look( get_permalink( $post ) ), $secret );
+		$by_admin = fn ( string $words ): bool => str_contains( $run( sprintf( 'eval-file %s %s', escapeshellarg( __FILE__ ), $words ) )->stdout, "found: Handbook $name" );
+		$is_found = fn ( string $words, array $more = array() ): bool => str_contains( $look( add_query_arg( array( 's' => rawurlencode( $words ) ) + $more, home_url( '/' ) ) ), "Handbook $name" );
+		$phrase   = "\"door is $secret\"";
+		$feed     = array( 'feed' => 'rss2', 'withcomments' => 1 );
+
+		WP_CLI::log( "$plugin, rule for a $rule" );
+
+		$run( "comment create --comment_post_ID=$post --comment_author=Reader --comment_content='Thank you.' --comment_approved=1" );
+		// WP-Members keeps all posts for members until somebody decides otherwise.
+		$step( 'off' );
+		$run( 'cron event run --due-now' );
+		$check( 'open: the page shows the word, and a search finds it', $is_shown() && $is_found( $secret ) && $is_found( $phrase ) && $is_found( $secret, $feed ) );
+
+		$step( 'on' );
+		$run( 'cron event run --due-now' );
+		$check( 'protected: the page keeps the word', ! $is_shown() );
+		$check( 'protected: a search doesn\'t find the word', ! $is_found( $secret ) );
+		$check( 'protected: the index has the title, and not the word, whoever asks', $by_admin( $name ) && ! $by_admin( $secret ) );
+		$check( 'protected: nor with a typo', ! $is_found( substr_replace( $secret, 'x', 5, 1 ) ) );
+		$check( 'protected: nor in quotes, where WordPress itself searches', ! $is_found( $phrase ) );
+		$check( 'protected: nor does a feed of comments show it', ! $is_found( $secret, $feed ) );
+		WP_CLI::log( '          the title ' . ( $is_found( $name ) ? 'is still found' : 'isn\'t found either: the plugin leaves the post out of searches' ) );
+
+		$step( 'off' );
+		$run( 'cron event run --due-now' );
+		$check( 'open again: the page shows the word, and a search finds it', $is_shown() && $is_found( $secret ) );
+
+		$run( "post delete --force $post " . ( $parent ? $parent : '' ) );
+
+		++$tried;
+	}
+}
+
+$tried ? null : WP_CLI::error( 'None of the plugins is active here.' );
+$failed ? WP_CLI::error( "$failed failed" ) : WP_CLI::success( 'All right' );

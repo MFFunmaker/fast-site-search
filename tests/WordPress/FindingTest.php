@@ -24,7 +24,7 @@ function posts_titled( array $titles ): array {
 	$ids = array_map( fn ( string $title ) => wp_insert_post( array( 'post_title' => $title, 'post_status' => 'publish' ) ), $titles );
 	end_request();
 
-	if ( wp_next_scheduled( 'fast_site_search_work' ) ) {
+	if ( wp_next_scheduled( 'ikes_fast_site_search_work' ) ) {
 		background_work();
 	}
 
@@ -77,7 +77,7 @@ it( 'does not correct a word to one that no post has any more', function () {
 	array_map( fn ( int $id ) => wp_delete_post( $id, true ), $others );
 	end_request();
 
-	if ( wp_next_scheduled( 'fast_site_search_work' ) ) {
+	if ( wp_next_scheduled( 'ikes_fast_site_search_work' ) ) {
 		background_work();
 	}
 
@@ -147,7 +147,7 @@ it( 'finds synonyms however they are written', function ( string $search ) {
 	a_post( 'Bench' );
 	$synonyms = fn () => array( 'Wi-Fi' => array( 'Wireless' ), 'SOFA' => array( 'Couch' ), 'café' => array( 'couches' ), '1911' => array( 'wireless' ) );
 
-	expect( with_filter( 'fast_site_search_synonyms', $synonyms, fn () => found( $search ) ) )->toBe( array( $id ) );
+	expect( with_filter( 'ikes_fast_site_search_synonyms', $synonyms, fn () => found( $search ) ) )->toBe( array( $id ) );
 } )->with( array( 'wi-fi', 'wifi', 'sofa', 'Sofas', 'cafe', '1911' ) );
 
 it( 'is not led astray by words that nobody has or everybody uses', function () {
@@ -182,7 +182,7 @@ it( 'keeps an answer in a persistent cache until something changes', function ()
 			->and( $search() )->toBe( array( $oak, $pine ) );
 
 		// Anything that the answer depends on makes it another question.
-		expect( with_filter( 'fast_site_search_weights', fn () => array( 'content' => 1 ), $search ) )->toBe( array() )
+		expect( with_filter( 'ikes_fast_site_search_weights', fn () => array( 'content' => 1 ), $search ) )->toBe( array() )
 			->and( found( 'oak cabinet', array( 'post__in' => array( $pine ) ) ) )->toBe( array( $pine ) )
 			->and( found( 'oak cabinet', array( 'posts_per_page' => 1 ) ) )->toBe( array( $oak ) );
 
@@ -191,6 +191,6 @@ it( 'keeps an answer in a persistent cache until something changes', function ()
 		wp_delete_post( $pine, true );
 		expect( $search() )->toBe( array( $oak ) );
 	} finally {
-		wp_using_ext_object_cache( $was );
+		wp_using_ext_object_cache( (bool) $was );
 	}
 } );

@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<ruleset name="fast-site-search">
+<ruleset name="ikes-fast-site-search">
 	<file>.</file>
 	<exclude-pattern>/.benchmark/*</exclude-pattern>
 	<exclude-pattern>/benchmark/*</exclude-pattern>
@@ -11,7 +11,7 @@
 	<arg name="basepath" value="."/>
 	<arg value="ps"/>
 
-	<!-- Keep these two in step with the headers in fast-site-search.php and readme.txt. -->
+	<!-- Keep these two in step with the headers in ikes-fast-site-search.php and readme.txt. -->
 	<config name="minimum_wp_version" value="6.5"/>
 	<config name="testVersion" value="8.3-"/>
 
@@ -37,15 +37,15 @@
 	<rule ref="WordPress.WP.I18n">
 		<properties>
 			<property name="text_domain" type="array">
-				<element value="fast-site-search"/>
+				<element value="ikes-fast-site-search"/>
 			</property>
 		</properties>
 	</rule>
 	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
 		<properties>
 			<property name="prefixes" type="array">
-				<element value="FastSiteSearch"/>
-				<element value="fast_site_search"/>
+				<element value="IkesFastSiteSearch"/>
+				<element value="ikes_fast_site_search"/>
 			</property>
 		</properties>
 	</rule>

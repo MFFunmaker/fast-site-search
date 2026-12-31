@@ -5,13 +5,13 @@
  */
 
 global $wpdb;
-$state = json_decode( (string) get_option( 'fast_site_search_index' ), true );
+$state = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true );
 
 if ( empty( $state['live']['number'] ) ) {
-	WP_CLI::error( 'The index is not ready. Run: wp fast-site-search rebuild' );
+	WP_CLI::error( 'The index is not ready. Run: wp ikes-fast-site-search rebuild' );
 }
 
-$terms    = "{$wpdb->prefix}fast_site_search_{$state['live']['number']}_terms";
+$terms    = "{$wpdb->prefix}ikes_fast_site_search_{$state['live']['number']}_terms";
 $posts    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->posts WHERE post_status = 'publish'" );
 $words    = fn ( string $which ) => $wpdb->get_col( "SELECT term FROM $terms WHERE term REGEXP '^[a-z]{5,12}$' AND $which LIMIT 20" );
 $common   = array_values( array_diff( $wpdb->get_col( "SELECT term FROM $terms WHERE term REGEXP '^[a-z]{5,12}$' ORDER BY posts DESC LIMIT 60" ), array( 'their', 'these', 'which', 'there', 'about', 'other', 'where', 'after', 'would', 'being', 'could', 'should', 'through', 'between' ) ) );
@@ -42,7 +42,7 @@ $kinds = array(
 );
 
 if ( ( $args[0] ?? '' ) === 'wordpress' ) {
-	add_filter( 'fast_site_search_answers', '__return_false' );
+	add_filter( 'ikes_fast_site_search_answers', '__return_false' );
 	$kinds = array_map( fn ( array $kind ) => array( array_slice( $kind[0], 0, 3 ), $kind[1] ), $kinds );
 }
 

@@ -3,11 +3,11 @@
 namespace Tests\Fakes;
 
 use Closure;
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Domain\Dictionary;
-use FastSiteSearch\Searching\Domain\KnownTerm;
-use FastSiteSearch\Searching\Domain\Occurrence;
-use FastSiteSearch\Searching\Domain\Occurrences;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Searching\Domain\Occurrence;
+use IkesFastSiteSearch\Searching\Domain\Occurrences;
 
 /**
  * The index of a few posts, in memory.
@@ -65,6 +65,8 @@ final class SmallLibrary implements Dictionary, Occurrences {
 		return count( $this->posts );
 	}
 
+	public function prefetch( array $stems, array $beginnings ): void {}
+
 	public function with_stems( array $stems ): array {
 		return $this->where( fn ( KnownTerm $term ) => in_array( $term->stem, $stems, true ) );
 	}
@@ -82,50 +84,48 @@ final class SmallLibrary implements Dictionary, Occurrences {
 		return array_values( $this->terms );
 	}
 
-	public function load( array $terms, ?array $only = null ): void {}
+	/**
+	 * Very small ones. So every test also shows whether what is found in the parts is put together well.
+	 */
+	public function parts( array $terms, int $most ): array {
+		$post_ids = array_keys( $this->posts );
+		$parts    = array();
+		$first    = 0;
+		sort( $post_ids );
 
-	public function of( string $term, ?array $only = null ): iterable {
-		$list = $this->occurrences[ "t$term" ] ?? array();
+		foreach ( array_chunk( $post_ids, 2 ) as $some ) {
+			$parts[] = array( $first, max( $some ) );
+			$first   = max( $some ) + 1;
+		}
 
-		// In two lists, because the real index gives many.
-		foreach ( array_chunk( $list, max( 2, 2 * intdiv( count( $list ), 4 ) ) ) as $some ) {
-			yield array_combine( range( 1, count( $some ) ), $some );
+		$parts[] = array( $first, PHP_INT_MAX );
+
+		return $parts;
+	}
+
+	public function load( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): void {}
+
+	public function of( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable {
+		foreach ( $terms as $term ) {
+			$pairs = array_filter( array_chunk( $this->occurrences[ "t$term" ] ?? array(), 2 ), fn ( array $pair ) => $pair[0] >= $first && $pair[0] <= $last );
+
+			// In two lists, because the real index gives many.
+			foreach ( array_chunk( $pairs, max( 1, intdiv( count( $pairs ), 2 ) ) ) as $some ) {
+				$post_id = $some[0][0] - 1;
+				$steps   = array();
+				$codes   = array();
+
+				foreach ( $some as $i => [ $of_pair, $code ] ) {
+					$steps[ $i + 1 ] = $of_pair - ( $some[ $i - 1 ][0] ?? $post_id );
+					$codes[ $i + 1 ] = $code;
+				}
+
+				yield $term => array( $post_id, $steps, range( 0, count( $some ) ), $codes );
+			}
 		}
 	}
 
-	public function release( array $terms = array() ): void {}
-
-	public function load_summaries( array $terms ): void {}
-
-	public function load_range( array $terms, int $min_post, int $max_post ): void {}
-
-	public function blocks( string $term ): array {
-		return array();
-	}
-
-	public function of_range( string $term, int $min_post, int $max_post ): iterable {
-		$list = $this->occurrences[ "t$term" ] ?? array();
-
-		if ( ! $list ) {
-			return;
-		}
-
-		$count  = count( $list ) >> 1;
-		$first  = $list[0];
-		$prev   = $first;
-		$values = array();
-		$codes  = array();
-
-		for ( $i = 0, $end = count( $list ); $i < $end; $i += 2 ) {
-			$values[] = $list[ $i ] - $prev;
-			$prev     = $list[ $i ];
-			$codes[]  = $list[ $i + 1 ];
-		}
-
-		$combined = array_merge( $values, $codes );
-
-		yield array( $first, $count, array_combine( range( 1, count( $combined ) ), $combined ) );
-	}
+	public function release(): void {}
 
 	public function meaning( int $code ): Occurrence {
 		return $this->meanings[ $code ];

@@ -4,7 +4,7 @@
  * Failures, edits at the same moment and other processes: no change to a post is ever lost, and no request breaks.
  */
 
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( fn () => empty_site() );
 
@@ -13,7 +13,7 @@ beforeEach( fn () => empty_site() );
  */
 function while_unreadable( array $post_ids, Closure $work ): mixed {
 	return with_filter(
-		'fast_site_search_fields',
+		'ikes_fast_site_search_fields',
 		fn ( array $fields, int $post_id ) => in_array( $post_id, $post_ids, true ) ? throw new RuntimeException( 'A faulty filter' ) : $fields,
 		$work
 	);
@@ -63,7 +63,7 @@ it( 'takes no post out of the index because it could not be read', function () {
 
 it( 'replaces a post completely or not at all', function ( string $table ) {
 	$id = a_post( 'Walnut cabinet' );
-	while_failing( "/^\s*(INSERT|REPLACE|UPDATE|DELETE)\D+\w*fast_site_search_\d+_$table/", fn () => rename_post( $id, 'Oak cabinet' ) );
+	while_failing( "/^\s*(INSERT|REPLACE|UPDATE|DELETE)\D+\w*ikes_fast_site_search_\d+_$table/", fn () => rename_post( $id, 'Oak cabinet' ) );
 
 	expect( found( 'walnut' ) )->toBe( array( $id ) )->and( found( 'oak' ) )->toBe( array() );
 
@@ -74,11 +74,35 @@ it( 'replaces a post completely or not at all', function ( string $table ) {
 		->and( found( 'cabinett' ) )->toBe( array( $id ) );
 } )->with( array( 'postings', 'terms', 'nearby', 'posts', 'fields', 'kinds' ) );
 
+it( 'replaces a post completely or not at all, also where its rows go past WordPress', function ( string $table ) {
+	global $wpdb;
+	$id     = a_post( 'Walnut cabinet' );
+	$number = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['live']['number'];
+
+	// Nobody listens to the statements here, so the database itself has to refuse them.
+	$wpdb->query( "CREATE TRIGGER refuses BEFORE INSERT ON {$wpdb->prefix}ikes_fast_site_search_{$number}_$table FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'The disk is full'" );
+
+	try {
+		rename_post( $id, 'Oak cabinet' );
+		expect( index()->failures )->toBe( array( $id => 'Fast Site Search: The disk is full' ) )
+			->and( found( 'walnut' ) )->toBe( array( $id ) )
+			->and( found( 'oak' ) )->toBe( array() );
+	} finally {
+		$wpdb->query( 'DROP TRIGGER refuses' );
+	}
+
+	hourly_check();
+	expect( index()->failures )->toBe( array() )
+		->and( found( 'walnut' ) )->toBe( array() )
+		->and( found( 'oak' ) )->toBe( array( $id ) )
+		->and( found( 'cabinett' ) )->toBe( array( $id ) );
+} )->with( array( 'postings', 'terms', 'nearby', 'posts' ) );
+
 it( 'loses no change while the whole index is out of order', function () {
 	$id = a_post( 'Walnut cabinet' );
 
 	// Even setting a change aside fails.
-	while_failing( '/^\s*(INSERT|REPLACE|UPDATE|DELETE)(?!.*\(post_id\)).*fast_site_search_\d/s', fn () => rename_post( $id, 'Oak cabinet' ) );
+	while_failing( '/^\s*(INSERT|REPLACE|UPDATE|DELETE)(?!.*\(post_id, revision\)).*ikes_fast_site_search_\d/s', fn () => rename_post( $id, 'Oak cabinet' ) );
 	expect( index()->waiting )->toBe( 1 );
 
 	background_work();
@@ -87,9 +111,11 @@ it( 'loses no change while the whole index is out of order', function () {
 
 it( 'loses no change when the connection is lost', function ( string $moment ) {
 	global $wpdb;
-	$id   = a_post( 'Oak cabinet' );
-	$kill = function ( string $sql ) use ( &$kill, $moment, $wpdb ) {
+	$id        = a_post( 'Oak cabinet' );
+	$is_killed = false;
+	$kill      = function ( string $sql ) use ( &$kill, &$is_killed, $moment, $wpdb ) {
 		if ( preg_match( $moment, $sql ) ) {
+			$is_killed = true;
 			remove_filter( 'query', $kill );
 			another_connection()->query( 'KILL ' . (int) mysqli_thread_id( $wpdb->dbh ) );
 			usleep( 100_000 );
@@ -101,13 +127,14 @@ it( 'loses no change when the connection is lost', function ( string $moment ) {
 	$wpdb->suppress_errors();
 	with_filter( 'query', $kill, fn () => warnings_of( fn () => rename_post( $id, 'Fir cabinet' ) ) );
 	$wpdb->suppress_errors( false );
+	expect( $is_killed )->toBeTrue();
 
 	// WordPress connects again by itself, and repeats only the last statement.
 	hourly_check();
 	expect( found( 'fir' ) )->toBe( array( $id ) )->and( found( 'oak' ) )->toBe( array() )->and( index()->posts )->toBe( 1 );
 } )->with( array(
 	'at the end of the transaction' => '/^COMMIT/',
-	'in the middle of it'           => '/REPLACE INTO \S+_posts/',
+	'in the middle of it'           => '/^INSERT INTO \S+_posts/',
 	'before it'                     => '/^START TRANSACTION/',
 ) );
 
@@ -115,7 +142,7 @@ it( 'does not break a request because the index is damaged', function () {
 	global $wpdb;
 	$id = a_post( 'Oak cabinet' );
 
-	foreach ( $wpdb->get_col( "SHOW TABLES LIKE '%fast\_site\_search\_%'" ) as $table ) {
+	foreach ( $wpdb->get_col( "SHOW TABLES LIKE '%ikes\_fast\_site\_search\_%'" ) as $table ) {
 		$wpdb->query( "DROP TABLE $table" );
 	}
 
@@ -130,10 +157,19 @@ it( 'does not break a request because the index is damaged', function () {
 	expect( index()->is_searchable )->toBeTrue()->and( is_answered( array( 's' => 'fir' ) ) )->toBeTrue()->and( found( 'fir' ) )->toBe( array( $id ) );
 } );
 
+it( 'finds everything again after a statement has failed, in the same request and in later ones', function () {
+	$ids = array( a_post( 'Oak cabinet' ), a_post( 'Cherry cabinet' ), a_post( 'Oak table' ) );
+	while_failing( '/SELECT term_id, first_post, postings/', fn () => found( 'oak cabinet' ) );
+
+	expect( found( 'oak cabinet' ) )->toBe( array( $ids[0], $ids[2], $ids[1] ) );
+	new_request();
+	expect( found( 'oak cabinet' ) )->toBe( array( $ids[0], $ids[2], $ids[1] ) );
+} );
+
 it( 'does not break a request because an index can not be made', function () {
-	delete_option( 'fast_site_search_index' );
+	delete_option( 'ikes_fast_site_search_index' );
 	while_failing( '/CREATE TABLE/', fn () => hourly_check() );
-	expect( wp_next_scheduled( 'fast_site_search_work' ) )->not->toBeFalse()->and( index()->is_searchable )->toBeFalse();
+	expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->not->toBeFalse()->and( index()->is_searchable )->toBeFalse();
 
 	background_work();
 	expect( index()->is_searchable )->toBeTrue();
@@ -142,14 +178,14 @@ it( 'does not break a request because an index can not be made', function () {
 it( 'indexes a post again that changed while it was being indexed', function () {
 	$id   = a_post( 'Walnut cabinet' );
 	$edit = function ( array $fields ) use ( &$edit, $id ) {
-		remove_filter( 'fast_site_search_fields', $edit );
+		remove_filter( 'ikes_fast_site_search_fields', $edit );
 		// Another request saves the post after its text was read.
 		wp_update_post( array( 'ID' => $id, 'post_title' => 'Cherry cabinet' ) );
 
 		return $fields;
 	};
 
-	with_filter( 'fast_site_search_fields', $edit, fn () => rename_post( $id, 'Oak cabinet' ) );
+	with_filter( 'ikes_fast_site_search_fields', $edit, fn () => rename_post( $id, 'Oak cabinet' ) );
 	background_work();
 	expect( index()->waiting )->toBe( 0 )->and( found( 'cherry' ) )->toBe( array( $id ) )->and( found( 'oak' ) )->toBe( array() );
 } );
@@ -164,7 +200,7 @@ it( 'waits while another process is indexing', function () {
 		->and( found( 'walnut' ) )->toBe( array() )
 		->and( index()->waiting )->toBe( 1 )
 		// The other one needs time, so there is no use in trying again at once.
-		->and( wp_next_scheduled( 'fast_site_search_work' ) )->toBeGreaterThan( time() + 20 );
+		->and( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->toBeGreaterThan( time() + 20 );
 
 	$other->release();
 	background_work();
@@ -175,7 +211,7 @@ it( 'does not wait for ever for a process that died', function () {
 	expect( index_lock()->acquire() )->toBeTrue()->and( index_lock()->acquire() )->toBeFalse();
 
 	// Its time is up.
-	$GLOBALS['wpdb']->query( "UPDATE {$GLOBALS['wpdb']->options} SET option_value = '1000-x' WHERE option_name = 'fast_site_search_lock'" );
+	$GLOBALS['wpdb']->query( "UPDATE {$GLOBALS['wpdb']->options} SET option_value = '1000-x' WHERE option_name = 'ikes_fast_site_search_lock'" );
 	$id = a_post( 'Walnut cabinet' );
 	expect( found( 'walnut' ) )->toBe( array( $id ) );
 } );
@@ -184,14 +220,14 @@ it( 'does not write to the index after another process has taken over', function
 	global $wpdb;
 	$id   = a_post( 'Walnut cabinet' );
 	$take = function ( array $fields ) use ( $wpdb ) {
-		$wpdb->query( "UPDATE $wpdb->options SET option_value = '99999999999-other' WHERE option_name = 'fast_site_search_lock'" );
+		$wpdb->query( "UPDATE $wpdb->options SET option_value = '99999999999-other' WHERE option_name = 'ikes_fast_site_search_lock'" );
 		return $fields;
 	};
 
-	with_filter( 'fast_site_search_fields', $take, fn () => warnings_of( fn () => rename_post( $id, 'Oak cabinet' ) ) );
+	with_filter( 'ikes_fast_site_search_fields', $take, fn () => warnings_of( fn () => rename_post( $id, 'Oak cabinet' ) ) );
 	expect( found( 'oak' ) )->toBe( array() )->and( index()->waiting )->toBe( 1 );
 
-	$wpdb->query( "DELETE FROM $wpdb->options WHERE option_name = 'fast_site_search_lock'" );
+	$wpdb->query( "DELETE FROM $wpdb->options WHERE option_name = 'ikes_fast_site_search_lock'" );
 	background_work();
 	expect( found( 'oak' ) )->toBe( array( $id ) );
 } );
@@ -203,7 +239,7 @@ it( 'gives the lock back after a failure', function () {
 
 	expect( index_lock()->acquire() )->toBeTrue();
 	index_lock()->release();
-	$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = 'fast_site_search_lock'" );
+	$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = 'ikes_fast_site_search_lock'" );
 } );
 
 it( 'goes on with work that a killed process left', function () {
@@ -222,27 +258,29 @@ it( 'has an hourly check scheduled, whatever happens to the schedule', function 
 
 	foreach ( $GLOBALS['wp_filter']['init']->callbacks as $callbacks ) {
 		foreach ( $callbacks as $callback ) {
-			if ( $callback['function'] instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback['function'] ) )->getClosureScopeClass()?->getName(), 'FastSiteSearch\\' ) ) {
+			if ( $callback['function'] instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback['function'] ) )->getClosureScopeClass()?->getName(), 'IkesFastSiteSearch\\' ) ) {
 				$callback['function']();
 			}
 		}
 	}
 
-	expect( wp_next_scheduled( 'fast_site_search_check' ) )->not->toBeFalse();
+	expect( wp_next_scheduled( 'ikes_fast_site_search_check' ) )->not->toBeFalse();
 } );
 
 it( 'does not collect in memory what WordPress and other plugins remember of each post', function () {
 	a_post( 'Oak cabinet' );
-	add_option( 'fast_site_search_test', 'yes' );
+	add_option( 'ikes_fast_site_search_test', 'yes' );
 	$GLOBALS['wpdb']->queries = array( 'an old statement' );
-	wp_cache_set( 'old', 'something', 'fast_site_search_test' );
+	// Redis would still have it, but this is about the memory of the process.
+	wp_cache_add_non_persistent_groups( 'ikes_fast_site_search_test' );
+	wp_cache_set( 'old', 'something', 'ikes_fast_site_search_test' );
 
-	with_filter( 'fast_site_search_taxonomies', fn () => array( 'category' ), fn () => hourly_check() );
+	with_filter( 'ikes_fast_site_search_taxonomies', fn () => array( 'category' ), fn () => hourly_check() );
 
 	expect( $GLOBALS['wpdb']->queries )->not->toContain( 'an old statement' )
-		->and( wp_cache_get( 'old', 'fast_site_search_test' ) )->toBeFalse()
-		->and( get_option( 'fast_site_search_test' ) )->toBe( 'yes' );
-	delete_option( 'fast_site_search_test' );
+		->and( wp_cache_get( 'old', 'ikes_fast_site_search_test' ) )->toBeFalse()
+		->and( get_option( 'ikes_fast_site_search_test' ) )->toBe( 'yes' );
+	delete_option( 'ikes_fast_site_search_test' );
 } );
 
 it( 'leaves many changed posts to the background when the visitor would have to wait', function () {
