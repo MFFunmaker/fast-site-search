@@ -1,17 +1,22 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Selection;
+use IkesFastSiteSearch\Indexing\Application\Contracts\AddedField;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Selection;
 
 /**
  * What the current site wants to have indexed.
  */
 final readonly class WordPressCorpus {
 
+	/**
+	 * @param list<string> $influences What decides about the text of posts, besides the fields that other plugins add.
+	 */
 	public function __construct(
 		private Selection $selection,
+		private array $influences = array(),
 	) {}
 
 	/**
@@ -30,23 +35,29 @@ final readonly class WordPressCorpus {
 		 *
 		 * @param list<string> $types Those that WordPress searches, except media and what the owner has left out.
 		 */
-		$types = (array) apply_filters( 'fast_site_search_post_types', $types );
+		$types = (array) apply_filters( 'ikes_fast_site_search_post_types', $types );
 
 		/**
 		 * Filters the taxonomies whose terms are indexed with their posts. A new index is made after a change.
 		 *
 		 * @param list<string> $taxonomies By default the public ones.
 		 */
-		$taxonomies = (array) apply_filters( 'fast_site_search_taxonomies', array_values( get_taxonomies( array( 'public' => true ) ) ) );
+		$taxonomies = (array) apply_filters( 'ikes_fast_site_search_taxonomies', array_values( get_taxonomies( array( 'public' => true ) ) ) );
 
 		/**
 		 * Filters the custom fields that are indexed. A new index is made after a change.
 		 *
 		 * @param list<string> $keys Meta keys: the product code that shops use, and those that the owner has added.
 		 */
-		$meta_keys = (array) apply_filters( 'fast_site_search_meta_keys', array_values( array_unique( array( '_sku', ...$this->selection->meta_keys ) ) ) );
+		$meta_keys = (array) apply_filters( 'ikes_fast_site_search_meta_keys', array_values( array_unique( array( '_sku', ...$this->selection->meta_keys ) ) ) );
 
-		return new Corpus( self::names( $types ), array_values( get_post_stati( array( 'public' => true ) ) ), self::names( $taxonomies ), self::names( $meta_keys ) );
+		return new Corpus(
+			self::names( $types ),
+			array_values( get_post_stati( array( 'public' => true ) ) ),
+			self::names( $taxonomies ),
+			self::names( $meta_keys ),
+			array( ...$this->influences, ...array_map( fn ( AddedField $field ) => "$field->name:$field->version", AddedFields::all() ) ),
+		);
 	}
 
 	/**

@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Domain\Dictionary;
-use FastSiteSearch\Searching\Domain\KnownTerm;
-use FastSiteSearch\Searching\Domain\Occurrences;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Searching\Domain\Occurrences;
 
 /**
  * Counts the posts that have a word, in any of its forms.
@@ -69,11 +69,10 @@ final readonly class CountPosts {
 
 		$posts = array();
 
-		foreach ( $forms as $form ) {
-			foreach ( $this->occurrences->of( $form->text ) as $list ) {
-				for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-					$posts[ $list[ $i ] ] = true;
-				}
+		foreach ( $this->occurrences->of( array_column( $forms, 'text' ) ) as [ $post_id, $steps ] ) {
+			foreach ( $steps as $step ) {
+				$post_id          += $step;
+				$posts[ $post_id ] = true;
 			}
 		}
 

@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Puts posts in the order that a query of WordPress asks for, such as the newest first.
@@ -94,6 +94,9 @@ final readonly class PostOrder {
 		$cursor  = null;
 		$id_col  = "{$this->posts}.ID";
 		$date    = "{$this->posts}.post_date";
+
+		// Another plugin's condition may have a percent sign in it, which is no placeholder.
+		[ $where, $extra ] = str_replace( '%', '%%', array( $where, $extra ) );
 
 		for ( $round = 0; $round < 3; $round++ ) {
 			if ( $pairs !== null && count( $pairs ) > 1 ) {

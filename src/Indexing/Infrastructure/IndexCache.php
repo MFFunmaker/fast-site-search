@@ -1,19 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexedField;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedKind;
-use FastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedKind;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 
 /**
- * Persistent WordPress object-cache adapter for index primitives (metadata, dictionary lookups, and bounded compressed
- * posting blocks). Every key is scoped to the generation's table name and Cache::GROUP's last_changed salt so writes to
+ * Persistent WordPress object-cache adapter for index primitives (metadata, dictionary lookups, and bounded posting
+ * blocks). Every key is scoped to the generation's table name and Cache::GROUP's last_changed salt so writes to
  * unrelated WordPress post types (orders, revisions, drafts) never flush cached index primitives.
  */
 final class IndexCache {
 
-	/** Maximum combined compressed bytes (summary + postings) cached per term in external object cache. */
+	/** The blocks of a term are kept in an external object cache up to so many bytes. */
 	public const int MAX_POSTINGS_BYTES = 32_768;
 
 	private readonly string $table_tag;
@@ -196,30 +196,28 @@ final class IndexCache {
 	}
 
 	/**
-	 * Batched lookup of cached complete raw posting blocks ([first_post, summary, postings]) by term text.
+	 * @param list<int> $term_ids
 	 *
-	 * @param list<string> $terms
-	 *
-	 * @return array<string, list<array{int, string, string}>> Only terms found in cache.
+	 * @return array<int, array<int, string>> All blocks of the terms that are there, by term and first post.
 	 */
-	public function get_postings( array $terms ): array {
-		if ( ! $this->enabled() || ! $terms ) {
+	public function get_postings( array $term_ids ): array {
+		if ( ! $this->enabled() || ! $term_ids ) {
 			return array();
 		}
 
 		$ns   = $this->namespace();
 		$keys = array();
 
-		foreach ( $terms as $term ) {
-			$keys[ $term ] = 'p:' . $ns . ':' . md5( $term );
+		foreach ( $term_ids as $id ) {
+			$keys[ $id ] = "p:$ns:$id";
 		}
 
 		$raw = $this->get_many( array_values( $keys ) );
 		$out = array();
 
-		foreach ( $keys as $term => $key ) {
+		foreach ( $keys as $id => $key ) {
 			if ( isset( $raw[ $key ] ) && is_array( $raw[ $key ] ) ) {
-				$out[ $term ] = $raw[ $key ];
+				$out[ $id ] = $raw[ $key ];
 			}
 		}
 
@@ -227,38 +225,21 @@ final class IndexCache {
 	}
 
 	/**
-	 * Caches complete raw compressed block lists for terms whose total compressed footprint fits under MAX_POSTINGS_BYTES.
+	 * Keeps those that are not too large for an object cache.
 	 *
-	 * @param array<string, list<array{int, string, ?string}>> $blocks_by_term
+	 * @param array<int, array<int, string>> $blocks All blocks of some terms, by term and first post.
 	 */
-	public function set_postings( array $blocks_by_term ): void {
-		if ( ! $this->enabled() || ! $blocks_by_term ) {
+	public function set_postings( array $blocks ): void {
+		if ( ! $this->enabled() ) {
 			return;
 		}
 
 		$ns    = $this->namespace();
 		$items = array();
 
-		foreach ( $blocks_by_term as $term => $blocks ) {
-			$bytes = 0;
-			$full  = true;
-
-			foreach ( $blocks as $block ) {
-				if ( $block[2] === null ) {
-					$full = false;
-					break;
-				}
-
-				$bytes += strlen( $block[1] ) + strlen( $block[2] );
-
-				if ( $bytes > self::MAX_POSTINGS_BYTES ) {
-					$full = false;
-					break;
-				}
-			}
-
-			if ( $full ) {
-				$items[ 'p:' . $ns . ':' . md5( (string) $term ) ] = $blocks;
+		foreach ( $blocks as $id => $of_term ) {
+			if ( array_sum( array_map( strlen( ... ), $of_term ) ) <= self::MAX_POSTINGS_BYTES ) {
+				$items[ "p:$ns:$id" ] = $of_term;
 			}
 		}
 

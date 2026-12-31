@@ -4,10 +4,10 @@
  * With many posts the conditions of a query are asked in quicker ways than WordPress would. The posts are the same.
  */
 
-use FastSiteSearch\Searching\Infrastructure\PostFilter;
-use FastSiteSearch\Searching\Infrastructure\PostOrder;
-use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Searching\Infrastructure\PostFilter;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( function () {
 	empty_site();
@@ -173,6 +173,17 @@ it( 'puts many posts in the order that WordPress would', function ( array $query
 	'by price'     => array( array( 'orderby' => 'meta_value_num', 'meta_key' => 'price', 'order' => 'ASC', 'post_type' => array( 'post', 'page' ) ) ),
 	'by type'      => array( array( 'orderby' => array( 'type' => 'ASC', 'modified' => 'DESC' ), 'post_type' => array( 'post', 'page' ) ) ),
 ) );
+
+it( 'takes a percent sign in the condition of another plugin for what it is', function ( string $order ) {
+	global $wpdb;
+	[ $join, $where, $groupby, $orderby ] = clauses_of( array( 'orderby' => 'date', 'order' => $order ) );
+	$where   .= " AND $wpdb->posts.post_title NOT LIKE '%s:4:\\\"None\\\"%' AND $wpdb->posts.post_title NOT LIKE '%d%%f%'";
+	$expected = array_map( intval( ... ), $this->db->column( "SELECT ID FROM $wpdb->posts WHERE 1=1 $where ORDER BY $orderby, ID DESC" ) );
+
+	expect( count( $expected ) )->toBeGreaterThan( 1000 )
+		->and( ( new PostOrder( $this->db, $wpdb->posts, $join, $where, $groupby, $orderby ) )->slice( $expected, 0, 10 ) )->toBe( array_slice( $expected, 0, 10 ) )
+		->and( ( new PostOrder( $this->db, $wpdb->posts, $join, $where, $groupby, $orderby ) )->slice( $expected, 990, 10 ) )->toBe( array_slice( $expected, 990, 10 ) );
+} )->with( array( 'DESC', 'ASC' ) );
 
 it( 'gives other posts each time when a query asks for that', function () {
 	global $wpdb;

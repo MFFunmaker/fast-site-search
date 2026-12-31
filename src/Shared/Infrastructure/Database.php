@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Shared\Infrastructure;
+namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 use Closure;
 use LogicException;
@@ -375,7 +375,19 @@ final class Database {
 			return false;
 		}
 
-		return ! function_exists( 'has_filter' ) || ! has_filter( 'query' );
+		// Whoever listens to WordPress's statements shall see these too. WordPress itself always listens, once for every connection
+		// that a plugin has, but only to put back the percent signs that it has hidden, and here it hides none.
+		foreach ( $GLOBALS['wp_filter']['query']->callbacks ?? array() as $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				$listener = $callback['function'];
+
+				if ( ! is_array( $listener ) || ! $listener[0] instanceof wpdb || $listener[1] !== 'remove_placeholder_escape' ) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	private function insert_byte_limit( bool $is_binary ): int {

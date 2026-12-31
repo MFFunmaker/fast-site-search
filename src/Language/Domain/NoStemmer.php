@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * For languages without a stemmer: every word is its own stem.

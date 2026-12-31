@@ -265,7 +265,7 @@
 		element.inert = true;
 		element.classList.add( 'fss-ghost' );
 		Object.assign( element.style, { transform: '', top: `${ box.top }px`, left: `${ box.left }px`, width: `${ box.width }px` } );
-		document.getElementById( 'fast-site-search' ).append( element );
+		document.getElementById( 'ikes-fast-site-search' ).append( element );
 		there.to( 0 );
 	};
 
@@ -457,4 +457,4 @@
 	}, true );
 
 	app.motion = motion;
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

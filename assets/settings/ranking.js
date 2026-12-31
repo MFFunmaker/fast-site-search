@@ -92,4 +92,4 @@
 		// Of those with the same score the newer one comes first.
 		return results.sort( ( a, b ) => b.score - a.score || b.post.id - a.post.id );
 	};
-}( globalThis.fastSiteSearch ??= {} ) );
+}( globalThis.ikesFastSiteSearch ??= {} ) );

@@ -1,9 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostPrinter;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use Throwable;
 use WP_User;
 
@@ -20,6 +22,9 @@ final class ChangeWatcher {
 
 	/** @var array<int, array<int, true>> Post IDs, as keys, by site. */
 	private array $changed = array();
+
+	/** @var array<int, true> Sites, as keys, where this request has changed a post that searches find. */
+	private array $has_changed_found = array();
 
 	private bool $is_ending = false;
 
@@ -42,10 +47,12 @@ final class ChangeWatcher {
 		// Also when a post gets another type or author, which is not a save. An import may turn this one off.
 		$this->on( 'clean_post_cache', $this->cache_cleaned( ... ) );
 		$this->on( 'deleted_post', $this->post_changed( ... ) );
+		$this->on( 'wp_cache_set_last_changed', $this->change_marked( ... ) );
 
-		// A comment changes only the number of comments, and a busy post would be indexed again for each one.
+		// A comment changes only the number of comments, and a busy post would be indexed again for each one. The end comes after
+		// all others, because WooCommerce then saves the new rating of a product.
 		$this->on( 'pre_wp_update_comment_count_now', $this->counting_comments_start( ... ) );
-		$this->on( 'wp_update_comment_count', $this->counting_comments_end( ... ) );
+		$this->on( 'wp_update_comment_count', $this->counting_comments_end( ... ), PHP_INT_MAX );
 
 		// Every way to give a post a term or take one away ends in one of these, deleting the term included.
 		$this->on( 'added_term_relationship', $this->terms_changed( ... ) );
@@ -68,7 +75,7 @@ final class ChangeWatcher {
 		 *
 		 * @param int|list<int> $post_ids The posts that have to be read again.
 		 */
-		$this->on( 'fast_site_search_reindex', fn ( int|array $post_ids ) => $this->note( array_map( intval( ... ), (array) $post_ids ) ) );
+		$this->on( 'ikes_fast_site_search_reindex', fn ( int|array $post_ids ) => $this->note( array_map( intval( ... ), (array) $post_ids ) ) );
 
 		$this->on( 'shutdown', $this->finish( ... ), 1000 );
 	}
@@ -109,6 +116,16 @@ final class ChangeWatcher {
 	private function cache_cleaned( int $post_id ): void {
 		if ( ! isset( $this->counting_comments[ $post_id ] ) ) {
 			$this->note( array( $post_id ) );
+		}
+	}
+
+	/**
+	 * WordPress marks each change of a post. The first one of a post that searches find has already been noted, but it may change
+	 * again. Then the mark says more than the notes, until they are written anew at the end.
+	 */
+	private function change_marked( string $group, mixed $time, mixed $before ): void {
+		if ( $group === 'posts' && ! isset( $this->has_changed_found[ get_current_blog_id() ] ) ) {
+			Cache::follow( $time, $before );
 		}
 	}
 
@@ -214,7 +231,8 @@ final class ChangeWatcher {
 	 * @param list<int> $post_ids
 	 */
 	private function note( array $post_ids ): void {
-		if ( ! $post_ids ) {
+		// A shortcode that changes its own post, such as one that counts, would have it printed again and again.
+		if ( ! $post_ids || PostPrinter::is_printing() ) {
 			return;
 		}
 
@@ -222,8 +240,8 @@ final class ChangeWatcher {
 		$new     = $this->is_ending ? $post_ids : array_values( array_filter( $post_ids, fn ( int $post_id ) => ! isset( $changed[ $post_id ] ) ) );
 		$changed = array_fill_keys( $new, true ) + ( $changed ?? array() );
 
-		if ( $new ) {
-			( $this->notes )()->posts( $new );
+		if ( $new && ( $this->notes )()->posts( $new ) ) {
+			$this->has_changed_found[ get_current_blog_id() ] = true;
 		}
 
 		if ( $this->is_ending ) {

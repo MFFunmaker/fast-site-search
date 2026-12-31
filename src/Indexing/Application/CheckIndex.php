@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application;
+namespace IkesFastSiteSearch\Indexing\Application;
 
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
 
 /**
  * Finds work that nothing else would start: what failed earlier, what changed without anybody noticing, and what is left

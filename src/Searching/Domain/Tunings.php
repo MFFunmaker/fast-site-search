@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * Keeps how the owner has set the site's search.

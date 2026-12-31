@@ -1,12 +1,12 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Ranking;
-use FastSiteSearch\Searching\Domain\Tuning;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Domain\Tuning;
 
 /**
  * Finds the posts that could get to the top of a search if one of the fields was worth more or less. Whoever has these and
@@ -21,7 +21,7 @@ final readonly class FindContenders {
 	 * How many of the best posts are taken as things are, and for each other weight. As many as a search wants to have with
 	 * every word, or whoever has only these would miss some and let in those with only some of the words.
 	 */
-	private const int BEST       = 60;
+	public const int BEST        = 60;
 	private const int BEST_OTHER = 30;
 
 	/** A preview without them only shows changes a little later, so they may not take long. */
@@ -45,7 +45,7 @@ final readonly class FindContenders {
 		$latest     = hrtime( true ) + self::MOST_NANOSECONDS;
 		$unsearched = array_values( array_filter( $fields, fn ( string $field ) => $engine->weight( $field ) === 0.0 ) );
 		$everywhere = $unsearched ? $engine->with_weights( array_fill_keys( $unsearched, 1.0 ) ) : $engine;
-		$all        = $ranking->total() > self::MOST ? null : $this->search_posts->rank( $requirement, $everywhere, $eligibility, Breadth::WIDEST );
+		$all        = $ranking->total() > self::MOST ? null : $this->search_posts->rank( $requirement, $everywhere, $eligibility, Breadth::WIDEST, self::MOST );
 
 		if ( $all && $all->total() <= self::MOST ) {
 			// When the current weights found nothing, the ranking came from doubtful typo fallback while raising a weight
@@ -64,7 +64,7 @@ final readonly class FindContenders {
 				}
 
 				if ( (float) $weight !== $engine->weight( $field ) ) {
-					array_push( $posts, ...$this->search_posts->rank( $requirement, $engine->with( $field, $weight ), $eligibility )->best( 0, self::BEST_OTHER ) );
+					array_push( $posts, ...$this->search_posts->rank( $requirement, $engine->with( $field, $weight ), $eligibility, most: self::BEST_OTHER )->best( 0, self::BEST_OTHER ) );
 				}
 			}
 		}

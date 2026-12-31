@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application\Contracts;
+namespace IkesFastSiteSearch\Searching\Application\Contracts;
 
 /**
  * One result of a search that was tried out.

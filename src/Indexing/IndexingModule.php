@@ -1,36 +1,44 @@
 <?php
 
-namespace FastSiteSearch\Indexing;
+namespace IkesFastSiteSearch\Indexing;
 
-use FastSiteSearch\Indexing\Application\CheckIndex;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Application\IndexChanges;
-use FastSiteSearch\Indexing\Application\KeepIndex;
-use FastSiteSearch\Indexing\Application\RebuildIndex;
-use FastSiteSearch\Indexing\Application\SelectContent;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Indexing\Domain\Storage;
-use FastSiteSearch\Indexing\Infrastructure\ChangeNotes;
-use FastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
-use FastSiteSearch\Indexing\Infrastructure\OptionSelections;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
-use FastSiteSearch\Indexing\WordPress\ChangeWatcher;
-use FastSiteSearch\Indexing\WordPress\IndexCommand;
-use FastSiteSearch\Indexing\WordPress\SiteIndex;
-use FastSiteSearch\Indexing\WordPress\Worker;
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Language\Domain\Tokenizer;
-use FastSiteSearch\Language\LanguageModule;
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
-use FastSiteSearch\Shared\Infrastructure\Lock;
+use Closure;
+use IkesFastSiteSearch\Indexing\Application\CheckIndex;
+use IkesFastSiteSearch\Indexing\Application\Contracts\AddedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Application\IndexChanges;
+use IkesFastSiteSearch\Indexing\Application\KeepIndex;
+use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
+use IkesFastSiteSearch\Indexing\Application\SelectContent;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Indexing\Infrastructure\AddedFields;
+use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
+use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
+use IkesFastSiteSearch\Indexing\Infrastructure\OptionSelections;
+use IkesFastSiteSearch\Indexing\Infrastructure\PrintedNames;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
+use IkesFastSiteSearch\Indexing\WordPress\ChangeWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\IndexCommand;
+use IkesFastSiteSearch\Indexing\WordPress\RuleWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\SharedTextWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\SiteIndex;
+use IkesFastSiteSearch\Indexing\WordPress\Worker;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Language\LanguageModule;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use WeakMap;
 use wpdb;
 
@@ -42,7 +50,7 @@ use wpdb;
  */
 final class IndexingModule {
 
-	private const string LOCK_OPTION = 'fast_site_search_lock';
+	private const string LOCK_OPTION = 'ikes_fast_site_search_lock';
 
 	/** @var array<string, Lock> By site. Whoever writes to an index has to hold the same one as the worker. */
 	private array $locks = array();
@@ -64,12 +72,29 @@ final class IndexingModule {
 
 		$worker->boot();
 		( new ChangeWatcher( $this->notes( ... ), $worker ) )->boot();
+		( new SharedTextWatcher( $this->notes( ... ), $worker ) )->boot();
+
+		$is_cli = defined( 'WP_CLI' ) && \WP_CLI;
+
+		// Nobody changes who may read posts on a visitor's page, so there this does nothing. Elsewhere it begins as soon as
+		// all membership plugins are there.
+		add_action(
+			is_admin() || $is_cli ? 'after_setup_theme' : 'rest_api_init',
+			function () use ( $worker ): void {
+				$rules = MembersOnly::rules();
+
+				if ( $rules ) {
+					( new RuleWatcher( $rules, $worker ) )->boot();
+				}
+			},
+			PHP_INT_MAX
+		);
 
 		// When a site is deleted from a network, WordPress drops the tables that it finds here.
 		add_filter( 'wpmu_drop_tables', fn ( array $tables, int $site_id ) => array( ...$tables, ...Tables::all( $this->read_database(), $GLOBALS['wpdb']->get_blog_prefix( $site_id ) ) ), 10, 2 );
 
-		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
-			\WP_CLI::add_command( 'fast-site-search', new IndexCommand( $this->describe_index( ... ), $worker ) );
+		if ( $is_cli ) {
+			\WP_CLI::add_command( 'ikes-fast-site-search', new IndexCommand( $this->describe_index( ... ), $worker ) );
 		}
 	}
 
@@ -100,6 +125,27 @@ final class IndexingModule {
 		$this->readers[ $key ] = new WpdbIndexReader( $db, new Tables( $db, $prefix, $live->number ), $live->blueprint, $retain_postings );
 
 		return $this->readers[ $key ];
+	}
+
+	/**
+	 * @return list<AddedField> The fields that other plugins add to posts.
+	 */
+	public function added_fields(): array {
+		return AddedFields::all();
+	}
+
+	/**
+	 * Has somebody look soon whether the current site needs another index, because its code has changed, and whether others
+	 * may read its posts than before. Otherwise that happens every hour.
+	 *
+	 * This does nothing but ask for events. After an update of this very plugin, the request has its old classes, and any
+	 * other one would come from the new files.
+	 */
+	public function look_soon(): void {
+		$this->worker()->continue_later();
+		$this->worker()->compare_later();
+		// What ended PHP may be repaired now.
+		wp_schedule_single_event( time(), Worker::FIND, array( array() ) );
 	}
 
 	/**
@@ -139,6 +185,7 @@ final class IndexingModule {
 	 */
 	public function uninstall(): void {
 		$this->worker()->unschedule();
+		$this->printing()->forget();
 		Tables::drop_all( $this->database(), $GLOBALS['wpdb']->prefix );
 		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, self::LOCK_OPTION ) );
 	}
@@ -146,16 +193,25 @@ final class IndexingModule {
 	private function worker(): Worker {
 		return new Worker(
 			fn () => $this->lock(),
-			function (): Blueprint {
-				$locale = $this->language->site_locale();
-
-				return new Blueprint( Tables::LAYOUT, $locale, $this->language->analysis( $locale )->signature(), ( new WordPressCorpus( ( new OptionSelections() )->current() ) )->current() );
-			},
-			fn () => new KeepIndex( $this->states(), $this->storage(), $this->tokenizer( ... ), 500 ),
+			fn () => $this->wanted( $this->printed_names() ),
+			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? $this->go_on_elsewhere( ... ) : null ), $this->tokenizer( ... ), 500 ),
 			fn () => new CheckIndex( $this->states(), $this->storage() ),
 			fn () => new RebuildIndex( $this->states(), $this->storage() ),
 			$this->index_changes( ... ),
+			fn ( int $after ) => $this->notes()->opened_and_protected( $after, new MembersOnly( $this->database(), $GLOBALS['wpdb'] ), array_filter( $this->states()->latest()->kept(), $this->storage()->has( ... ) ) ),
 		);
+	}
+
+	/**
+	 * What the current site's index has to be like now.
+	 *
+	 * @param list<string> $printed What decides which blocks and shortcodes are printed.
+	 */
+	private function wanted( array $printed ): Blueprint {
+		$locale = $this->language->site_locale();
+		$corpus = new WordPressCorpus( ( new OptionSelections() )->current(), $printed );
+
+		return new Blueprint( Tables::LAYOUT, $locale, $this->language->analysis( $locale )->signature(), $corpus->current() );
 	}
 
 	private function describe_index(): DescribeIndex {
@@ -164,17 +220,58 @@ final class IndexingModule {
 		return new DescribeIndex(
 			new OptionIndexStates( $db, $GLOBALS['wpdb']->options ),
 			new WpdbStorage( $db, $GLOBALS['wpdb'], $this->lock(), $this->stemmer( ... ) ),
+			SharedTextWatcher::waiting(),
 		);
 	}
 
+	/**
+	 * Null while the index is not what it has to be, for example because an add-on is off for a moment. That one may know what
+	 * has to stay out of the index, so changed posts wait for the background then. Blocks and shortcodes are printed there in
+	 * any case, so it doesn't matter which of them this process has.
+	 */
 	private function index_changes(): ?IndexChanges {
 		$live = $this->states()->latest()->searchable();
 
-		if ( ! $live || ! $this->matches_analysis( $live->blueprint ) ) {
+		if ( ! $live || ! $live->blueprint->equals( $this->wanted( PrintedNames::known( $live->blueprint->corpus->influences ) ) ) ) {
 			return null;
 		}
 
 		return new IndexChanges( $this->storage()->changes( $live ), $this->storage()->documents( $live ), $this->storage()->index( $live ), $this->tokenizer( $live->blueprint->locale ) );
+	}
+
+	/**
+	 * Whether this process sees posts as visitors do. Plugins may show more to somebody who is logged in, and in the admin
+	 * they may not even have their blocks and shortcodes. With ALTERNATE_WP_CRON the request of a visitor does the work, and
+	 * if it has cookies, plugins may have unlocked something for it long before a post is printed.
+	 */
+	private function is_for_visitors(): bool {
+		return ! is_admin() && ! is_user_logged_in() && ! isset( $_SERVER['HTTP_COOKIE'] );
+	}
+
+	/**
+	 * @return list<string> What decides which blocks and shortcodes are printed, as influences on the index.
+	 */
+	private function printed_names(): array {
+		$state = $this->states()->latest();
+		$known = PrintedNames::known( ( $state->next() ?? $state->live() )?->blueprint->corpus->influences ?? array() );
+
+		return $known && ! $this->is_for_visitors() ? $known : ( new PrintedNames() )->influences( $known );
+	}
+
+	/**
+	 * A block or shortcode has ended this process while it was at work.
+	 */
+	private function go_on_elsewhere(): void {
+		$this->lock()->release();
+		// Somebody may have asked WordPress for an event since that post was begun, see SharedTextWatcher::find().
+		$this->worker()->free_memory();
+		$this->worker()->continue_later();
+
+		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
+			\WP_CLI::error( __( 'A block or shortcode has stopped this command. Run it again: it reads that post only as it is stored. "wp ikes-fast-site-search status" says which one it is.', 'ikes-fast-site-search' ), false );
+			// Whatever else happens at the end of a process comes first.
+			register_shutdown_function( fn () => exit( 1 ) );
+		}
 	}
 
 	private function matches_analysis( Blueprint $blueprint ): bool {
@@ -209,11 +306,18 @@ final class IndexingModule {
 		return new OptionIndexStates( $this->database(), $GLOBALS['wpdb']->options );
 	}
 
-	private function storage(): Storage {
-		return new WpdbStorage( $this->database(), $GLOBALS['wpdb'], $this->lock(), $this->stemmer( ... ) );
+	/**
+	 * @param Closure(): void|null $after_death What to do when a post has ended PHP while it was printed. Null if none is.
+	 */
+	private function storage( ?Closure $after_death = null ): Storage {
+		return new WpdbStorage( $this->database(), $GLOBALS['wpdb'], $this->lock(), $this->stemmer( ... ), $after_death );
 	}
 
 	private function notes(): ChangeNotes {
-		return new ChangeNotes( $this->database(), $GLOBALS['wpdb'], $this->states() );
+		return new ChangeNotes( $this->database(), $GLOBALS['wpdb'], $this->states(), $this->printing() );
+	}
+
+	private function printing(): RiskyWork {
+		return WpdbStorage::printing( $this->database(), $GLOBALS['wpdb'] );
 	}
 }

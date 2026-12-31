@@ -35,7 +35,7 @@ if ( ! str_contains( DB_NAME, 'test' ) ) {
 	$give_up( 'The tests empty the database, and "' . DB_NAME . '" is not one for tests.' );
 }
 
-if ( ! is_plugin_active( 'fast-site-search/fast-site-search.php' ) || realpath( WP_PLUGIN_DIR . '/fast-site-search' ) !== dirname( __DIR__, 2 ) ) {
+if ( ! is_plugin_active( 'ikes-fast-site-search/ikes-fast-site-search.php' ) || realpath( WP_PLUGIN_DIR . '/ikes-fast-site-search' ) !== dirname( __DIR__, 2 ) ) {
 	$give_up( "The site in $site does not have this copy of the plugin, or it is not active." );
 }
 

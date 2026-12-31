@@ -4,6 +4,8 @@
  * Other plugins change WordPress's queries with filters. All that they do still counts.
  */
 
+use IkesFastSiteSearch\Searching\WordPress\GraphQLPage;
+
 beforeEach( fn () => empty_site() );
 
 /**
@@ -47,6 +49,17 @@ it( 'keeps the order that another plugin wants', function ( string $hook ) {
 	$order = fn ( mixed $clauses ) => is_array( $clauses ) ? array( 'orderby' => "{$GLOBALS['wpdb']->posts}.ID ASC" ) + $clauses : "{$GLOBALS['wpdb']->posts}.ID ASC";
 	expect( with_filter( $hook, $order, fn () => found( 'oak' ) ) )->toBe( array( $table, $cabinet ) );
 } )->with( array( 'posts_orderby', 'posts_clauses', 'posts_search_orderby' ) );
+
+it( 'does not make the database sort for a plugin that wants no order', function () {
+	[ $table, $cabinet ] = three_posts();
+
+	// WooCommerce takes the statement of such a query for its filters. To sort by a list of 50,000 products takes seconds.
+	$query = new WP_Query( array( 's' => 'oak', 'orderby' => 'none', 'posts_per_page' => -1, 'fields' => 'ids' ) );
+
+	expect( $query->request )->not->toContain( 'ORDER BY' )
+		->and( array_map( intval( ... ), $GLOBALS['wpdb']->get_col( $query->request ) ) )->toEqualCanonicalizing( array( $table, $cabinet ) )
+		->and( $query->posts )->toEqualCanonicalizing( array( $table, $cabinet ) );
+} );
 
 it( 'searches only the columns that another plugin allows', function () {
 	[ , $cabinet ] = three_posts();
@@ -132,8 +145,8 @@ it( 'needs only a few queries for a page of results', function () {
 it( 'lets a site change weights and synonyms without a new index', function () {
 	[ $table, $cabinet, $walnut ] = three_posts();
 
-	expect( with_filter( 'fast_site_search_weights', fn () => array( 'content' => 1 ), fn () => found( 'oak' ) ) )->toBe( array( $table ) )
-		->and( with_filter( 'fast_site_search_synonyms', fn () => array( 'Nogal' => array( 'WALNUT' ) ), fn () => found( 'nogal' ) ) )->toBe( array( $walnut ) );
+	expect( with_filter( 'ikes_fast_site_search_weights', fn () => array( 'content' => 1 ), fn () => found( 'oak' ) ) )->toBe( array( $table ) )
+		->and( with_filter( 'ikes_fast_site_search_synonyms', fn () => array( 'Nogal' => array( 'WALNUT' ) ), fn () => found( 'nogal' ) ) )->toBe( array( $walnut ) );
 } );
 
 it( 'does not mind nonsense from a filter', function ( string $hook, mixed $nonsense ) {
@@ -141,10 +154,10 @@ it( 'does not mind nonsense from a filter', function ( string $hook, mixed $nons
 
 	expect( with_filter( $hook, fn () => $nonsense, fn () => found( 'oak', array( 'post__in' => array( $cabinet ) ) ) ) )->toBeIn( array( array( $cabinet ), array() ) );
 } )->with( array(
-	'weights'  => array( 'fast_site_search_weights', array( 'title' => 'much', 'content' => -1, 'excerpt' => NAN, 5 => array() ) ),
-	'no array' => array( 'fast_site_search_weights', null ),
-	'synonyms' => array( 'fast_site_search_synonyms', array( 'oak' => 'pine', 'elm' => array( null, 5 ), '' => array( '' ) ) ),
-	'stemmer'  => array( 'fast_site_search_stemmer', 'porter' ),
+	'weights'  => array( 'ikes_fast_site_search_weights', array( 'title' => 'much', 'content' => -1, 'excerpt' => NAN, 5 => array() ) ),
+	'no array' => array( 'ikes_fast_site_search_weights', null ),
+	'synonyms' => array( 'ikes_fast_site_search_synonyms', array( 'oak' => 'pine', 'elm' => array( null, 5 ), '' => array( '' ) ) ),
+	'stemmer'  => array( 'ikes_fast_site_search_stemmer', 'porter' ),
 ) );
 
 it( 'indexes types, taxonomies and custom fields as a site wants', function () {
@@ -159,7 +172,7 @@ it( 'indexes types, taxonomies and custom fields as a site wants', function () {
 	$taxonomies = fn ( array $names ) => array( ...$names, 'mood' );
 	$keys       = fn ( array $names ) => array( ...$names, 'spice' );
 
-	with_filter( 'fast_site_search_post_types', $types, fn () => with_filter( 'fast_site_search_taxonomies', $taxonomies, fn () => with_filter( 'fast_site_search_meta_keys', $keys, function () use ( $recipe, $page ) {
+	with_filter( 'ikes_fast_site_search_post_types', $types, fn () => with_filter( 'ikes_fast_site_search_taxonomies', $taxonomies, fn () => with_filter( 'ikes_fast_site_search_meta_keys', $keys, function () use ( $recipe, $page ) {
 		hourly_check();
 
 		expect( found( 'soup', array( 'post_type' => 'recipe' ) ) )->toBe( array( $recipe ) )
@@ -179,11 +192,11 @@ it( 'goes on when another plugin names something impossible to index', function 
 	$id = a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'isbn' => 'walnut', 5 => 'maple' ) ) );
 
 	with_filter(
-		'fast_site_search_meta_keys',
+		'ikes_fast_site_search_meta_keys',
 		fn () => array( 'isbn', $name ),
 		function () use ( $id ) {
 			hourly_check();
-			$option = get_option( 'fast_site_search_index' );
+			$option = get_option( 'ikes_fast_site_search_index' );
 			$state  = json_decode( (string) $option, true );
 
 			expect( found( 'walnut' ) )->toBe( array( $id ) )
@@ -192,7 +205,7 @@ it( 'goes on when another plugin names something impossible to index', function 
 
 			// Or a new index would be made every hour.
 			hourly_check();
-			expect( get_option( 'fast_site_search_index' ) )->toBe( $option );
+			expect( get_option( 'ikes_fast_site_search_index' ) )->toBe( $option );
 		}
 	);
 } )->with( array(
@@ -201,3 +214,9 @@ it( 'goes on when another plugin names something impossible to index', function 
 	'a list'        => array( array( 'isbn' ) ),
 	'broken text'   => array( "isbn\xff" ),
 ) );
+
+it( 'loads nothing for WPGraphQL on a site that does not have it', function () {
+	three_posts();
+
+	expect( found( 'oak' ) )->toHaveCount( 2 )->and( class_exists( GraphQLPage::class, false ) )->toBeFalse();
+} )->skip( fn () => class_exists( 'WPGraphQL' ), 'WPGraphQL is on this site.' );

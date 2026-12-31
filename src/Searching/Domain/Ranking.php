@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * The posts that a search finds, with their scores.
@@ -13,7 +13,7 @@ final readonly class Ranking {
 	 * @param int               $needed      How many of the clauses that are.
 	 * @param int               $leading     How many of those bring in posts that meet no other one.
 	 * @param list<float>       $rarities    How much each clause says about a post.
-	 * @param int|null          $exact_total Exact matching post count when only top-K scores were kept in memory.
+	 * @param int|null          $exact_total How many posts there are, when only the best ones are here.
 	 */
 	public function __construct(
 		private array $scores,
@@ -54,7 +54,7 @@ final readonly class Ranking {
 	}
 
 	/**
-	 * How many scored posts are kept in this ranking (equals total() unless ranked in top-K mode).
+	 * How many posts are here. That is all of them, or as many of the best ones as were wanted.
 	 */
 	public function kept(): int {
 		return count( $this->scores );
@@ -84,22 +84,67 @@ final readonly class Ranking {
 		}
 
 		$wanted = $count === null ? $total : min( $total, $skipped + min( max( 0, $count ), $total ) );
-		$sorted = $wanted < $total / 4 ? $this->top( $wanted ) : self::sorted( $this->scores );
 
-		return array_slice( array_keys( $sorted ), $skipped, $count );
+		return array_slice( array_keys( self::top( $this->scores, $wanted ) ), $skipped, $count );
 	}
 
 	/**
-	 * Sorting a hundred thousand posts to show ten takes longer than everything else.
+	 * The same from the other end: the last post first.
+	 *
+	 * @return list<int>
+	 */
+	public function last( int $skipped, ?int $count ): array {
+		$turned = array();
+
+		foreach ( $this->scores as $post_id => $score ) {
+			$turned[ -$post_id ] = -$score;
+		}
+
+		return array_map( fn ( int $post_id ) => -$post_id, ( new self( $turned ) )->best( $skipped, $count ) );
+	}
+
+	/**
+	 * Only the posts after one of them and before another one, where these are given. When such a post is not found any more
+	 * nobody can say what comes after it, so there are none.
+	 */
+	public function between( ?int $after, ?int $before ): self {
+		$highest = $after === null ? INF : $this->scores[ $after ] ?? null;
+		$lowest  = $before === null ? -INF : $this->scores[ $before ] ?? null;
+		$between = array();
+
+		if ( $highest === null || $lowest === null ) {
+			return new self( array() );
+		}
+
+		foreach ( $this->scores as $post_id => $score ) {
+			$is_after  = $score < $highest || ( $score === $highest && $post_id < $after );
+			$is_before = $score > $lowest || ( $score === $lowest && $post_id > $before );
+
+			if ( $is_after && $is_before ) {
+				$between[ $post_id ] = $score;
+			}
+		}
+
+		return new self( $between );
+	}
+
+	/**
+	 * The best of some posts, in the same order. Sorting a hundred thousand to show ten takes longer than everything else.
+	 *
+	 * @param array<int, float> $scores By post.
 	 *
 	 * @return array<int, float>
 	 */
-	private function top( int $count ): array {
+	public static function top( array $scores, int $count ): array {
+		if ( $count >= count( $scores ) / 4 ) {
+			return array_slice( self::sorted( $scores ), 0, $count, true );
+		}
+
 		$top      = array();
 		$least    = -INF;
 		$least_id = PHP_INT_MIN;
 
-		foreach ( $this->scores as $post_id => $score ) {
+		foreach ( $scores as $post_id => $score ) {
 			$value = (float) $score;
 
 			if ( $value > $least || ( $value === $least && $post_id > $least_id ) ) {

@@ -7,7 +7,7 @@
 	const { __, sprintf } = wp.i18n;
 	const { reveal } = app.motion;
 	const { say } = app.text;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const { start } = app;
 
 	if ( ! page || ! start ) {
@@ -15,7 +15,7 @@
 	}
 
 	const find = ( selector, within = page ) => within.querySelector( selector );
-	const ask = ( path, options ) => wp.apiFetch( { path: `/fast-site-search/v1/${ path }`, ...options } );
+	const ask = ( path, options ) => wp.apiFetch( { path: `/ikes-fast-site-search/v1/${ path }`, ...options } );
 	const pause = ( ms ) => new Promise( ( done ) => setTimeout( done, ms ) );
 	const isSame = ( a, b ) => JSON.stringify( a ) === JSON.stringify( b );
 
@@ -28,7 +28,7 @@
 	const checkTypes = () => {
 		const hasOne = typeInputs().some( ( input ) => input.checked );
 
-		reveal( find( '[data-types-error]' ), hasOne ? '' : __( 'Choose at least one, or nobody finds anything.', 'fast-site-search' ) );
+		reveal( find( '[data-types-error]' ), hasOne ? '' : __( 'Choose at least one, or nobody finds anything.', 'ikes-fast-site-search' ) );
 
 		return hasOne ? null : find( 'input', typesList );
 	};
@@ -153,17 +153,17 @@
 		return [
 			...Object.entries( now.weights ).filter( ( [ name, weight ] ) => weight !== saved.weights[ name ] ).map( ( [ name, weight ] ) => name in saved.weights
 				/* translators: 1: name of a field, 2: its value before, 3: its value now */
-				? sprintf( __( '%1$s %2$s → %3$s', 'fast-site-search' ), labels[ name ], amount( saved.weights[ name ] ), amount( weight ) )
+				? sprintf( __( '%1$s %2$s → %3$s', 'ikes-fast-site-search' ), labels[ name ], amount( saved.weights[ name ] ), amount( weight ) )
 				/* translators: %s: name of a custom field */
-				: sprintf( __( '%s added', 'fast-site-search' ), labels[ name ] ) ),
+				: sprintf( __( '%s added', 'ikes-fast-site-search' ), labels[ name ] ) ),
 			/* translators: %s: name of a custom field */
-			...Object.keys( saved.weights ).filter( ( name ) => ! ( name in now.weights ) ).map( ( name ) => sprintf( __( '%s removed', 'fast-site-search' ), labels[ name ] ) ),
-			...( isSame( now.synonyms, saved.synonyms ) ? [] : [ __( 'Synonyms changed', 'fast-site-search' ) ] ),
+			...Object.keys( saved.weights ).filter( ( name ) => ! ( name in now.weights ) ).map( ( name ) => sprintf( __( '%s removed', 'ikes-fast-site-search' ), labels[ name ] ) ),
+			...( isSame( now.synonyms, saved.synonyms ) ? [] : [ __( 'Synonyms changed', 'ikes-fast-site-search' ) ] ),
 			...typeInputs().filter( ( input ) => input.checked === saved.left_out_types.includes( input.value ) ).map( ( input ) => input.checked
 				/* translators: %s: a kind of content, such as "Products" */
-				? sprintf( __( '%s are found', 'fast-site-search' ), typeLabel( input ) )
+				? sprintf( __( '%s are found', 'ikes-fast-site-search' ), typeLabel( input ) )
 				/* translators: %s: a kind of content, such as "Products" */
-				: sprintf( __( '%s are left out', 'fast-site-search' ), typeLabel( input ) ) ),
+				: sprintf( __( '%s are left out', 'ikes-fast-site-search' ), typeLabel( input ) ) ),
 		].join( ', ' );
 	};
 
@@ -180,7 +180,7 @@
 			say( find( '[data-bar-text]' ), text );
 			say( find( '[data-bar-more]' ), more );
 			find( '[data-bar-more]' ).title = more;
-			say( find( '[data-save-text]' ), { saving: __( 'Saving…', 'fast-site-search' ), saved: __( 'Saved', 'fast-site-search' ) }[ to ] ?? __( 'Save changes', 'fast-site-search' ) );
+			say( find( '[data-save-text]' ), { saving: __( 'Saving…', 'ikes-fast-site-search' ), saved: __( 'Saved', 'ikes-fast-site-search' ) }[ to ] ?? __( 'Save changes', 'ikes-fast-site-search' ) );
 		}
 	};
 
@@ -192,7 +192,7 @@
 		if ( isChanged() ) {
 			const now = read();
 
-			setMode( 'changed', needsIndex( now ) ? __( 'Not saved yet. Saving also rebuilds the index.', 'fast-site-search' ) : __( 'Not saved yet.', 'fast-site-search' ), changesIn( now ) );
+			setMode( 'changed', needsIndex( now ) ? __( 'Not saved yet. Saving also rebuilds the index.', 'ikes-fast-site-search' ) : __( 'Not saved yet.', 'ikes-fast-site-search' ), changesIn( now ) );
 		} else {
 			leaveBar();
 			setMode( null );
@@ -249,7 +249,7 @@
 
 		const settings = read();
 
-		setMode( 'saving', __( 'Saving…', 'fast-site-search' ), changesIn( settings ) );
+		setMode( 'saving', __( 'Saving…', 'ikes-fast-site-search' ), changesIn( settings ) );
 
 		try {
 			const now = await ask( 'settings', { method: 'POST', data: settings } );
@@ -266,13 +266,13 @@
 				return;
 			}
 
-			setMode( 'saved', __( 'Saved. Visitors get these results from now on.', 'fast-site-search' ) );
+			setMode( 'saved', __( 'Saved. Visitors get these results from now on.', 'ikes-fast-site-search' ) );
 			letStay( 1400, 'saved' );
 		} catch ( error ) {
 			mode = null;
 			drawBar();
 			/* translators: %s: reason */
-			const failure = sprintf( __( 'Not saved. %s', 'fast-site-search' ), error.message );
+			const failure = sprintf( __( 'Not saved. %s', 'ikes-fast-site-search' ), error.message );
 
 			if ( ! mode ) {
 				setMode( 'changed', failure );
@@ -292,7 +292,7 @@
 		record();
 		leaveBar();
 		/* translators: %s: keys, such as "Ctrl+Z" */
-		setMode( 'discarded', __( 'Discarded.', 'fast-site-search' ), sprintf( __( '%s brings it back.', 'fast-site-search' ), isMac ? '⌘Z' : 'Ctrl+Z' ) );
+		setMode( 'discarded', __( 'Discarded.', 'ikes-fast-site-search' ), sprintf( __( '%s brings it back.', 'ikes-fast-site-search' ), isMac ? '⌘Z' : 'Ctrl+Z' ) );
 		letStay( 6000, 'discarded' );
 		preview.update();
 	};
@@ -345,4 +345,4 @@
 
 	// So that the keyboard never gets to something that is under the bar
 	new ResizeObserver( () => document.documentElement.style.setProperty( '--fss-bar', `${ bar.offsetHeight }px` ) ).observe( bar );
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

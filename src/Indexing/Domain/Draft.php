@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
 /**
  * A new index while it is being made. Entries come in the order of the posts and searches need them in the order of the

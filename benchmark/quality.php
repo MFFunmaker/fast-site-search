@@ -35,7 +35,7 @@ if ( count( $searches ) > $most ) {
 }
 
 if ( $by === 'wordpress' ) {
-	add_filter( 'fast_site_search_answers', '__return_false' );
+	add_filter( 'ikes_fast_site_search_answers', '__return_false' );
 }
 
 if ( $by === 'fulltext' && ! $wpdb->get_results( "SHOW INDEX FROM $wpdb->posts WHERE Key_name = 'benchmark'" ) ) {

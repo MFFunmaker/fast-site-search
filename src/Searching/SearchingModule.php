@@ -1,23 +1,24 @@
 <?php
 
-namespace FastSiteSearch\Searching;
+namespace IkesFastSiteSearch\Searching;
 
-use FastSiteSearch\Indexing\IndexingModule;
-use FastSiteSearch\Language\LanguageModule;
-use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
-use FastSiteSearch\Searching\Application\CountPosts;
-use FastSiteSearch\Searching\Application\FindContenders;
-use FastSiteSearch\Searching\Application\PreviewSearch;
-use FastSiteSearch\Searching\Application\SearchPosts;
-use FastSiteSearch\Searching\Application\TuneSearch;
-use FastSiteSearch\Searching\Infrastructure\IndexDictionary;
-use FastSiteSearch\Searching\Infrastructure\IndexOccurrences;
-use FastSiteSearch\Searching\Infrastructure\OptionTunings;
-use FastSiteSearch\Searching\WordPress\SearchReplacement;
-use FastSiteSearch\Searching\WordPress\SiteEngine;
-use FastSiteSearch\Searching\WordPress\SiteSearch;
-use FastSiteSearch\Searching\WordPress\SiteTuning;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\IndexingModule;
+use IkesFastSiteSearch\Language\LanguageModule;
+use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use IkesFastSiteSearch\Searching\Application\CountPosts;
+use IkesFastSiteSearch\Searching\Application\FindContenders;
+use IkesFastSiteSearch\Searching\Application\PreviewSearch;
+use IkesFastSiteSearch\Searching\Application\SearchPosts;
+use IkesFastSiteSearch\Searching\Application\TuneSearch;
+use IkesFastSiteSearch\Searching\Infrastructure\IndexDictionary;
+use IkesFastSiteSearch\Searching\Infrastructure\IndexOccurrences;
+use IkesFastSiteSearch\Searching\Infrastructure\OptionTunings;
+use IkesFastSiteSearch\Searching\WordPress\SearchReplacement;
+use IkesFastSiteSearch\Searching\WordPress\SiteEngine;
+use IkesFastSiteSearch\Searching\WordPress\SiteSearch;
+use IkesFastSiteSearch\Searching\WordPress\SiteTuning;
+use IkesFastSiteSearch\Searching\WordPress\TablePressSearch;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Answers searches from the index.
@@ -30,7 +31,10 @@ final readonly class SearchingModule {
 	) {}
 
 	public function boot(): void {
-		( new SearchReplacement( $this->site( ... ), fn () => new Database( $GLOBALS['wpdb'] ) ) )->boot();
+		$tables = new TablePressSearch();
+
+		$tables->boot();
+		( new SearchReplacement( $this->site( ... ), fn () => new Database( $GLOBALS['wpdb'] ), $tables ) )->boot();
 	}
 
 	/**
@@ -46,14 +50,18 @@ final readonly class SearchingModule {
 		// A search has to be read by the same rules as the posts were, also right after the site's language has changed.
 		$analysis = $this->language->analysis( $index->locale() );
 
-		return new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine( ( new OptionTunings() )->current() ) );
+		return new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine( $this->tunings()->current() ) );
+	}
+
+	private function tunings(): OptionTunings {
+		return new OptionTunings( array_column( $this->indexing->added_fields(), 'usual_weight', 'name' ) );
 	}
 
 	/**
 	 * The settings of the current site's search.
 	 */
 	public function tuning(): SearchTuning {
-		$tunings = new OptionTunings();
+		$tunings = $this->tunings();
 		$ready   = null;
 		$setup   = function () use ( &$ready ): array {
 			if ( $ready !== null ) {

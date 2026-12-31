@@ -1,32 +1,32 @@
 <?php
 
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Indexing\Infrastructure\WpdbDraft;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use FastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Clause;
-use FastSiteSearch\Searching\Domain\Closeness;
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Findings;
-use FastSiteSearch\Searching\Domain\KnownTerm;
-use FastSiteSearch\Searching\Domain\Reading;
-use FastSiteSearch\Searching\Domain\Relevance;
-use FastSiteSearch\Searching\Domain\Requirement;
-use FastSiteSearch\Searching\Domain\Synonyms;
-use FastSiteSearch\Searching\Infrastructure\IndexOccurrences;
-use FastSiteSearch\Searching\Infrastructure\KindCondition;
-use FastSiteSearch\Searching\Infrastructure\PostFilter;
-use FastSiteSearch\Searching\Infrastructure\PostOrder;
-use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
+use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Clause;
+use IkesFastSiteSearch\Searching\Domain\Closeness;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Findings;
+use IkesFastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Searching\Domain\Reading;
+use IkesFastSiteSearch\Searching\Domain\Relevance;
+use IkesFastSiteSearch\Searching\Domain\Requirement;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Infrastructure\IndexOccurrences;
+use IkesFastSiteSearch\Searching\Infrastructure\KindCondition;
+use IkesFastSiteSearch\Searching\Infrastructure\PostFilter;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
 function phase1_db(): array {
@@ -125,7 +125,7 @@ it( 'combines metadata into one query, point-seeks sparse candidates, binary-sea
 	$tables        = new Tables( $db, 'wp_', 1 );
 	$tables->create();
 
-	$lock = new Lock( $db, 'wp_options', 'fast_site_search_lock' );
+	$lock = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$blueprint = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
@@ -160,41 +160,17 @@ it( 'combines metadata into one query, point-seeks sparse candidates, binary-sea
 	expect( $wpdb->log )->toHaveCount( 1 )
 		->and( $wpdb->log[0] )->toContain( 'LIMIT 1' );
 
-	$sparse_pairs = array();
-	foreach ( $reader->occurrences( 'common', $only ) as $list ) {
-		for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-			$sparse_pairs[] = array( $list[ $i ], $list[ $i + 1 ] );
-		}
-	}
+	$of_them      = fn ( array $pairs ) => array_values( array_filter( $pairs, fn ( array $pair ) => isset( $only[ $pair[0] ] ) ) );
+	$sparse_pairs = $of_them( occurrences_in( $reader->occurrences( array( 'common' ), $only ) ) );
+	$full_reader  = new WpdbIndexReader( $db, $tables, $blueprint, retain_postings: true );
+	$full_pairs   = occurrences_in( $full_reader->occurrences( array( 'common' ) ) );
 
-	$full_reader = new WpdbIndexReader( $db, $tables, $blueprint, retain_postings: true );
-	$full_pairs  = array();
-	foreach ( $full_reader->occurrences( 'common' ) as $list ) {
-		for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-			if ( isset( $only[ $list[ $i ] ] ) ) {
-				$full_pairs[] = array( $list[ $i ], $list[ $i + 1 ] );
-			}
-		}
-	}
-
-	expect( $sparse_pairs )->toBe( $full_pairs )->and( $sparse_pairs )->toHaveCount( 8 ); // 4 posts x (title + content).
+	expect( $sparse_pairs )->toBe( $of_them( $full_pairs ) )->and( $sparse_pairs )->toHaveCount( 8 ); // 4 posts x (title + content).
 
 	// 3. Partial range load followed by full load extends cleanly without duplicates.
 	$range_reader = new WpdbIndexReader( $db, $tables, $blueprint );
 	$range_reader->load( array( 'common' ), array_fill_keys( range( 1, 200 ), true ) );
-	$all_from_extended = array();
-	foreach ( $range_reader->occurrences( 'common' ) as $list ) {
-		for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-			$all_from_extended[] = array( $list[ $i ], $list[ $i + 1 ] );
-		}
-	}
-	$all_from_full = array();
-	foreach ( $full_reader->occurrences( 'common' ) as $list ) {
-		for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-			$all_from_full[] = array( $list[ $i ], $list[ $i + 1 ] );
-		}
-	}
-	expect( $all_from_extended )->toBe( $all_from_full )->and( $all_from_extended )->toHaveCount( 2400 );
+	expect( occurrences_in( $range_reader->occurrences( array( 'common' ) ) ) )->toBe( $full_pairs )->and( $full_pairs )->toHaveCount( 2400 );
 
 	// 4. Relevance + Findings with lazy loading, point-seeks, and release() match exact scores.
 	$all_eligible = new class() implements Eligibility {
@@ -227,8 +203,14 @@ it( 'combines metadata into one query, point-seeks sparse candidates, binary-sea
 
 	// 5. release() drops loaded blobs when retain_postings is false.
 	$reader->release();
-	$loaded_prop = new ReflectionProperty( WpdbIndexReader::class, 'loaded' );
-	expect( $loaded_prop->getValue( $reader ) )->toBe( array() );
+	$wpdb->reset_log();
+	$reader->load( array( 'rare' ) );
+	expect( $wpdb->log )->toHaveCount( 1 );
+	$reader->load( array( 'rare' ) );
+	expect( $wpdb->log )->toHaveCount( 1 );
+	$reader->release();
+	$reader->load( array( 'rare' ) );
+	expect( $wpdb->log )->toHaveCount( 2 );
 
 	$lock->release();
 } );

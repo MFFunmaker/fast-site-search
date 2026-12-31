@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Shared\Infrastructure;
+namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 /**
  * Lets one process at a time do something. It is a row in the options table that expires by itself, so a process that

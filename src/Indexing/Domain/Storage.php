@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
 /**
  * Where the indexes of a site are.

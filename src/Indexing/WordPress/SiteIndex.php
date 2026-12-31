@@ -1,17 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Application\Contracts\IndexDescription;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedField;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Application\SelectContent;
-use FastSiteSearch\Indexing\Domain\Selection;
-use FastSiteSearch\Indexing\Domain\Selections;
-use FastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexDescription;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Application\SelectContent;
+use IkesFastSiteSearch\Indexing\Domain\Selection;
+use IkesFastSiteSearch\Indexing\Domain\Selections;
+use IkesFastSiteSearch\Indexing\Infrastructure\AddedFields;
+use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
+use IkesFastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
 
 /**
  * The index of the current site, for those who look after it.
@@ -49,15 +51,23 @@ final readonly class SiteIndex implements IndexManagement {
 		return ( new WordPressCorpus( $this->selections->current() ) )->current()->taxonomies;
 	}
 
+	public function added_fields(): array {
+		return AddedFields::all();
+	}
+
 	public function fields(): array {
 		return array_values( array_map( fn ( IndexedField $field ) => $field->name, ( $this->reader )()?->fields() ?? array() ) );
 	}
 
 	public function has_other_influence(): bool {
-		return has_filter( 'fast_site_search_post_types' )
-			|| has_filter( 'fast_site_search_taxonomies' )
-			|| has_filter( 'fast_site_search_meta_keys' )
-			|| has_filter( 'fast_site_search_post_ids' );
+		return has_filter( 'ikes_fast_site_search_post_types' )
+			|| has_filter( 'ikes_fast_site_search_taxonomies' )
+			|| has_filter( 'ikes_fast_site_search_meta_keys' )
+			|| has_filter( 'ikes_fast_site_search_post_ids' );
+	}
+
+	public function unknown_memberships(): array {
+		return MembersOnly::unknown_here();
 	}
 
 	public function select( array $left_out_types, array $meta_keys ): void {

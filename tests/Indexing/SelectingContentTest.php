@@ -1,8 +1,8 @@
 <?php
 
-use FastSiteSearch\Indexing\Application\SelectContent;
-use FastSiteSearch\Indexing\Domain\Selection;
-use FastSiteSearch\Indexing\Domain\Selections;
+use IkesFastSiteSearch\Indexing\Application\SelectContent;
+use IkesFastSiteSearch\Indexing\Domain\Selection;
+use IkesFastSiteSearch\Indexing\Domain\Selections;
 
 it( 'needs a new index only for another choice', function () {
 	$selections = new class() implements Selections {

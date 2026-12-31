@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Word;
+use IkesFastSiteSearch\Language\Domain\Word;
 
 /**
  * A word of a search, with what its place in the search tells about it.

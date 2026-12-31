@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 /**
  * Gets from the HTML of a post the words that a reader sees.
@@ -73,10 +73,22 @@ final readonly class PostText {
 		return $fields === '' ? $text : "$text $fields";
 	}
 
-	private static function shown_attributes( string $attributes ): string {
+	/**
+	 * What a visitor surely sees of a shortcode that is not printed.
+	 */
+	public static function shown_attributes( string $attributes ): string {
 		preg_match_all( '~(?<![\w-])(?:' . self::SHOWN . ')\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', $attributes, $found );
 
 		return implode( ' ', array_map( fn ( string $double, string $single ) => $double . $single, $found[1], $found[2] ) );
+	}
+
+	/**
+	 * The comment in which of() finds what was entered into a block of Advanced Custom Fields.
+	 *
+	 * @param array<string, mixed> $attributes
+	 */
+	public static function fields_of( string $block, array $attributes ): string {
+		return str_starts_with( $block, 'acf/' ) ? get_comment_delimited_block_content( $block, $attributes, '' ) : '';
 	}
 
 	/**

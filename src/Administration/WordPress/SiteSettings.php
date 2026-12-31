@@ -1,13 +1,14 @@
 <?php
 
-namespace FastSiteSearch\Administration\WordPress;
+namespace IkesFastSiteSearch\Administration\WordPress;
 
-use FastSiteSearch\Administration\Domain\CustomField;
-use FastSiteSearch\Indexing\Application\Contracts\Field;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Searching\Application\Contracts\Preview;
-use FastSiteSearch\Searching\Application\Contracts\PreviewedPost;
-use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use IkesFastSiteSearch\Administration\Domain\CustomField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\AddedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Searching\Application\Contracts\Preview;
+use IkesFastSiteSearch\Searching\Application\Contracts\PreviewedPost;
+use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 
 /**
  * The current site's settings in the words of its owner: "Categories" instead of "taxonomy:category".
@@ -42,17 +43,18 @@ final readonly class SiteSettings {
 			: null;
 
 		return array(
-			'fields'             => $fields,
-			'most'               => $this->tuning->most(),
-			'synonyms'           => $synonyms,
-			'types'              => $types,
-			'status'             => $status,
-			'search'             => $search,
-			'searches'           => $searches,
-			'words'              => $this->posts_with( array_merge( ...$synonyms ) ),
-			'preview'            => $preview,
-			'has_other_weights'  => $this->tuning->has_other_influence(),
-			'has_other_contents' => $this->index->has_other_influence(),
+			'fields'              => $fields,
+			'most'                => $this->tuning->most(),
+			'synonyms'            => $synonyms,
+			'types'               => $types,
+			'status'              => $status,
+			'search'              => $search,
+			'searches'            => $searches,
+			'words'               => $this->posts_with( array_merge( ...$synonyms ) ),
+			'preview'             => $preview,
+			'has_other_weights'   => $this->tuning->has_other_influence(),
+			'has_other_contents'  => $this->index->has_other_influence(),
+			'unknown_memberships' => $this->index->unknown_memberships(),
 		);
 	}
 
@@ -70,15 +72,25 @@ final readonly class SiteSettings {
 			'read'       => $index->posts_read,
 			'expected'   => $index->posts_expected,
 			'held_up'    => $index->is_held_up,
-			'failures'   => array_map(
-				fn ( int $id, string $reason ) => array(
-					'title'  => self::title( $id ),
-					'url'    => esc_url_raw( (string) get_edit_post_link( $id, 'raw' ), array( 'http', 'https' ) ),
-					'reason' => $reason,
-				),
-				array_keys( $index->failures ),
-				$index->failures
+			'failures'   => self::with_reasons( $index->failures ),
+			'unprinted'  => self::with_reasons( $index->unprinted ),
+		);
+	}
+
+	/**
+	 * @param array<int, string> $reasons By post ID.
+	 *
+	 * @return list<array{title: string, url: string, reason: string}>
+	 */
+	private static function with_reasons( array $reasons ): array {
+		return array_map(
+			fn ( int $id, string $reason ) => array(
+				'title'  => self::title( $id ),
+				'url'    => esc_url_raw( (string) get_edit_post_link( $id, 'raw' ), array( 'http', 'https' ) ),
+				'reason' => $reason,
 			),
+			array_keys( $reasons ),
+			$reasons
 		);
 	}
 
@@ -192,7 +204,8 @@ final readonly class SiteSettings {
 	}
 
 	/**
-	 * What fields can be weighed: those of every post, the site's taxonomies, and whatever else its posts have.
+	 * What fields can be weighed: those of every post, the site's taxonomies, what other plugins add, and whatever else its
+	 * posts have.
 	 *
 	 * @return list<array{name: string, label: string, weight: float, usual: float, is_custom: bool}>
 	 */
@@ -215,6 +228,7 @@ final readonly class SiteSettings {
 			Field::EXCERPT,
 			Field::CONTENT,
 			Field::AUTHOR,
+			...array_column( $this->index->added_fields(), 'name' ),
 			...$others,
 			...$custom,
 		);
@@ -238,15 +252,24 @@ final readonly class SiteSettings {
 		$name = Field::key( $field );
 
 		return match ( true ) {
-			$field === Field::TITLE   => __( 'Title', 'fast-site-search' ),
-			$field === Field::CONTENT => __( 'Text', 'fast-site-search' ),
-			$field === Field::EXCERPT => __( 'Excerpt', 'fast-site-search' ),
-			$field === Field::AUTHOR  => __( 'Author', 'fast-site-search' ),
-			$field === Field::SKU     => __( 'Product code (SKU)', 'fast-site-search' ),
+			$field === Field::TITLE   => __( 'Title', 'ikes-fast-site-search' ),
+			$field === Field::CONTENT => __( 'Text', 'ikes-fast-site-search' ),
+			$field === Field::EXCERPT => __( 'Excerpt', 'ikes-fast-site-search' ),
+			$field === Field::AUTHOR  => __( 'Author', 'ikes-fast-site-search' ),
+			$field === Field::SKU     => __( 'Product code (SKU)', 'ikes-fast-site-search' ),
 			Field::is_taxonomy( $field ) => get_taxonomy( $name )->labels->name ?? $name,
 			Field::is_meta( $field )  => $this->names->of( $name ),
-			default                   => $field,
+			default                   => $this->label_of_added( $field ),
 		};
+	}
+
+	/**
+	 * What the plugin that adds a field calls it.
+	 */
+	private function label_of_added( string $name ): string {
+		$field = array_values( array_filter( $this->index->added_fields(), fn ( AddedField $field ) => $field->name === $name ) )[0] ?? null;
+
+		return $field ? $field->label() : $name;
 	}
 
 	/**
@@ -309,6 +332,6 @@ final readonly class SiteSettings {
 		$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post_id ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 
 		/* translators: %d: number of a post that has no title */
-		return $title === '' ? sprintf( __( 'Post %d, without a title', 'fast-site-search' ), $post_id ) : $title;
+		return $title === '' ? sprintf( __( 'Post %d, without a title', 'ikes-fast-site-search' ), $post_id ) : $title;
 	}
 }

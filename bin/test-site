@@ -31,6 +31,6 @@ else
 fi
 
 wp core "$install" --path="$folder" --url=http://example.test --title=Test --admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
-ln -s "$plugin" "$folder/wp-content/plugins/fast-site-search"
+ln -s "$plugin" "$folder/wp-content/plugins/ikes-fast-site-search"
 # shellcheck disable=SC2086
-wp plugin $activate fast-site-search --path="$folder"
+wp plugin $activate ikes-fast-site-search --path="$folder"

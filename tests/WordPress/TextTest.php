@@ -4,7 +4,7 @@
  * What a reader sees of a post is in the index, and nothing else.
  */
 
-use FastSiteSearch\Indexing\Infrastructure\PostText;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostText;
 
 it( 'takes from HTML the words that a reader sees', function ( string $html, string $text ) {
 	$found = ( new PostText( array( 'gallery', 'et_pb_cta', 'vc_custom_heading', 'odd~name', 'box' ) ) )->of( $html );
@@ -53,7 +53,7 @@ describe( 'a post', function () {
 		$give( $id );
 		end_request();
 
-		if ( wp_next_scheduled( 'fast_site_search_work' ) ) {
+		if ( wp_next_scheduled( 'ikes_fast_site_search_work' ) ) {
 			background_work();
 		}
 
@@ -70,7 +70,7 @@ describe( 'a post', function () {
 		$add  = fn ( array $fields, int $id ) => $fields + array( 'sizes' => '<li>Queen</li><li>King</li>', 'price' => 5 );
 		$more = fn ( array $fields, array $ids ) => array_map( fn ( array $of_post ) => $of_post + array( 'maker' => 'Thonet' ), $fields );
 
-		[ $id ] = with_filter( 'fast_site_search_fields', $add, fn () => with_filter( 'fast_site_search_batch_fields', $more, fn () => array( a_post( 'Bed' ) ) ) );
+		[ $id ] = with_filter( 'ikes_fast_site_search_fields', $add, fn () => with_filter( 'ikes_fast_site_search_batch_fields', $more, fn () => array( a_post( 'Bed' ) ) ) );
 
 		expect( found( 'king' ) )->toBe( array( $id ) )
 			->and( found( 'thonet' ) )->toBe( array( $id ) )
@@ -88,7 +88,7 @@ describe( 'a post', function () {
 	it( 'may have a custom field with the longest name that WordPress allows', function () {
 		$key = str_repeat( 'k', 255 );
 		$id  = with_filter(
-			'fast_site_search_meta_keys',
+			'ikes_fast_site_search_meta_keys',
 			fn () => array( $key ),
 			function () use ( $key ) {
 				hourly_check();
@@ -105,7 +105,7 @@ describe( 'a post', function () {
 	} );
 
 	it( 'may have a field whose name is a number', function () {
-		$id = with_filter( 'fast_site_search_fields', fn ( array $fields ) => $fields + array( 7 => 'maple', 12 => 'cherry' ), fn () => a_post( 'Bench' ) );
+		$id = with_filter( 'ikes_fast_site_search_fields', fn ( array $fields ) => $fields + array( 7 => 'maple', 12 => 'cherry' ), fn () => a_post( 'Bench' ) );
 
 		expect( found( 'maple' ) )->toBe( array( $id ) )
 			->and( found( 'cherry' ) )->toBe( array( $id ) );

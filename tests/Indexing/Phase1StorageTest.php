@@ -1,21 +1,21 @@
 <?php
 
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Infrastructure\Blocks;
-use FastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use FastSiteSearch\Indexing\Infrastructure\PostText;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Indexing\Infrastructure\WpdbDraft;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndex;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use FastSiteSearch\Language\Domain\AccentFolder;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Language\Domain\Tokenizer;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Infrastructure\Blocks;
+use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostText;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndex;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
+use IkesFastSiteSearch\Language\Domain\AccentFolder;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
 it( 'builds an identical index via WpdbDraft (zero per-slice DELETEs) and incremental WpdbIndex', function () {
@@ -23,7 +23,7 @@ it( 'builds an identical index via WpdbDraft (zero per-slice DELETEs) and increm
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
 
-	$lock = new Lock( $db, 'wp_options', 'fast_site_search_lock' );
+	$lock = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$t_bulk = new Tables( $db, 'wp_', 1 );
@@ -93,11 +93,9 @@ it( 'builds an identical index via WpdbDraft (zero per-slice DELETEs) and increm
 
 		foreach ( $reader->terms_starting_with( '', 10_000 ) as $term ) {
 			$pairs = array();
-			foreach ( $reader->occurrences( $term->text ) as $list ) {
-				for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-					$occ                      = $reader->occurrence( $list[ $i + 1 ] );
-					$pairs[ $list[ $i ] ][]   = array( $occ->kind, $occ->field, $occ->frequency, round( $occ->length, 4 ) );
-				}
+			foreach ( occurrences_in( $reader->occurrences( array( $term->text ) ) ) as [ $post_id, $code ] ) {
+				$occ                 = $reader->occurrence( $code );
+				$pairs[ $post_id ][] = array( $occ->kind, $occ->field, $occ->frequency, round( $occ->length, 4 ) );
 			}
 			ksort( $pairs );
 			$near               = array_column( $reader->terms_near( $term->text, 1 ), 'text' );

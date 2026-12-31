@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * One word of a search as it was typed. "wi-fi" is one word, though it has two terms.

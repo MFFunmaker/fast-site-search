@@ -1,12 +1,12 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Domain\Index;
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Index;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final readonly class WpdbIndex implements Index {
 

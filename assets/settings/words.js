@@ -8,7 +8,7 @@
 	const { __, _n, sprintf } = wp.i18n;
 	const { open, close, toggle, reveal, resize, glide, isPressed, isLeaving } = app.motion;
 	const { say, number, plain } = app.text;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 
 	const SEPARATORS = /[,;=\n،、]/;
@@ -45,10 +45,10 @@
 			const input = inputOf( set );
 
 			/* translators: %s: words with commas between them */
-			find( '[data-remove-words]', set ).setAttribute( 'aria-label', sprintf( __( 'Remove %s', 'fast-site-search' ), name || __( 'this empty line', 'fast-site-search' ) ) );
+			find( '[data-remove-words]', set ).setAttribute( 'aria-label', sprintf( __( 'Remove %s', 'ikes-fast-site-search' ), name || __( 'this empty line', 'ikes-fast-site-search' ) ) );
 			/* translators: %s: words with commas between them */
-			input.setAttribute( 'aria-label', name ? sprintf( __( 'Another word for %s', 'fast-site-search' ), name ) : __( 'A word', 'fast-site-search' ) );
-			input.placeholder = [ __( 'A word', 'fast-site-search' ), __( 'Another word for it', 'fast-site-search' ) ][ words.length ] ?? '';
+			input.setAttribute( 'aria-label', name ? sprintf( __( 'Another word for %s', 'ikes-fast-site-search' ), name ) : __( 'A word', 'ikes-fast-site-search' ) );
+			input.placeholder = [ __( 'A word', 'ikes-fast-site-search' ), __( 'Another word for it', 'ikes-fast-site-search' ) ][ words.length ] ?? '';
 
 			tiles( set ).forEach( ( tile ) => {
 				const count = posts.get( tile.dataset.word );
@@ -59,11 +59,11 @@
 				button.setAttribute( 'aria-label', count === undefined
 					? tile.dataset.word
 					/* translators: 1: a word, 2: number of posts, pages and so on */
-					: sprintf( _n( '%1$s, %2$s item', '%1$s, %2$s items', count, 'fast-site-search' ), tile.dataset.word, number.format( count ) ) );
+					: sprintf( _n( '%1$s, %2$s item', '%1$s, %2$s items', count, 'ikes-fast-site-search' ), tile.dataset.word, number.format( count ) ) );
 			} );
 
 			reveal( find( '[data-words-hint]', set ), isKnown && words.length > 1 && words.every( ( word ) => posts.get( word ) === 0 )
-				? __( 'None of these words are on your site yet, so nobody finds more with them.', 'fast-site-search' )
+				? __( 'None of these words are on your site yet, so nobody finds more with them.', 'ikes-fast-site-search' )
 				: '', options );
 		};
 
@@ -74,7 +74,7 @@
 			tile.dataset.word = word;
 			button.firstElementChild.textContent = word;
 			/* translators: %s: a word */
-			remove.setAttribute( 'aria-label', sprintf( __( 'Remove %s', 'fast-site-search' ), word ) );
+			remove.setAttribute( 'aria-label', sprintf( __( 'Remove %s', 'ikes-fast-site-search' ), word ) );
 
 			return tile;
 		};
@@ -124,9 +124,9 @@
 
 			if ( wrong ) {
 				/* translators: %s: what somebody typed */
-				mistake = sprintf( __( '“%s” isn’t a single word, and only those work here.', 'fast-site-search' ), wrong );
+				mistake = sprintf( __( '“%s” isn’t a single word, and only those work here.', 'ikes-fast-site-search' ), wrong );
 			} else if ( words.length + partsOf( text ).length === 1 ) {
-				mistake = __( 'Add a second word that means the same.', 'fast-site-search' );
+				mistake = __( 'Add a second word that means the same.', 'ikes-fast-site-search' );
 			}
 
 			error.id ||= `fss-error-${ Math.random().toString( 36 ).slice( 2 ) }`;
@@ -421,4 +421,4 @@
 			},
 		};
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

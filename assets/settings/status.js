@@ -5,7 +5,7 @@
 	const { __, _n, sprintf } = wp.i18n;
 	const { Spring } = app.motion;
 	const { say, number, safeUrl } = app.text;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 	const pause = ( ms ) => new Promise( ( done ) => setTimeout( done, ms ) );
 
@@ -21,6 +21,7 @@
 		const progress = find( '[data-progress]' );
 		const rebuildButton = find( '[data-rebuild]' );
 		const failures = find( '[data-failures]' );
+		const unprinted = find( '[data-unprinted]' );
 		// The server tells every two seconds or so how far it is. In between, the line goes on.
 		const done = new Spring( 0, ( value ) => ( progress.value = value ), { response: 2.4, isOwn: true } );
 
@@ -40,60 +41,60 @@
 			}
 
 			return minutes < 1
-				? __( 'Less than a minute left.', 'fast-site-search' )
+				? __( 'Less than a minute left.', 'ikes-fast-site-search' )
 				/* translators: %s: number of minutes */
-				: sprintf( _n( 'About %s minute left.', 'About %s minutes left.', Math.round( minutes ), 'fast-site-search' ), number.format( Math.round( minutes ) ) );
+				: sprintf( _n( 'About %s minute left.', 'About %s minutes left.', Math.round( minutes ), 'ikes-fast-site-search' ), number.format( Math.round( minutes ) ) );
 		};
 
 		/** What is read out when it changes, and what is only there to be seen because it changes all the time. */
 		const textsFor = ( now ) => {
 			if ( now.held_up ) {
-				return [ __( 'The new index has to wait, because too many items could not be read.', 'fast-site-search' ) ];
+				return [ __( 'The new index has to wait, because too many items could not be read.', 'ikes-fast-site-search' ) ];
 			}
 
 			if ( now.stage === 'reading' ) {
 				return [
-					__( 'Building the index.', 'fast-site-search' ),
+					__( 'Building the index.', 'ikes-fast-site-search' ),
 					/* translators: 1: number of posts, pages and so on, 2: how many there are */
-					sprintf( __( '%1$s of %2$s items read.', 'fast-site-search' ), number.format( now.read ), number.format( Math.max( now.read, now.expected ) ) ),
+					sprintf( __( '%1$s of %2$s items read.', 'ikes-fast-site-search' ), number.format( now.read ), number.format( Math.max( now.read, now.expected ) ) ),
 					timeLeft( now ),
 				];
 			}
 
 			if ( now.stage ) {
-				return [ __( 'Building the index: sorting the words.', 'fast-site-search' ) ];
+				return [ __( 'Building the index: sorting the words.', 'ikes-fast-site-search' ) ];
 			}
 
 			if ( ! now.searchable ) {
-				return [ __( 'The first index is about to be built.', 'fast-site-search' ) ];
+				return [ __( 'The first index is about to be built.', 'ikes-fast-site-search' ) ];
 			}
 
 			return [
 				now.waiting
 					/* translators: %s: number of posts, pages and so on that have changed */
-					? sprintf( _n( '%s change is waiting.', '%s changes are waiting.', now.waiting, 'fast-site-search' ), number.format( now.waiting ) )
-					: __( 'The index is up to date.', 'fast-site-search' ),
+					? sprintf( _n( '%s change is waiting.', '%s changes are waiting.', now.waiting, 'ikes-fast-site-search' ), number.format( now.waiting ) )
+					: __( 'The index is up to date.', 'ikes-fast-site-search' ),
 				/* translators: %s: number of posts, pages and so on */
-				sprintf( _n( '%s item in it.', '%s items in it.', now.posts, 'fast-site-search' ), number.format( now.posts ) ),
+				sprintf( _n( '%s item in it.', '%s items in it.', now.posts, 'ikes-fast-site-search' ), number.format( now.posts ) ),
 			];
 		};
 
-		const drawFailures = ( now ) => {
-			failures.hidden = ! now.failures.length;
-			failures.open ||= now.held_up;
+		/** Shows some posts, each with a link and a reason, or nothing when there are none. */
+		const drawItems = ( list, summary, items ) => {
+			list.hidden = ! items.length;
 
-			if ( now.failures.length ) {
-				find( 'summary', failures ).textContent = __( 'Some items could not be read. They are tried again within the hour.', 'fast-site-search' );
-				find( 'ul', failures ).replaceChildren( ...now.failures.map( ( failure ) => {
+			if ( items.length ) {
+				find( 'summary', list ).textContent = summary;
+				find( 'ul', list ).replaceChildren( ...items.map( ( { title, url, reason } ) => {
 					const item = document.createElement( 'li' );
-					const href = safeUrl( failure.url );
+					const href = safeUrl( url );
 					const link = document.createElement( href ? 'a' : 'span' );
 
-					link.textContent = failure.title;
+					link.textContent = title;
 					if ( href ) {
 						link.href = href;
 					}
-					item.append( link, ` ${ failure.reason }` );
+					item.append( link, ` ${ reason }` );
 
 					return item;
 				} ) );
@@ -116,8 +117,8 @@
 
 			if ( now.stage || ! now.searchable ) {
 				seen.push( now.searchable
-					? __( 'Visitors search the previous one until then.', 'fast-site-search' )
-					: __( 'WordPress answers searches until then.', 'fast-site-search' ) );
+					? __( 'Visitors search the previous one until then.', 'ikes-fast-site-search' )
+					: __( 'WordPress answers searches until then.', 'ikes-fast-site-search' ) );
 			}
 
 			status = now;
@@ -137,8 +138,20 @@
 				progress.removeAttribute( 'value' );
 			}
 
-			drawFailures( now );
+			failures.open ||= now.held_up;
+			drawItems( failures, __( 'Some items could not be read. They are tried again within the hour.', 'ikes-fast-site-search' ), now.failures );
+			drawItems( unprinted, __( 'Some items can’t be found by what their blocks and shortcodes show, because that ends with an error. They are tried again when you save them.', 'ikes-fast-site-search' ), now.unprinted );
 			isNew && isReady();
+		};
+
+		/**
+		 * Starts WP-Cron without the cookies of the owner, because plugins may show more to a browser that has some. Only a site
+		 * that is behind a password as a whole answers nothing without them.
+		 */
+		const startCron = async () => {
+			const request = ( credentials ) => fetch( start.cron, { mode: 'no-cors', credentials } );
+
+			( await request( 'omit' ) ).ok || await request( 'same-origin' );
 		};
 
 		let isFollowing = false;
@@ -168,8 +181,13 @@
 					}
 
 					draw( next, true );
-					// If nothing has changed, another process is at it.
-					await pause( before === JSON.stringify( status ) ? 2000 : 0 );
+
+					// If nothing has changed, another process is at it, or has to be: blocks and shortcodes are only read in the
+					// background, as for a visitor. WordPress can't always start that itself.
+					if ( before === JSON.stringify( status ) ) {
+						startCron().catch( () => {} );
+						await pause( 2000 );
+					}
 				} catch ( error ) {
 					const code = error?.data?.status;
 
@@ -199,4 +217,4 @@
 
 		return { draw, follow, now: () => status };
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application\Contracts;
+namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * All that other contexts may know about the index. How it is stored is not part of it, and may change.
@@ -28,6 +28,16 @@ interface IndexReader {
 	public function posts(): int;
 
 	/**
+	 * @return list<int> The posts that only members may read. Of these it has only what everybody sees, such as the title.
+	 */
+	public function members_only(): array;
+
+	/**
+	 * Whether this post is one of them.
+	 */
+	public function is_members_only( int $post_id ): bool;
+
+	/**
 	 * @return array<int, IndexedField> By the number that occurrences have.
 	 */
 	public function fields(): array;
@@ -36,6 +46,14 @@ interface IndexReader {
 	 * @return array<int, IndexedKind> By the number that occurrences have.
 	 */
 	public function kinds(): array;
+
+	/**
+	 * Prefetches stems and prefix beginnings together in a single storage round-trip when both are needed.
+	 *
+	 * @param list<string> $stems
+	 * @param list<string> $beginnings
+	 */
+	public function prefetch_terms( array $stems, array $beginnings, int $limit ): void;
 
 	/**
 	 * @param list<string> $stems
@@ -57,61 +75,53 @@ interface IndexReader {
 	public function terms_near( string $term, int $edits ): array;
 
 	/**
-	 * Gets the occurrences of several terms at once, which is quicker than one by one.
+	 * Cuts the posts into parts. Whoever looks at one after the other never needs much memory, however large the site is.
+	 *
+	 * @param list<string> $terms
+	 * @param int          $most  In each part, these terms are about so often at most.
+	 *
+	 * @return non-empty-list<array{int, int}> The lowest and the highest post ID of each part, in rising order. Nearly always
+	 *     one part with all.
+	 */
+	public function parts( array $terms, int $most ): array;
+
+	/**
+	 * Gets what occurrences() will need of several terms at once, which is quicker than one by one.
 	 *
 	 * @param list<string>           $terms
-	 * @param array<int, mixed>|null $only  When given, only occurrences for these post IDs (as keys) are needed.
+	 * @param array<int, mixed>|null $only  The posts that matter, as keys, if not all do.
+	 * @param int                    $first The lowest post ID that matters.
+	 * @param int                    $last  The highest one.
 	 */
-	public function load( array $terms, ?array $only = null ): void;
+	public function load( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): void;
 
 	/**
-	 * In which posts a term is. This is all that a ranking needs, and there can be hundreds of thousands, so it is lists
-	 * of plain numbers: a post ID, the code of an occurrence in it, the next post ID and so on. The post IDs go up, and a
-	 * post with the term in several fields is there several times.
+	 * In which posts some terms are. This is all that a ranking needs, and there can be hundreds of thousands, so it is lists
+	 * of plain numbers. A term has one list or more, and this goes through one of them:
 	 *
-	 * @param array<int, mixed>|null $only When given, the reader may omit occurrences outside these post IDs (as keys).
+	 *     [ $post_id, $steps, $numbers, $codes ] = $list;
 	 *
-	 * @return iterable<array<int, int>> Each list starts at key 1.
+	 *     foreach ( $steps as $i => $step ) {
+	 *         $post_id += $step;
+	 *         $code     = $codes[ $numbers[ $i ] ];
+	 *     }
+	 *
+	 * The post IDs go up, and a post with the term in several fields is there several times.
+	 *
+	 * @param list<string>           $terms
+	 * @param array<int, mixed>|null $only  The posts that matter, as keys, if not all do. The lists may have others as well.
+	 * @param int                    $first The lowest post ID that matters.
+	 * @param int                    $last  The highest one.
+	 *
+	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> By term, one term after the
+	 *     other as they are given.
 	 */
-	public function occurrences( string $term, ?array $only = null ): iterable;
+	public function occurrences( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable;
 
 	/**
-	 * Lets the reader drop cached occurrences for terms that a one-shot search will not read again.
-	 *
-	 * @param list<string> $terms Empty to drop all.
+	 * Lets the reader forget the occurrences that it has read.
 	 */
-	public function release( array $terms = array() ): void;
-
-	/**
-	 * Prefetches lightweight block summaries for the given terms without reading large compressed posting bodies from
-	 * storage (small terms may still be fetched in full in one round-trip).
-	 *
-	 * @param list<string> $terms
-	 */
-	public function load_summaries( array $terms ): void;
-
-	/**
-	 * Batch-fetches any posting bodies overlapping [min_post, max_post] that were deferred by load_summaries().
-	 *
-	 * @param list<string> $terms
-	 */
-	public function load_range( array $terms, int $min_post, int $max_post ): void;
-
-	/**
-	 * Uncompressed block summaries for a term, allowing upper-bound block pruning before decompression.
-	 *
-	 * @return list<BlockSummary> Empty when the term has no blocks or summaries are unavailable.
-	 */
-	public function block_summaries( string $term ): array;
-
-	/**
-	 * Zero-copy SoA runs of a term from blocks that overlap [min_post, max_post]. Each yielded tuple is
-	 * [first_post, count, values] where values[1..count] are post-ID deltas (cumulative from first_post) and
-	 * values[(count+1)..(2*count)] are occurrence codes.
-	 *
-	 * @return iterable<array{int, int, array<int, int>}>
-	 */
-	public function occurrences_in_range( string $term, int $min_post, int $max_post ): iterable;
+	public function release(): void;
 
 	/**
 	 * What a code means. The same code always means the same, and there are far fewer codes than occurrences.

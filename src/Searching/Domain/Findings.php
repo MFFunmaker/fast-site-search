@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * Tells why a search has found a post: what speaks for it, whatever its fields are worth.
@@ -31,25 +31,27 @@ final readonly class Findings {
 
 		foreach ( $ranking->clauses as $c => $clause ) {
 			foreach ( $clause->readings as $r => $reading ) {
-				foreach ( $reading->weights() as $term => $closeness ) {
-					foreach ( $this->occurrences->of( (string) $term, $evidence ) as $list ) {
-						for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-							if ( ! isset( $evidence[ $list[ $i ] ] ) ) {
-								continue;
-							}
+				$weights = $reading->weights();
 
-							$code = $list[ $i + 1 ];
+				foreach ( $this->occurrences->of( array_map( strval( ... ), array_keys( $weights ) ), $evidence ) as $term => [ $post_id, $steps, $numbers, $codes ] ) {
+					foreach ( $steps as $i => $step ) {
+						$post_id += $step;
 
-							if ( ! isset( $amounts[ $code ] ) ) {
-								$occurrence       = $this->occurrences->meaning( $code );
-								$amounts[ $code ] = array( $occurrence->field, Engine::amount( $occurrence ) );
-							}
-
-							[ $field, $worth ] = $amounts[ $code ];
-							$amount            = &$evidence[ $list[ $i ] ][ $c ][ $r ][ (string) $closeness ][ $field ];
-							$amount            = ( $amount ?? 0 ) + $worth;
-							unset( $amount );
+						if ( ! isset( $evidence[ $post_id ] ) ) {
+							continue;
 						}
+
+						$code = $codes[ $numbers[ $i ] ];
+
+						if ( ! isset( $amounts[ $code ] ) ) {
+							$occurrence       = $this->occurrences->meaning( $code );
+							$amounts[ $code ] = array( $occurrence->field, Engine::amount( $occurrence ) );
+						}
+
+						[ $field, $worth ] = $amounts[ $code ];
+						$amount            = &$evidence[ $post_id ][ $c ][ $r ][ (string) $weights[ $term ] ][ $field ];
+						$amount            = ( $amount ?? 0 ) + $worth;
+						unset( $amount );
 					}
 				}
 			}

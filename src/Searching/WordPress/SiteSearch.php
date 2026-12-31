@@ -1,22 +1,25 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Application\SearchPosts;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Ranking;
-use FastSiteSearch\Searching\Infrastructure\PostOrder;
-use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
-use FastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Application\SearchPosts;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use WP_Query;
 
 /**
  * Searches the current site's index as a query of WordPress asks for it.
  */
 final readonly class SiteSearch {
+
+	/** So many posts more than the page has are ranked, in case that some have been deleted or hidden a moment ago. */
+	private const int SPARE = 20;
 
 	public function __construct(
 		private IndexReader $index,
@@ -38,27 +41,56 @@ final readonly class SiteSearch {
 			return false;
 		}
 
-		$types    = $this->index->post_types();
+		$types    = array( ...$this->index->post_types(), ...$this->left_out_types( $query ) );
 		$statuses = $this->index->post_statuses();
-		$wanted   = array_filter( (array) $query->get( 'post_type' ) );
-
-		if ( ! $wanted || in_array( 'any', $wanted, true ) ) {
-			array_push( $types, ...array_values( get_post_types( array( 'exclude_from_search' => false ) ) ) );
-		}
 
 		if ( ! $query->get( 'post_status' ) ) {
 			array_push( $statuses, ...array_values( get_post_stati( array( 'private' => true ) ) ) );
 		}
 
+		$type_set   = array_fill_keys( array_map( strtolower( ... ), $types ), true );
+		$status_set = array_fill_keys( array_map( strtolower( ... ), $statuses ), true );
+
+		// O(|AST|) fast path: avoids calling get_post_types()/get_post_stati() and evaluating 200+ pairs on normal searches.
+		if ( $eligibility->allows_only( $type_set, $status_set ) ) {
+			return true;
+		}
+
+		$all_stati = get_post_stati();
+
 		foreach ( get_post_types() as $type ) {
-			foreach ( get_post_stati() as $status ) {
-				if ( ( ! in_array( $type, $types, true ) || ! in_array( $status, $statuses, true ) ) && $eligibility->allows( $type, $status ) ) {
+			$type_ok = isset( $type_set[ strtolower( $type ) ] );
+
+			foreach ( $all_stati as $status ) {
+				if ( ( ! $type_ok || ! isset( $status_set[ strtolower( $status ) ] ) ) && $eligibility->allows( $type, $status ) ) {
 					return false;
 				}
 			}
 		}
 
 		return true;
+	}
+
+	/**
+	 * @return list<string> The post types that are not in the index, but that a query asks for when it names no type.
+	 */
+	public function left_out_types( WP_Query $query ): array {
+		$wanted = array_filter( (array) $query->get( 'post_type' ) );
+
+		return ! $wanted || in_array( 'any', $wanted, true )
+			? array_values( array_diff( get_post_types( array( 'exclude_from_search' => false ) ), $this->index->post_types() ) )
+			: array();
+	}
+
+	/**
+	 * @return list<int> The posts that only members may read.
+	 */
+	public function members_only(): array {
+		return $this->index->members_only();
+	}
+
+	public function is_members_only( int $post_id ): bool {
+		return $this->index->is_members_only( $post_id );
 	}
 
 	/**
@@ -71,52 +103,62 @@ final readonly class SiteSearch {
 	}
 
 	/**
-	 * @param int|null       $count How many posts are on the page; null for all.
-	 * @param PostOrder|null $order Null for the best first.
+	 * @param int|null         $count   How many posts are on the page; null for all.
+	 * @param PostOrder|null   $order   Null for the best first.
+	 * @param GraphQLPage|null $graphql Where the page is, when WPGraphQL asks for it.
 	 *
 	 * @return array{list<int>, int}|null The posts of the page and how many there are on all pages, or null when WordPress
 	 *     has to answer.
 	 */
-	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null ): ?array {
+	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null, ?GraphQLPage $graphql = null ): ?array {
 		$engine = $this->engine( $query, $search );
 		$key    = $this->can_cache( $query, $eligibility, $order )
-			? $this->cache_key( $query, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql() ) )
+			? $this->cache_key( $query, $eligibility->version( $order?->sql() ?? '' ), array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
 			: null;
 		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
 
-		if ( is_array( $cached ) ) {
+		// Somebody may have hidden one of these posts while this plugin was not there to notice.
+		if ( is_array( $cached ) && $eligibility->among( $cached[0] ) === $cached[0] ) {
 			return $cached;
 		}
 
-		$need_total = ! (bool) $query->get( 'no_found_rows' );
-		$top_k      = $order === null && $count !== null && $skipped + $count <= 500 ? $skipped + $count + 20 : null;
-		$ranking    = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $top_k, $need_total );
+		$is_cut  = $graphql && ! $order && ! $graphql->is_first();
+		$most    = $order || $is_cut || $count === null ? null : $skipped + $count + self::SPARE;
+		$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $most );
 
 		if ( ! $ranking ) {
 			return null;
 		}
 
+		if ( $is_cut ) {
+			$ranking = $ranking->between( $graphql->after, $graphql->before );
+		}
+
 		$total     = $ranking->total();
 		$page      = array();
 		$tries     = 0;
-		$can_prime = $query->get( 'fields' ) === '' && $eligibility->can_prime_posts();
+		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all' ), true ) && $eligibility->can_prime_posts();
 
 		// A post may have been deleted or hidden a moment ago, and the index not know it yet. Then the next ones move up.
 		do {
 			$needed = $count === null ? null : $count - count( $page );
 
-			// If deleted-post backfill ever outruns the top-K buffer, re-rank without truncation once.
-			if ( $top_k !== null && $order === null && $needed !== null && $skipped + $needed > $ranking->kept() && $ranking->kept() >= $top_k ) {
+			// So many posts are gone that even the spare ones are not enough.
+			if ( $most !== null && $needed !== null && $skipped + $needed > $ranking->kept() && $ranking->kept() >= $most ) {
 				$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, Breadth::BEST_FIRST );
 
 				if ( ! $ranking ) {
 					return null;
 				}
 
-				$top_k = null;
+				$most = null;
 			}
 
-			$next = $order ? $order->slice( $ranking->posts(), $skipped, $needed ) : $ranking->best( $skipped, $needed );
+			$next = match ( true ) {
+				$order !== null                       => $order->slice( $ranking->posts(), $skipped, $needed ),
+				$graphql && $graphql->is_from_the_end => $ranking->last( $skipped, $needed ),
+				default                               => $ranking->best( $skipped, $needed ),
+			};
 
 			if ( $next === null ) {
 				return null;
@@ -177,7 +219,7 @@ final readonly class SiteSearch {
 		global $wpdb;
 
 		$allowed   = array( $wpdb->posts, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms );
-		$can_cache = $eligibility->uses_only_tables( $allowed );
+		$can_cache = $eligibility->uses_only_tables( $allowed, $order?->sql() ?? '' );
 
 		/**
 		 * Filters whether Fast Site Search caches the page of results for a search query.
@@ -185,16 +227,16 @@ final readonly class SiteSearch {
 		 * @param bool     $can_cache True by default for non-random queries touching only core posts/taxonomy tables.
 		 * @param WP_Query $query     The search query.
 		 */
-		return (bool) apply_filters( 'fast_site_search_cache_query', $can_cache, $query );
+		return (bool) apply_filters( 'ikes_fast_site_search_cache_query', $can_cache, $query );
 	}
 
 	/**
-	 * Keyed by Fast Site Search's own searchable-post salt (immune to orders/revisions/drafts) plus index & terms salts.
 	 * Works in both persistent object caches and WordPress's intra-request memory cache.
 	 *
+	 * @param string       $version See QueryEligibility.
 	 * @param array<mixed> $request Scalar request fingerprint.
 	 */
-	private function cache_key( WP_Query $query, array $request ): ?string {
+	private function cache_key( WP_Query $query, string $version, array $request ): ?string {
 		if ( ! $query->get( 'cache_results' ) || ! function_exists( 'wp_cache_get' ) || ! function_exists( 'wp_cache_get_last_changed' ) ) {
 			return null;
 		}
@@ -202,6 +244,6 @@ final readonly class SiteSearch {
 		// WordPress writes "%" in another way in every request.
 		$request = $GLOBALS['wpdb']->remove_placeholder_escape( (string) wp_json_encode( $request ) );
 
-		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . Cache::results_version() . ':' . wp_cache_get_last_changed( 'terms' );
+		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . $version;
 	}
 }

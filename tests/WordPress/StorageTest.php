@@ -4,17 +4,18 @@
  * An index that was changed post by post is the same as one that was made at once, whatever happened in between.
  */
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 
 beforeEach( function () {
 	$this->db   = new Database( $GLOBALS['wpdb'] );
@@ -95,13 +96,7 @@ function contents( Database $db, int $number ): array {
  * @return list<array{int, int}> Post and code, in the order in which the index gives them.
  */
 function all_occurrences( IndexReader $reader, string $term ): array {
-	$all = array();
-
-	foreach ( $reader->occurrences( $term ) as $list ) {
-		array_push( $all, ...array_chunk( array_values( $list ), 2 ) );
-	}
-
-	return $all;
+	return occurrences_in( $reader->occurrences( array( $term ) ) );
 }
 
 it( 'is the same whether it was made at once or changed post by post', function () {
@@ -160,7 +155,7 @@ it( 'is the same whether it was made at once or changed post by post', function 
 	expect( contents( $this->db, 9001 ) )->toBe( array( array(), array(), array() ) );
 
 	foreach ( array( 'terms', 'postings', 'nearby', 'posts' ) as $table ) {
-		expect( $this->db->value( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->prefix}fast_site_search_9001_$table" ) )->toBe( '0' );
+		expect( $this->db->value( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_9001_$table" ) )->toBe( '0' );
 	}
 } );
 
@@ -177,7 +172,7 @@ it( 'keeps the posts of every term in order and in small pieces', function () {
 	}
 
 	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint );
-	$sizes  = array_map( fn ( array $list ) => count( $list ) / 2, iterator_to_array( $reader->occurrences( 'oak' ), false ) );
+	$sizes  = array_map( fn ( array $list ) => count( $list[1] ), iterator_to_array( $reader->occurrences( array( 'oak' ) ), false ) );
 	$posts  = array_column( all_occurrences( $reader, 'oak' ), 0 );
 
 	expect( array_sum( $sizes ) )->toBe( 6000 )
@@ -185,6 +180,152 @@ it( 'keeps the posts of every term in order and in small pieces', function () {
 		->and( count( $sizes ) )->toBeLessThan( 40 )
 		->and( $posts )->toBe( array_merge( ...array_map( fn ( int $id ) => array( $id, $id ), range( 1, 3000 ) ) ) );
 } );
+
+/**
+ * @param iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> $lists As the index gives them.
+ *
+ * @return string The posts in them, such as "1-300, 512".
+ */
+function posts_in( iterable $lists ): string {
+	return as_ranges( array_column( occurrences_in( $lists ), 0 ) );
+}
+
+/**
+ * @param list<int> $ids
+ */
+function as_ranges( array $ids ): string {
+	$ranges = array();
+
+	foreach ( $ids as $i => $id ) {
+		if ( $i > 0 && $id === $ids[ $i - 1 ] + 1 ) {
+			$ranges[ array_key_last( $ranges ) ][1] = $id;
+		} else {
+			$ranges[] = array( $id, $id );
+		}
+	}
+
+	return implode( ', ', array_map( fn ( array $range ) => implode( '-', array_unique( $range ) ), $ranges ) );
+}
+
+it( 'has the right posts of a common word, whichever of them come and go', function ( bool $keeps_all ) {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index  = $this->storage->index( $generation );
+	$tables = new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 );
+	$reader = fn () => new WpdbIndexReader( $this->db, $tables, $generation->blueprint, $keeps_all );
+	$right  = array();
+	$steps  = array(
+		'the first posts'                => array( 1, 2400, true ),
+		'the oldest are deleted'         => array( 1, 1100, false ),
+		'some of these come back'        => array( 200, 300, true ),
+		'many in the middle are deleted' => array( 1400, 2000, false ),
+		'there are new ones'             => array( 2401, 3300, true ),
+		'the oldest are deleted again'   => array( 1, 1300, false ),
+		'the newest are deleted'         => array( 2100, 3300, false ),
+		'all are deleted'                => array( 1, 3300, false ),
+		'there are new ones once more'   => array( 5000, 6200, true ),
+	);
+
+	foreach ( $steps as $step => [ $first, $last, $is_there ] ) {
+		foreach ( array_chunk( range( $first, $last ), 400 ) as $ids ) {
+			$index->apply( array_fill_keys( $ids, 1 ), $is_there ? entries_of( array_fill_keys( $ids, array( 'title' => 'oak' ) ) ) : array() );
+			$right = $is_there ? $right + array_flip( $ids ) : array_diff_key( $right, array_flip( $ids ) );
+		}
+
+		ksort( $right );
+		$all = array_keys( $right );
+		expect( posts_in( $reader()->occurrences( array( 'oak' ) ) ) )->toBe( as_ranges( $all ), "All at once, after: $step" );
+
+		$one   = $reader();
+		$found = array();
+
+		foreach ( $one->parts( array( 'oak' ), 600 ) as $part ) {
+			array_push( $found, ...iterator_to_array( $one->occurrences( array( 'oak' ), null, ...$part ), false ) );
+		}
+
+		expect( posts_in( $found ) )->toBe( as_ranges( $all ), "Part by part, after: $step" );
+
+		// For a few posts only some blocks are read. One of these posts is not there.
+		$some  = array( ...array_slice( $all, 0, 3 ), ...array_slice( $all, -3 ) );
+		$found = array_column( occurrences_in( $reader()->occurrences( array( 'oak' ), array_fill_keys( array( ...$some, 150 ), true ) ) ), 0 );
+		expect( as_ranges( array_values( array_intersect( $some, $found ) ) ) )->toBe( as_ranges( $some ), "A few of them, after: $step" );
+	}
+} )->with( array( 'a reader that keeps what it has read' => true, 'one that does not' => false ) );
+
+it( 'gives the posts of any range, whatever was read before', function ( bool $keeps_all ) {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index = $this->storage->index( $generation );
+
+	foreach ( array_chunk( range( 1, 4000 ), 400 ) as $ids ) {
+		$index->apply( array_fill_keys( $ids, 1 ), entries_of( array_fill_keys( $ids, array( 'title' => 'oak' ) ) ) );
+	}
+
+	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint, $keeps_all );
+
+	foreach ( array( array( 1, 1700 ), array( 700, 2600 ), array( 2500, 2550 ), array( 600, 900 ), array( 0, 3100 ), array( 3101, PHP_INT_MAX ), array( 1, 4000 ) ) as [ $first, $last ] ) {
+		expect( posts_in( $reader->occurrences( array( 'oak' ), null, $first, $last ) ) )->toBe( max( 1, $first ) . '-' . min( 4000, $last ), "From $first to $last" );
+	}
+} )->with( array( 'a reader that keeps what it has read' => true, 'one that does not' => false ) );
+
+it( 'keeps what it has read in memory only when it is asked to', function ( bool $keeps_all ) {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index = $this->storage->index( $generation );
+
+	foreach ( array_chunk( range( 1, 3000 ), 500 ) as $ids ) {
+		$index->apply( array_fill_keys( $ids, 1 ), entries_of( array_fill_keys( $ids, array( 'title' => 'oak' ) ) ) );
+	}
+
+	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint, $keeps_all );
+	$read   = fn ( int $first, int $last ) => count( own_statements( fn () => posts_in( $reader->occurrences( array( 'oak' ), null, $first, $last ) ) ) );
+	$read( 0, 1200 );
+
+	expect( $read( 1201, 2400 ) )->toBe( 1 )
+		->and( $read( 0, 1200 ) )->toBe( $keeps_all ? 0 : 1 );
+
+	$read( 0, 3000 );
+	$reader->release();
+	expect( $read( 0, 3000 ) )->toBe( $keeps_all ? 0 : 1 );
+} )->with( array( 'a reader that keeps what it has read' => true, 'one that does not' => false ) );
+
+it( 'gives no post twice when somebody else splits a block between two ranges', function ( bool $keeps_all, bool $is_for_some ) {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index = $this->storage->index( $generation );
+	$add   = fn ( array $ids ) => $index->apply( array_fill_keys( $ids, 1 ), entries_of( array_fill_keys( $ids, array( 'title' => 'oak' ) ) ) );
+	$add( range( 1, 799, 2 ) );
+	$add( range( 801, 999, 2 ) );
+
+	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint, $keeps_all );
+	$only   = $is_for_some ? array_fill_keys( range( 1, 999, 2 ), true ) : null;
+	$posts  = fn ( int $first, int $last ) => array_column( occurrences_in( $reader->occurrences( array( 'oak' ), $only, $first, $last ) ), 0 );
+	$before = array_filter( $posts( 0, 500 ), fn ( int $id ) => $id <= 500 );
+	$add( range( 2, 400, 2 ) );
+
+	expect( $before )->toBe( range( 1, 499, 2 ) )
+		->and( array_values( array_filter( $posts( 501, PHP_INT_MAX ), fn ( int $id ) => $id > 500 ) ) )->toBe( range( 501, 999, 2 ) );
+} )->with( array( 'a reader that keeps what it has read' => true, 'one that does not' => false ) )->with( array( 'for all posts' => false, 'for those that are ranked already' => true ) );
+
+it( 'reads again what it could not read before', function ( string $statement, ?array $only, string $right ) {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index = $this->storage->index( $generation );
+
+	foreach ( array_chunk( range( 1, 1200 ), 400 ) as $ids ) {
+		$index->apply( array_fill_keys( $ids, 1 ), entries_of( array_fill_keys( $ids, array( 'title' => 'oak' ) ) ) );
+	}
+
+	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint, false );
+	$read   = fn () => posts_in( $reader->occurrences( array( 'oak' ), $only ) );
+
+	while_failing( $statement, fn () => expect( $read )->toThrow( DatabaseError::class ) );
+	expect( $read() )->toBe( $right );
+} )->with( array(
+	'which words there are'  => array( '/SELECT id, term, stem, posts/', null, '1-1200' ),
+	'where they are'         => array( '/SELECT term_id, first_post, postings/', null, '1-1200' ),
+	'whether a few have one' => array( '/SELECT term_id, first_post, postings/', array( 3 => true, 1100 => true ), '1-500, 1001-1200' ),
+) );
 
 it( 'takes any text that the database can store', function () {
 	$generation = test_generation( 9001 );

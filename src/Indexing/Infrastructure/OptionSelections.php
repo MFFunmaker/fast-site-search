@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Selection;
-use FastSiteSearch\Indexing\Domain\Selections;
+use IkesFastSiteSearch\Indexing\Domain\Selection;
+use IkesFastSiteSearch\Indexing\Domain\Selections;
 use Throwable;
 
 /**
@@ -11,7 +11,7 @@ use Throwable;
  */
 final readonly class OptionSelections implements Selections {
 
-	public const string OPTION = 'fast_site_search_selection';
+	public const string OPTION = 'ikes_fast_site_search_selection';
 
 	public function current(): Selection {
 		$saved = get_option( self::OPTION );

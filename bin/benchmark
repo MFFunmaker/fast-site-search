@@ -21,7 +21,7 @@ fi
 run() { wp --path="$site" "$@"; }
 
 run eval-file "$here/benchmark/load.php" "$data/$name"
-run fast-site-search rebuild
+run ikes-fast-site-search rebuild
 run eval-file "$here/benchmark/quality.php" "$data/$name"
 run eval-file "$here/benchmark/quality.php" "$data/$name" wordpress 25
 run eval-file "$here/benchmark/speed.php"

@@ -1,6 +1,6 @@
 <?php
 
-use FastSiteSearch\Searching\Infrastructure\KindCondition;
+use IkesFastSiteSearch\Searching\Infrastructure\KindCondition;
 
 it( 'tells which kinds of post meet a condition', function ( string $sql, ?bool $post, ?bool $page, bool $is_complete ) {
 	$condition = KindCondition::of( $sql, 'wp_posts' );
@@ -56,6 +56,20 @@ it( 'gives the conditions that are about something else', function ( string $sql
 	'with a wrong end'     => array( 'a.b = 1 ) AND a.c = 2', array( 'a.b = 1 ) AND a.c = 2' ) ),
 ) );
 
+it( 'needs little memory for a long list of posts', function () {
+	// Taking such a list apart number by number took more memory than many sites have.
+	$ids = implode( ', ', range( 100_001, 200_000 ) );
+	$sql = "wp_posts.ID IN ($ids) AND wp_posts.post_type = 'post'";
+
+	memory_reset_peak_usage();
+	$before    = memory_get_usage();
+	$condition = KindCondition::of( $sql, 'wp_posts' );
+
+	expect( $condition->allows( 'page', 'publish' ) )->toBeFalse()
+		->and( $condition->others() )->toBe( array( "wp_posts.ID IN ($ids)" ) )
+		->and( memory_get_peak_usage() - $before )->toBeLessThan( 5_000_000 );
+} );
+
 it( 'never says no when the database would say yes', function () {
 	// Random conditions, worked out in PHP with three outcomes each of the unknown parts could have.
 	mt_srand( 11 );
@@ -98,4 +112,27 @@ it( 'never says no when the database would say yes', function () {
 	}
 
 	expect( $i )->toBe( 500 );
+} );
+
+it( 'checks allowed type/status coverage in O(|AST|) and memoizes parsed conditions', function () {
+	$wp_where = " 1 = 1 AND ((wp_posts.post_type = 'post' AND (wp_posts.post_status = 'publish')) OR (wp_posts.post_type = 'page' AND (wp_posts.post_status = 'publish')) OR (wp_posts.post_type = 'product' AND (wp_posts.post_status = 'publish')))";
+	$first    = KindCondition::of( $wp_where, 'wp_posts' );
+	$second   = KindCondition::of( $wp_where, 'wp_posts' );
+
+	expect( $second )->toBe( $first )
+		->and( $first->allows_only( array( 'post' => true, 'page' => true, 'product' => true ), array( 'publish' => true ) ) )->toBeTrue()
+		->and( $first->allows_only( array( 'post' => true, 'page' => true ), array( 'publish' => true ) ) )->toBeFalse()
+		->and( $first->allows_only( array( 'post' => true, 'page' => true, 'product' => true ), array( 'draft' => true ) ) )->toBeFalse()
+		->and( implode( ' AND ', $first->kinds_sql() ) )->toContain( "wp_posts.post_type = 'product'" );
+
+	// Negations, unconstrained statuses, and unknown OR branches must soundly fall back (return false).
+	$negated      = KindCondition::of( "1 = 1 AND wp_posts.post_type != 'revision' AND wp_posts.post_status = 'publish'", 'wp_posts' );
+	$no_status    = KindCondition::of( "1 = 1 AND wp_posts.post_type = 'post'", 'wp_posts' );
+	$unknown_or   = KindCondition::of( "1 = 1 AND (wp_posts.post_author = 5 OR (wp_posts.post_type = 'post' AND wp_posts.post_status = 'publish'))", 'wp_posts' );
+	$unknown_and  = KindCondition::of( "1 = 1 AND wp_posts.post_author = 5 AND wp_posts.post_type = 'post' AND wp_posts.post_status = 'publish'", 'wp_posts' );
+
+	expect( $negated->allows_only( array( 'post' => true ), array( 'publish' => true ) ) )->toBeFalse()
+		->and( $no_status->allows_only( array( 'post' => true ), array( 'publish' => true ) ) )->toBeFalse()
+		->and( $unknown_or->allows_only( array( 'post' => true ), array( 'publish' => true ) ) )->toBeFalse()
+		->and( $unknown_and->allows_only( array( 'post' => true ), array( 'publish' => true ) ) )->toBeTrue();
 } );

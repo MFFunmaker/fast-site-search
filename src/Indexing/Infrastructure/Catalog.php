@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Posting;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Domain\Posting;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use RuntimeException;
 
 /**
@@ -106,12 +106,16 @@ final class Catalog {
 	}
 
 	/**
-	 * Counts a post, or no longer counts it.
+	 * Counts a post, or no longer counts it. One without any words is not counted, because no search finds it.
 	 *
 	 * @param array<int, int> $lengths By field number.
 	 * @param int             $times   1 or -1.
 	 */
 	public function count( int $kind, array $lengths, int $times ): void {
+		if ( ! $lengths ) {
+			return;
+		}
+
 		$this->kinds[ $kind ][2]   += $times;
 		$this->dirty_kinds[ $kind ] = true;
 

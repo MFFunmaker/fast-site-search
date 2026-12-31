@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * Writes accented letters without their accents, so "cafe" finds "café".

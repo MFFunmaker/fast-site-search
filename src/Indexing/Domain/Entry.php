@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
-use FastSiteSearch\Language\Domain\TermCounts;
-use FastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Language\Domain\TermCounts;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
 
 /**
  * What the index keeps of a document: how often each term is in each field.
@@ -20,6 +20,7 @@ final readonly class Entry {
 		public string $status,
 		public string $modified,
 		public array $fields,
+		public bool $is_members_only,
 		public string $fingerprint,
 	) {}
 
@@ -27,7 +28,7 @@ final readonly class Entry {
 		$fields = array_filter( array_map( $tokenizer->count( ... ), $document->fields ), fn ( TermCounts $terms ) => $terms->length > 0 );
 		$prints = array_map( fn ( TermCounts $terms ) => array( $terms->length, $terms->counts ), $fields );
 
-		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, hash( 'xxh128', serialize( array( $document->type, $document->status, $prints ) ), true ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the fingerprint. It is never unserialized.
+		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, $document->is_members_only, hash( 'xxh128', serialize( array( $document->type, $document->status, $document->is_members_only, $prints ) ), true ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the fingerprint. It is never unserialized.
 	}
 
 	/**

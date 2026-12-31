@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
 
 /**
  * What else to look for when a word is typed. This holds for all forms of the word: a synonym of "gun" is one of "guns"

@@ -1,38 +1,29 @@
 <?php
 
-use FastSiteSearch\Administration\Infrastructure\CustomFields;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Infrastructure\Catalog;
-use FastSiteSearch\Indexing\Infrastructure\IndexCache;
-use FastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use FastSiteSearch\Indexing\Infrastructure\NearbyWords;
-use FastSiteSearch\Indexing\Infrastructure\PostingBlock;
-use FastSiteSearch\Indexing\Infrastructure\PostText;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Indexing\Infrastructure\WpdbDocuments;
-use FastSiteSearch\Indexing\Infrastructure\WpdbDraft;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndex;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Clause;
-use FastSiteSearch\Searching\Domain\Closeness;
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\KnownTerm;
-use FastSiteSearch\Searching\Domain\Reading;
-use FastSiteSearch\Searching\Domain\Relevance;
-use FastSiteSearch\Searching\Domain\Requirement;
-use FastSiteSearch\Searching\Domain\Synonyms;
-use FastSiteSearch\Searching\Infrastructure\IndexOccurrences;
-use FastSiteSearch\Searching\Infrastructure\KindCondition;
-use FastSiteSearch\Searching\Infrastructure\PostOrder;
-use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Administration\Infrastructure\CustomFields;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Posting;
+use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
+use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
+use IkesFastSiteSearch\Indexing\Infrastructure\NearbyWords;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndex;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Interpreter;
+use IkesFastSiteSearch\Searching\Domain\SearchPhrase;
+use IkesFastSiteSearch\Searching\Domain\Spelling;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Infrastructure\IndexDictionary;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
 function phase3_db(): array {
@@ -52,7 +43,7 @@ function phase3_db(): array {
 
 it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE INTO statements', function () {
 	[ $wpdb, $db ] = phase3_db();
-	$lock          = new Lock( $db, 'wp_options', 'fast_site_search_lock' );
+	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 31 );
@@ -144,45 +135,9 @@ it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE 
 	$lock->release();
 } );
 
-it( 'probes meta keys with LIMIT 1 and prefetches normal post rows in one pass while deferring oversized content', function () {
+it( 'reads a long list part by part but no block twice, avoids single-block point-seek duplication, and covers 2-char prefixes', function () {
 	[ $wpdb, $db ] = phase3_db();
-	$wpdb->query( "INSERT INTO wp_users (ID, display_name) VALUES (1, 'Maya Lin')" );
-
-	$huge = str_repeat( 'alpine ', 1500 ); // > 8192 bytes.
-
-	for ( $i = 1; $i <= 5; $i++ ) {
-		$body = $i === 3 ? $huge : "Compact post body $i";
-		$wpdb->query( sprintf( "INSERT INTO wp_posts (ID, post_author, post_date, post_modified, post_title, post_content, post_status, post_type) VALUES (%d, 1, '2025-01-01 00:00:00', '2025-01-01 00:00:00', 'Item %d', '%s', 'publish', 'product')", $i, $i, $body ) );
-		$wpdb->query( sprintf( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (%d, '_sku', 'SKU-%03d')", $i, $i ) );
-	}
-
-	$corpus = new Corpus( array( 'product' ), array( 'publish' ), array(), array( '_sku', 'nonexistent_key' ) );
-	$docs   = new WpdbDocuments( $db, $wpdb, $corpus, new PostText( array() ) );
-
-	$wpdb->reset_log();
-	$ids  = $docs->after( 0, 10 );
-	$read = iterator_to_array( $docs->read( $ids ) );
-
-	expect( $ids )->toBe( array( 1, 2, 3, 4, 5 ) )
-		->and( $read )->toHaveCount( 5 )
-		->and( $read[2]->fields['content'] )->toBe( $huge )
-		->and( $read[0]->fields['meta:_sku'] )->toBe( 'SKU-001' );
-
-	// Meta-key probe must use LIMIT 1 UNION ALL, never SELECT DISTINCT meta_key.
-	$distinct_meta = array_filter( $wpdb->log, fn ( string $sql ) => stripos( $sql, 'SELECT DISTINCT meta_key' ) !== false );
-	$limit_meta    = array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, 'wp_postmeta' ) && str_contains( $sql, 'LIMIT 1' ) );
-	// Only post #3 (> 8192 bytes) needed a follow-up post_content query; normal posts were not re-read.
-	$body_fetches  = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, 'SELECT ID, post_content FROM' ) ) );
-
-	expect( $distinct_meta )->toBe( array() )
-		->and( $limit_meta )->toHaveCount( 1 )
-		->and( $body_fetches )->toHaveCount( 1 )
-		->and( $body_fetches[0] )->toContain( 'ID IN (3)' );
-} );
-
-it( 'reads Layout 5 split summaries without fetching pruned BLOBs, avoids single-block point-seek duplication, and covers 2-char prefixes', function () {
-	[ $wpdb, $db ] = phase3_db();
-	$lock          = new Lock( $db, 'wp_options', 'fast_site_search_lock' );
+	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 32 );
@@ -193,7 +148,6 @@ it( 'reads Layout 5 split summaries without fetching pruned BLOBs, avoids single
 	$draft     = new WpdbDraft( $db, $tables, new IndexTransaction( $db, $lock ), new EnglishStemmer() );
 	$filler    = str_repeat( 'filler ', 70 );
 
-	// 2,500 posts (> SUMMARY_ONLY_POSTS = 2000) across 5 windows; high-scoring title matches live only in window 2.
 	for ( $i = 0; $i < 2500; $i++ ) {
 		$id = 100 + $i * 15;
 
@@ -231,41 +185,24 @@ it( 'reads Layout 5 split summaries without fetching pruned BLOBs, avoids single
 		->and( $wpdb->log[0] )->not->toContain( 'UNION ALL' )
 		->and( $wpdb->log[0] )->not->toContain( 'LIMIT 1' );
 
-	// 3. DB-level Block-Max WAND on large term (commonword, posts = 2500 > 2000) loads summaries ONLY first,
-	//    then fetches postings BLOBs ONLY for competitive windows while matching exhaustive BM25F bit-for-bit!
-	$wand_reader = new WpdbIndexReader( $db, $tables, $bp, retain_postings: true );
-	$wand_reader->terms_with_stems( array( 'commonword' ) );
-	$terms = array_column( $wand_reader->terms_with_stems( array( 'commonword' ) ), null, 'text' );
-
-	$all_eligible = new class() implements Eligibility {
-		public function allows( string $type, string $status ): bool {
-			return true;
-		}
-		public function filter( array $scores ): array {
-			return $scores;
-		}
-	};
-
-	$engine = new Engine( array( 'title' => 10.0, 'content' => 1.0 ), Synonyms::none() );
-	$req    = Requirement::of(
-		array( new Clause( 'commonword', array( Reading::empty()->with( new KnownTerm( 'commonword', 'commonword', $terms['commonword']->posts ), Closeness::SAME ) ) ) ),
-		$engine
-	);
-
+	// 3. The 2,500 posts are in six blocks.
+	$at_once = occurrences_in( ( new WpdbIndexReader( $db, $tables, $bp ) )->occurrences( array( 'commonword' ) ) );
+	$in_part = array();
 	$wpdb->reset_log();
-	$wand = ( new Relevance( new IndexOccurrences( $wand_reader ), $engine, $all_eligible, 2500 ) )->rank( $req, Breadth::BEST_FIRST, top_k: 10, need_total: false );
+	$parts = $reader->parts( array( 'commonword' ), 900 );
 
-	$summary_queries = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, 'SELECT term_id, first_post, summary FROM' ) ) );
-	$body_queries    = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, 'SELECT term_id, first_post, postings FROM' ) ) );
+	foreach ( $parts as $part ) {
+		array_push( $in_part, ...occurrences_in( $reader->occurrences( array( 'commonword' ), null, ...$part ) ) );
+	}
 
-	// Compare with exhaustive full scan.
-	$ref_reader = new WpdbIndexReader( $db, $tables, $bp, retain_postings: true );
-	$exact      = ( new Relevance( new IndexOccurrences( $ref_reader ), $engine, $all_eligible, 2500 ) )->rank( $req, Breadth::BEST_FIRST );
+	expect( $at_once )->toHaveCount( 2515 )
+		->and( $in_part )->toBe( $at_once )
+		->and( count( $parts ) )->toBeGreaterThan( 2 )
+		->and( $wpdb->log )->toHaveCount( 1 + count( $parts ) );
 
-	expect( $wand->best( 0, 10 ) )->toBe( $exact->best( 0, 10 ) )
-		->and( $summary_queries )->toHaveCount( 1 )
-		->and( count( $body_queries ) )->toBeGreaterThanOrEqual( 1 )
-		->and( count( $body_queries ) )->toBeLessThan( 4 );
+	foreach ( array_slice( $wpdb->log, 2 ) as $sql ) {
+		expect( $sql )->toContain( 'first_post > ' );
+	}
 
 	$lock->release();
 } );
@@ -329,6 +266,10 @@ it( 'primes joined QueryEligibility rows in one query, allowlists cacheable tabl
 	expect( $wc_elig->uses_only_tables( $allowed ) )->toBeFalse()
 		->and( $meta_subq->uses_only_tables( $allowed ) )->toBeFalse();
 
+	// An order can ask another table too. A word in quotes is no table.
+	expect( $eligibility->uses_only_tables( $allowed, '( SELECT likes FROM wp_votes WHERE post_id = wp_posts.ID ) DESC' ) )->toBeFalse()
+		->and( $eligibility->uses_only_tables( $allowed, "wp_posts.post_title = 'It\\'s from wp_votes' DESC" ) )->toBeTrue();
+
 	// CustomFields::all() queries wp_postmeta directly without joining wp_posts.
 	$cf = new CustomFields( $db, 'wp_posts', 'wp_postmeta' );
 	$wpdb->reset_log();
@@ -384,4 +325,84 @@ it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()',
 	expect( $field_writes )->toHaveCount( 1 )
 		->and( $field_writes[0] )->toContain( "'title'" )
 		->and( $field_writes[0] )->not->toContain( "'content'" );
+} );
+
+it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-block terms completely, and does not cut a small site into parts', function () {
+	[ $wpdb, $db ] = phase3_db();
+	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
+	expect( $lock->acquire() )->toBeTrue();
+
+	$tables = new Tables( $db, 'wp_', 34 );
+	$tables->create( defer_indexes: true );
+
+	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
+	$analysis  = analysis();
+	$tokenizer = $analysis->tokenizer;
+	$draft     = new WpdbDraft( $db, $tables, new IndexTransaction( $db, $lock ), new EnglishStemmer() );
+
+	for ( $i = 1; $i <= 40; $i++ ) {
+		$title = match ( $i ) {
+			1       => 'Alpine Tent TENT-042 Ultralight',
+			2       => 'Copper Compass Camp Kit',
+			default => "Waterproof Sleeping Bag Pack $i",
+		};
+		$body  = $i % 2 === 0
+			? "Camping tent shelter tents tentage waterproof sleeping gear item $i"
+			: "Backcountry cookset stove waterproof bag item $i";
+		$draft->add( Entry::of( new Document( $i, 'post', 'publish', '2025-01-01 00:00:00', array( 'title' => $title, 'content' => $body ) ), $tokenizer ) );
+	}
+
+	$draft->save( 40 );
+	while ( $draft->sort_next() ) {
+	}
+
+	// 1. Batched _terms prefetch: "tent", "TENT-042", and "co" each issue ONLY ONE _terms query via UNION ALL!
+	foreach ( array( 'tent', 'TENT-042', 'co' ) as $query_text ) {
+		$reader      = new WpdbIndexReader( $db, $tables, $bp );
+		$interpreter = new Interpreter( new IndexDictionary( $reader ), $analysis->stemmer, new Spelling() );
+		$phrase      = SearchPhrase::of( $tokenizer->words( $query_text ), $analysis->stemmer );
+
+		$wpdb->reset_log();
+		$clauses = $interpreter->read( $phrase, Synonyms::none() );
+
+		$term_queries = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, $tables->terms ) ) );
+		expect( $clauses )->not->toBeEmpty()
+			->and( $term_queries )->toHaveCount( 1 )
+			->and( $term_queries[0] )->toContain( 'UNION ALL' );
+
+		// Repeat lookups for the same stems/beginnings must hit in-memory cache with 0 SQL.
+		$wpdb->reset_log();
+		$interpreter->read( $phrase, Synonyms::none() );
+		expect( $wpdb->log )->toBe( array() );
+	}
+
+	// 2. Single-block term loaded with > 16 candidate post IDs must fetch completely (no first_post <=, and 0 SQL on subsequent full load).
+	$reader = new WpdbIndexReader( $db, $tables, $bp );
+	$reader->terms_with_stems( array( 'waterproof' ) );
+	$only_20 = array_fill_keys( range( 1, 20 ), true );
+
+	$wpdb->reset_log();
+	$reader->load( array( 'waterproof' ), $only_20 );
+	expect( $wpdb->log )->toHaveCount( 1 )
+		->and( $wpdb->log[0] )->not->toContain( 'first_post <=' );
+
+	$wpdb->reset_log();
+	$reader->load( array( 'waterproof' ) );
+	expect( $wpdb->log )->toBe( array() );
+
+	// 3. Nothing has to be read to know that.
+	$wpdb->reset_log();
+	expect( $reader->parts( array( 'waterproof' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) )
+		->and( $wpdb->log )->toBe( array() );
+
+	// 4. Direct bitfield occurrence() decoding matches Posting::from() bit-for-bit.
+	$code = Posting::code( 3, 7, 12, 85 );
+	$occ  = $reader->occurrence( $code );
+	$post = Posting::from( $code );
+	expect( $occ->kind )->toBe( $post->kind )
+		->and( $occ->field )->toBe( $post->field )
+		->and( $occ->frequency )->toBe( $post->frequency )
+		->and( $occ->length )->toBe( $post->length );
+
+	$lock->release();
 } );

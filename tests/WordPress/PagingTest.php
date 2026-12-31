@@ -9,8 +9,9 @@ function many_posts( int $count, string $title = 'Oak cabinet' ): array {
 	$ids = array();
 
 	for ( $i = 0; $i < $count; $i++ ) {
-		// The same text and date, so nothing about the posts says which comes first.
-		$ids[] = wp_insert_post( array( 'post_title' => $title, 'post_content' => 'Solid timber.', 'post_status' => 'publish', 'post_date' => '2020-01-01 00:00:00' ) );
+		// The same text and date, so nothing about the posts says which comes first. For the same name WordPress would try one
+		// number after the other.
+		$ids[] = wp_insert_post( array( 'post_title' => $title, 'post_name' => wp_unique_id( 'post-' ), 'post_content' => 'Solid timber.', 'post_status' => 'publish', 'post_date' => '2020-01-01 00:00:00' ) );
 	}
 
 	end_request();
@@ -20,6 +21,20 @@ function many_posts( int $count, string $title = 'Oak cabinet' ): array {
 	}
 
 	return $ids;
+}
+
+/**
+ * Posts with a word that is so often in them that the index has it in several blocks.
+ *
+ * @return list<int>
+ */
+function a_lot_of_posts( int $count ): array {
+	global $wpdb;
+	$row = "( 1, 'publish', 'post', '2020-01-01', '2020-01-01', '2020-01-01', '2020-01-01', 'Timber', 'A board of oiled timber for the table in the small workshop, sawn by hand with care from an old tree.', '', '', '', '' )";
+	$wpdb->query( "INSERT INTO $wpdb->posts ( post_author, post_status, post_type, post_date, post_date_gmt, post_modified, post_modified_gmt, post_title, post_content, post_excerpt, to_ping, pinged, post_content_filtered ) VALUES " . implode( ',', array_fill( 0, $count, $row ) ) );
+	check_everything();
+
+	return array_map( intval( ... ), $wpdb->get_col( "SELECT ID FROM $wpdb->posts WHERE post_title = 'Timber' ORDER BY ID" ) );
 }
 
 it( 'gives every result once over all pages, and counts them right', function ( string $fields ) {
@@ -39,6 +54,48 @@ it( 'gives every result once over all pages, and counts them right', function ( 
 	expect( $seen )->toHaveCount( 25 )->and( $seen )->toEqualCanonicalizing( $ids );
 } )->with( array( 'ids', '' ) );
 
+it( 'counts all results, also right after a search that had no need to', function () {
+	// The first posts are so much better that the others need not even be looked at.
+	many_posts( 40, 'Cabinet' );
+	many_posts( 560, 'Timber from a sawmill in the hills for shelves, doors, stairs, floors and, last of all, for a cabinet' );
+
+	$search = array( 's' => 'cabinet', 'posts_per_page' => 5 );
+	$first  = new WP_Query( $search + array( 'no_found_rows' => true ) );
+	$second = new WP_Query( $search );
+
+	expect( $second->found_posts )->toBe( 600 )
+		->and( (int) $second->max_num_pages )->toBe( 120 )
+		->and( wp_list_pluck( $second->posts, 'ID' ) )->toBe( wp_list_pluck( $first->posts, 'ID' ) );
+} );
+
+it( 'gives equally good results once over all pages, also when nobody counts them', function () {
+	foreach ( range( 1, 40 ) as $i ) {
+		a_post( "Walnut chair $i" );
+	}
+
+	// How the parts of a score are added up can differ from one block to the next.
+	$ids    = a_lot_of_posts( 620 );
+	$search = array( 's' => 'timber of the', 'posts_per_page' => 10, 'fields' => 'ids', 'no_found_rows' => true );
+	$seen   = array();
+
+	for ( $page = 1; $page <= 62; $page++ ) {
+		array_push( $seen, ...( new WP_Query( $search + array( 'paged' => $page ) ) )->posts );
+	}
+
+	expect( $seen )->toBe( array_reverse( $ids ) );
+} );
+
+it( 'finds the newer posts when all the oldest with a word are gone', function ( array $query ) {
+	$ids = a_lot_of_posts( 620 );
+	$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->posts} WHERE ID <= $ids[519]" );
+	check_everything();
+
+	expect( found( 'timber', $query ) )->toBe( array_reverse( array_slice( $ids, 520 ) ) );
+} )->with( array(
+	'by relevance' => array( array() ),
+	'by date'      => array( array( 'orderby' => 'date' ) ),
+) );
+
 it( 'gives all results at once, to code that wants to do more with them', function () {
 	$ids   = many_posts( 25 );
 	$query = new WP_Query( array( 's' => 'cabinte', 'fields' => 'ids', 'posts_per_page' => -1 ) );
@@ -52,6 +109,25 @@ it( 'can start anywhere', function () {
 	expect( found( 'cabinet', array( 'offset' => 7, 'posts_per_page' => 3 ) ) )->toBe( array_slice( $ids, 7, 3 ) );
 } );
 
+it( 'takes any page and any limit, however high', function ( array $query, string $limits, int $count, array $order ) {
+	many_posts( 3 );
+	$found  = null;
+	$search = function () use ( $query, $order, &$found ) {
+		$found = found( 'cabinet', $query + $order );
+	};
+
+	// When something goes wrong the plugin warns, and WordPress answers.
+	expect( warnings_of( fn () => with_filter( 'post_limits', fn ( string $usual ) => $limits !== '' ? $limits : $usual, $search ) ) )->toBe( array() )
+		->and( $found )->toHaveCount( $count );
+} )->with( array(
+	'a page that no site has'    => array( array( 'posts_per_page' => 10, 'paged' => 922337203685477580 ), '', 0 ),
+	'as many as PHP can count'   => array( array( 'posts_per_page' => PHP_INT_MAX ), '', 3 ),
+	'as many as MySQL can count' => array( array(), 'LIMIT 0, 18446744073709551615', 3 ),
+) )->with( array(
+	'by relevance' => array( array() ),
+	'by date'      => array( array( 'orderby' => 'date' ) ),
+) );
+
 it( 'fills the page when a post was deleted a moment ago', function () {
 	$ids = array_reverse( many_posts( 25 ) );
 
@@ -62,6 +138,27 @@ it( 'fills the page when a post was deleted a moment ago', function () {
 
 	$query = new WP_Query( array( 's' => 'cabinet', 'fields' => 'ids', 'posts_per_page' => 5 ) );
 	expect( $query->posts )->toBe( array( $ids[1], $ids[4], $ids[5], $ids[6], $ids[7] ) );
+} );
+
+it( 'never goes through all posts of the site to fill a page', function () {
+	$ids = array_reverse( many_posts( 25 ) );
+	$all = array();
+
+	// The first one to move up is gone as well, and so is the next.
+	foreach ( array( 0, 5, 6 ) as $gone ) {
+		$GLOBALS['wpdb']->delete( $GLOBALS['wpdb']->posts, array( 'ID' => $ids[ $gone ] ) );
+	}
+
+	$listen = function ( string $sql ) use ( &$all ): string {
+		if ( str_contains( $sql, 'BIT_OR' ) ) {
+			$all[] = $sql;
+		}
+
+		return $sql;
+	};
+
+	expect( with_filter( 'query', $listen, fn () => found( 'cabinet', array( 'posts_per_page' => 5 ) ) ) )->toBe( array( $ids[1], $ids[2], $ids[3], $ids[4], $ids[7] ) )
+		->and( $all )->toBe( array() );
 } );
 
 it( 'does not show a post that was hidden a moment ago', function ( array $change, array $query ) {

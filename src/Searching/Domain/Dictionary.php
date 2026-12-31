@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * Every term that the site's posts use.
@@ -11,6 +11,14 @@ interface Dictionary {
 	 * How many posts there are.
 	 */
 	public function posts(): int;
+
+	/**
+	 * Tells the dictionary which stems and prefix beginnings will be needed together so they can be fetched in one trip.
+	 *
+	 * @param list<string> $stems
+	 * @param list<string> $beginnings
+	 */
+	public function prefetch( array $stems, array $beginnings ): void;
 
 	/**
 	 * @param list<string> $stems

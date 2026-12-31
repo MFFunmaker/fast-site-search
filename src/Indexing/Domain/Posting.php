@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
 use InvalidArgumentException;
 
@@ -38,6 +38,12 @@ final readonly class Posting {
 	}
 
 	public static function from( int $code ): self {
-		return new self( ( $code >> 26 ) & self::MOST_KINDS, ( $code >> 16 ) & self::MOST_FIELDS, ( $code >> 8 ) & self::MOST_FREQUENT, 2 ** ( ( $code & 255 ) / self::LENGTH_STEPS ) - 1 );
+		return new self( ( $code >> 26 ) & self::MOST_KINDS, ( $code >> 16 ) & self::MOST_FIELDS, ( $code >> 8 ) & self::MOST_FREQUENT, self::length( $code & 255 ) );
+	}
+
+	public static function length( int $bucket ): float {
+		static $lengths = array();
+
+		return $lengths[ $bucket ] ??= 2 ** ( $bucket / self::LENGTH_STEPS ) - 1;
 	}
 }

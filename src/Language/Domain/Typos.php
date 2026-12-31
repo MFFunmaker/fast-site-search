@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * How many spelling mistakes are expected in a word of a given length. Indexing and searching share this rule so that

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application\Contracts;
+namespace IkesFastSiteSearch\Searching\Application\Contracts;
 
 /**
  * What a search would find with other settings, and all that it takes to rank these posts again for other weights:

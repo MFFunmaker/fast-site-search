@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
-use FastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use WP_Query;
 
 /**
@@ -10,6 +10,12 @@ use WP_Query;
  * the rest, and what is found instead.
  */
 final class WordPressSearch {
+
+	/**
+	 * A text in SQL, as a pattern. What somebody typed may look like SQL itself, and be 100 KB long there. WordPress puts it in
+	 * single quotes, but other plugins may use double ones.
+	 */
+	private const string LITERAL = "'(?:[^'\\\\]++|\\\\.|'')*+'" . '|"(?:[^"\\\\]++|\\\\.|"")*+"';
 
 	/** The conditions on the words, exactly as WordPress wrote them. */
 	public readonly string $conditions;
@@ -68,9 +74,50 @@ final class WordPressSearch {
 	}
 
 	/**
-	 * Conditions with single-quoted literals emptied so user search text can't mimic SQL fragments.
+	 * The same statement, but of some posts it only gets to see the title, whatever other plugins have made of it.
+	 *
+	 * @param array<string, string> $clauses
+	 * @param string                $which   A condition that is true for these posts.
+	 *
+	 * @return array<string, string>
+	 */
+	public function on_titles( array $clauses, string $which ): array {
+		$title  = '( 1 = 1 ' . self::on_title( $this->conditions, '1 = 1' ) . ' )';
+		$around = array_map( fn ( string $sql ) => self::on_title( $sql, $which ), explode( $this->conditions, $clauses['where'] ?? '' ) );
+
+		// WordPress's own conditions are chosen as a whole, which is much quicker than one column after the other.
+		$where = implode( " AND IF( $which, $title, ( 1 = 1 $this->conditions ) ) ", $around );
+
+		return array(
+			// Another plugin may have changed them, or look for the words elsewhere too, even with an OR outside of all parentheses.
+			'where'   => " AND ( 1 = 1 $where ) AND IF( $which, $title, 1 = 1 )",
+			'orderby' => self::on_title( $clauses['orderby'] ?? '', $which ),
+		) + $clauses;
+	}
+
+	/**
+	 * SQL for which the content and the excerpt of some posts are empty. What a full text index has of them counts as found.
+	 */
+	private static function on_title( string $sql, string $which ): string {
+		$text   = self::LITERAL;
+		$match  = "\bMATCH\b[^'\"]*?\bAGAINST\s*(\((?:$text|[^()'\"]|(?1))*+\))";
+		$column = '(?:(?:\w+|`[^`]+`)\.)*`?\bpost_(?:content|excerpt)\b`?';
+
+		return preg_replace_callback(
+			"/$text|$match|$column/i",
+			fn ( array $found ) => match ( true ) {
+				str_contains( '\'"', $found[0][0] ) => $found[0],
+				isset( $found[1] )                  => "IF( $which, 1, $found[0] )",
+				default                             => "IF( $which, '', $found[0] )",
+			},
+			$sql
+		) ?? ' AND 1 = 0'; // Rather nothing at all than a condition less.
+	}
+
+	/**
+	 * Conditions with quoted literals emptied so user search text can't mimic SQL fragments.
 	 */
 	private function without_literals(): string {
-		return (string) preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/", "''", $this->conditions );
+		return (string) preg_replace( '/' . self::LITERAL . '/', "''", $this->conditions );
 	}
 }

@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
 
 /**
  * Finds out which of the site's terms may be meant by the words of a search.
@@ -107,22 +107,51 @@ final readonly class Interpreter {
 	}
 
 	/**
-	 * All forms of the typed words and their synonyms, with one look at the dictionary.
+	 * All forms of the typed words and their synonyms, prefetching any unfinished prefix beginnings in the same round-trip.
 	 *
 	 * @return array<int|string, list<KnownTerm>> By stem.
 	 */
 	private function forms( SearchPhrase $phrase, Synonyms $synonyms ): array {
-		$stems = array();
-		$forms = array();
+		$stems      = array();
+		$beginnings = array();
+		$forms      = array();
 
 		foreach ( $phrase->words as $typed ) {
-			foreach ( array_filter( array( ...$typed->word->terms, $typed->word->whole ), is_string( ... ) ) as $term ) {
+			$word = $typed->word;
+
+			if ( $word->is_start ) {
+				$beginnings[] = $word->terms[0];
+				continue;
+			}
+
+			foreach ( array_filter( array( ...$word->terms, $word->whole ), is_string( ... ) ) as $term ) {
 				$stem = $this->stemmer->stem( $term );
 				array_push( $stems, $stem, ...array_map( $this->stemmer->stem( ... ), $synonyms->for_stem( $stem ) ) );
 			}
+
+			if ( $typed->may_be_unfinished ) {
+				if ( $word->whole !== null && mb_strlen( $word->whole ) >= self::SHORTEST_BEGINNING ) {
+					$beginnings[] = $word->whole;
+				}
+
+				if ( ! $word->is_number ) {
+					$last = $word->terms[ count( $word->terms ) - 1 ];
+
+					if ( mb_strlen( $last ) >= self::SHORTEST_BEGINNING ) {
+						$beginnings[] = $last;
+					}
+				}
+			}
 		}
 
-		foreach ( $this->dictionary->with_stems( array_values( array_unique( $stems ) ) ) as $known ) {
+		$stems      = array_values( array_unique( $stems ) );
+		$beginnings = array_values( array_unique( $beginnings ) );
+
+		if ( $beginnings ) {
+			$this->dictionary->prefetch( $stems, $beginnings );
+		}
+
+		foreach ( $this->dictionary->with_stems( $stems ) as $known ) {
 			$forms[ $known->stem ][] = $known;
 		}
 

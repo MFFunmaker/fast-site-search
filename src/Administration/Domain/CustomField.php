@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Administration\Domain;
+namespace IkesFastSiteSearch\Administration\Domain;
 
 /**
  * A custom field of the site's posts, with what tells an owner whether to search it.

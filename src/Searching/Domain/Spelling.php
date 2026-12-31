@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Typos;
+use IkesFastSiteSearch\Language\Domain\Typos;
 
 /**
  * Finds the word that was meant by a misspelled one.
@@ -35,15 +35,22 @@ final readonly class Spelling {
 			return array();
 		}
 
-		$letters = mb_str_split( $term );
-		$length  = count( $letters );
-		$limit   = $most;
-		$nearest = array();
+		$letters  = mb_str_split( $term );
+		$length   = count( $letters );
+		$is_plain = strlen( $term ) === $length;
+		$limit    = $most;
+		$nearest  = array();
 
 		foreach ( $candidates as $candidate ) {
 			$other = mb_str_split( $candidate->text );
 
 			if ( abs( count( $other ) - $length ) > $limit ) {
+				continue;
+			}
+
+			// Most candidates have little in common with the word. When both have only plain letters, PHP itself can tell that,
+			// and much faster. To it a swap is two edits.
+			if ( $is_plain && strlen( $candidate->text ) === count( $other ) && levenshtein( $term, $candidate->text ) > 2 * $limit ) {
 				continue;
 			}
 

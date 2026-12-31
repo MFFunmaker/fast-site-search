@@ -2,11 +2,11 @@
 /**
  * The settings page, as SettingsPage shows it.
  *
- * @package FastSiteSearch
+ * @package IkesFastSiteSearch
  * @var array<string, mixed> $settings From SiteSettings::all().
  */
 
-namespace FastSiteSearch\Administration\WordPress;
+namespace IkesFastSiteSearch\Administration\WordPress;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -17,7 +17,7 @@ defined( 'ABSPATH' ) || exit;
  */
 $show_field = static function ( array $field ) use ( $settings ): void {
 	$id    = 'fss-field-' . preg_replace( '/\s+/', '-', (string) $field['name'] );
-	$value = $field['weight'] > 0 ? (string) $field['weight'] : __( 'Off', 'fast-site-search' );
+	$value = $field['weight'] > 0 ? (string) $field['weight'] : __( 'Off', 'ikes-fast-site-search' );
 	$style = sprintf( '--at:%s;--usual:%s', $field['weight'] / $settings['most'], $field['usual'] / $settings['most'] );
 	?>
 	<div class="fss-field" data-field="<?php echo esc_attr( $field['name'] ); ?>" data-usual="<?php echo esc_attr( (string) $field['usual'] ); ?>"<?php echo $field['is_custom'] ? ' data-custom' : ''; ?>>
@@ -28,7 +28,7 @@ $show_field = static function ( array $field ) use ( $settings ): void {
 			<input type="range" id="<?php echo esc_attr( $id ); ?>" min="0" max="<?php echo esc_attr( (string) $settings['most'] ); ?>" step="1" value="<?php echo esc_attr( (string) $field['weight'] ); ?>">
 			<span class="fss-thumb"></span>
 		</span>
-		<span class="fss-value" aria-hidden="true" data-off="<?php esc_attr_e( 'Off', 'fast-site-search' ); ?>"><?php echo esc_html( $value ); ?></span>
+		<span class="fss-value" aria-hidden="true" data-off="<?php esc_attr_e( 'Off', 'ikes-fast-site-search' ); ?>"><?php echo esc_html( $value ); ?></span>
 		<?php if ( $field['is_custom'] ) : ?>
 			<button type="button" class="fss-remove" data-remove-field></button>
 		<?php endif; ?>
@@ -41,7 +41,7 @@ $show_field = static function ( array $field ) use ( $settings ): void {
  */
 $show_word = static function ( string $word ): void {
 	?>
-	<span class="fss-word" data-word="<?php echo esc_attr( $word ); ?>"><button type="button" tabindex="-1"><span><?php echo esc_html( $word ); ?></span> <span class="fss-count"></span></button><button type="button" class="fss-remove" tabindex="-1" data-remove-word aria-label="<?php /* translators: %s: a word */ echo esc_attr( sprintf( __( 'Remove %s', 'fast-site-search' ), $word ) ); ?>"></button></span>
+	<span class="fss-word" data-word="<?php echo esc_attr( $word ); ?>"><button type="button" tabindex="-1"><span><?php echo esc_html( $word ); ?></span> <span class="fss-count"></span></button><button type="button" class="fss-remove" tabindex="-1" data-remove-word aria-label="<?php /* translators: %s: a word */ echo esc_attr( sprintf( __( 'Remove %s', 'ikes-fast-site-search' ), $word ) ); ?>"></button></span>
 	<?php
 };
 
@@ -64,49 +64,53 @@ $show_words = static function ( array $words ) use ( $show_word ): void {
 
 $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 ?>
-<div class="wrap fss" id="fast-site-search">
+<div class="wrap fss" id="ikes-fast-site-search">
 	<div class="fss-head">
 		<div>
-			<h1><?php esc_html_e( 'Fast Site Search', 'fast-site-search' ); ?></h1>
+			<h1><?php esc_html_e( "Ike's Fast Site Search", 'ikes-fast-site-search' ); ?></h1>
 			<p class="fss-status"><span data-status role="status"></span> <span data-status-more></span></p>
 		</div>
-		<button type="button" class="button" data-rebuild><?php esc_html_e( 'Rebuild index', 'fast-site-search' ); ?></button>
-		<progress class="fss-progress" data-progress hidden aria-label="<?php esc_attr_e( 'The new index', 'fast-site-search' ); ?>"></progress>
+		<button type="button" class="button" data-rebuild><?php esc_html_e( 'Rebuild index', 'ikes-fast-site-search' ); ?></button>
+		<progress class="fss-progress" data-progress hidden aria-label="<?php esc_attr_e( 'The new index', 'ikes-fast-site-search' ); ?>"></progress>
 	</div>
 	<hr class="wp-header-end">
 	<details class="fss-failures" data-failures hidden>
 		<summary></summary>
 		<ul></ul>
 	</details>
-	<noscript><p><?php esc_html_e( 'This page needs JavaScript.', 'fast-site-search' ); ?></p></noscript>
+	<details class="fss-failures" data-unprinted hidden>
+		<summary></summary>
+		<ul></ul>
+	</details>
+	<noscript><p><?php esc_html_e( 'This page needs JavaScript.', 'ikes-fast-site-search' ); ?></p></noscript>
 
 	<div class="fss-columns">
 		<form class="fss-settings" data-settings novalidate autocomplete="off">
 			<section aria-labelledby="fss-fields">
 				<div class="fss-title">
-					<h2 id="fss-fields"><?php esc_html_e( 'What counts most', 'fast-site-search' ); ?></h2>
-					<button type="button" class="fss-quiet" data-usual-weights hidden><?php esc_html_e( 'Reset to defaults', 'fast-site-search' ); ?></button>
+					<h2 id="fss-fields"><?php esc_html_e( 'What counts most', 'ikes-fast-site-search' ); ?></h2>
+					<button type="button" class="fss-quiet" data-usual-weights hidden><?php esc_html_e( 'Reset to defaults', 'ikes-fast-site-search' ); ?></button>
 				</div>
-				<p><?php esc_html_e( 'How much a word is worth, by where it is found. At 0, that place isn’t searched. The marks show the defaults.', 'fast-site-search' ); ?></p>
+				<p><?php esc_html_e( 'How much a word is worth, by where it is found. At 0, that place isn’t searched. The marks show the defaults.', 'ikes-fast-site-search' ); ?></p>
 				<?php if ( $settings['has_other_weights'] ) : ?>
-					<p class="fss-note"><?php esc_html_e( 'Your theme or another plugin changes these values too. The preview takes that into account.', 'fast-site-search' ); ?></p>
+					<p class="fss-note"><?php esc_html_e( 'Your theme or another plugin changes these values too. The preview takes that into account.', 'ikes-fast-site-search' ); ?></p>
 				<?php endif; ?>
 				<div class="fss-fields" data-fields>
 					<?php array_map( $show_field, $settings['fields'] ); ?>
 				</div>
 				<p class="fss-error" data-fields-error role="alert" hidden></p>
 				<div class="fss-add">
-					<button type="button" class="fss-quiet" data-add-field aria-expanded="false" aria-controls="fss-picker"><?php esc_html_e( 'Add a custom field', 'fast-site-search' ); ?></button>
+					<button type="button" class="fss-quiet" data-add-field aria-expanded="false" aria-controls="fss-picker"><?php esc_html_e( 'Add a custom field', 'ikes-fast-site-search' ); ?></button>
 					<div class="fss-picker" id="fss-picker" hidden>
-						<label for="fss-picker-search"><?php esc_html_e( 'Find one by its name, or by something that’s in it', 'fast-site-search' ); ?></label>
-						<button type="button" class="fss-remove fss-close" data-close-picker aria-label="<?php esc_attr_e( 'Close', 'fast-site-search' ); ?>"></button>
+						<label for="fss-picker-search"><?php esc_html_e( 'Find one by its name, or by something that’s in it', 'ikes-fast-site-search' ); ?></label>
+						<button type="button" class="fss-remove fss-close" data-close-picker aria-label="<?php esc_attr_e( 'Close', 'ikes-fast-site-search' ); ?>"></button>
 						<input type="text" id="fss-picker-search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="fss-picker-list" aria-describedby="fss-picker-help" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" data-1p-ignore data-lpignore="true">
-						<div class="fss-options" id="fss-picker-list" role="listbox" aria-label="<?php esc_attr_e( 'Custom fields', 'fast-site-search' ); ?>"></div>
+						<div class="fss-options" id="fss-picker-list" role="listbox" aria-label="<?php esc_attr_e( 'Custom fields', 'ikes-fast-site-search' ); ?>"></div>
 						<div class="fss-bones" data-bones aria-hidden="true" hidden><span></span><span></span><span></span><span></span></div>
 						<p data-picker-message hidden></p>
 						<div class="fss-foot">
 							<p class="fss-benefit" data-benefit aria-hidden="true"></p>
-							<p id="fss-picker-help"><?php esc_html_e( 'Anyone can then find out what is in it, so don’t add one with private information.', 'fast-site-search' ); ?></p>
+							<p id="fss-picker-help"><?php esc_html_e( 'Anyone can then find out what is in it, so don’t add one with private information.', 'ikes-fast-site-search' ); ?></p>
 						</div>
 						<p class="screen-reader-text" role="status" data-heard-fields></p>
 					</div>
@@ -114,18 +118,21 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 			</section>
 
 			<section aria-labelledby="fss-synonyms">
-				<h2 id="fss-synonyms"><?php esc_html_e( 'Synonyms', 'fast-site-search' ); ?></h2>
-				<p><?php esc_html_e( 'With “sofa” and “couch” on one line, whoever types one of them finds both.', 'fast-site-search' ); ?></p>
+				<h2 id="fss-synonyms"><?php esc_html_e( 'Synonyms', 'ikes-fast-site-search' ); ?></h2>
+				<p><?php esc_html_e( 'With “sofa” and “couch” on one line, whoever types one of them finds both.', 'ikes-fast-site-search' ); ?></p>
 				<ul class="fss-synonyms" data-synonyms><?php array_map( $show_words, $settings['synonyms'] ); ?></ul>
-				<p class="fss-legend" data-words-legend hidden><?php esc_html_e( 'The numbers show how many items each word is in.', 'fast-site-search' ); ?></p>
-				<div class="fss-add"><button type="button" class="fss-quiet" data-add-words><?php esc_html_e( 'Add synonyms', 'fast-site-search' ); ?></button></div>
-				<p class="screen-reader-text" id="fss-words-help"><?php esc_html_e( 'Type a comma after each word. The arrow keys go back to the words before. There, Enter changes a word and Delete removes it.', 'fast-site-search' ); ?></p>
+				<p class="fss-legend" data-words-legend hidden><?php esc_html_e( 'The numbers show how many items each word is in.', 'ikes-fast-site-search' ); ?></p>
+				<div class="fss-add"><button type="button" class="fss-quiet" data-add-words><?php esc_html_e( 'Add synonyms', 'ikes-fast-site-search' ); ?></button></div>
+				<p class="screen-reader-text" id="fss-words-help"><?php esc_html_e( 'Type a comma after each word. The arrow keys go back to the words before. There, Enter changes a word and Delete removes it.', 'ikes-fast-site-search' ); ?></p>
 			</section>
 
 			<section aria-labelledby="fss-types">
-				<h2 id="fss-types"><?php esc_html_e( 'What visitors can find', 'fast-site-search' ); ?></h2>
+				<h2 id="fss-types"><?php esc_html_e( 'What visitors can find', 'ikes-fast-site-search' ); ?></h2>
 				<?php if ( $settings['has_other_contents'] ) : ?>
-					<p class="fss-note"><?php esc_html_e( 'Your theme or another plugin decides this too, so less or more may be found.', 'fast-site-search' ); ?></p>
+					<p class="fss-note"><?php esc_html_e( 'Your theme or another plugin decides this too, so less or more may be found.', 'ikes-fast-site-search' ); ?></p>
+				<?php endif; ?>
+				<?php if ( $settings['unknown_memberships'] ) : ?>
+					<p class="fss-note"><?php /* translators: 1: a plugin, or several, 2: a filter */ echo esc_html( sprintf( __( 'This plugin can’t tell which posts are protected with %1$s. So visitors still find them by any word of their text, as they would without it. A developer can change that with the filter %2$s.', 'ikes-fast-site-search' ), wp_sprintf( '%l', $settings['unknown_memberships'] ), 'ikes_fast_site_search_members_only' ) ); ?></p>
 				<?php endif; ?>
 				<div class="fss-types" data-types>
 					<?php foreach ( $settings['types'] as $content_type ) : ?>
@@ -145,18 +152,18 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 					<p role="status" data-bar-text></p>
 					<p class="fss-more" data-bar-more></p>
 				</div>
-				<button type="button" class="fss-quiet" data-undo hidden aria-keyshortcuts="Control+Z Meta+Z"><?php esc_html_e( 'Undo', 'fast-site-search' ); ?></button>
-				<button type="button" class="button" data-discard><?php esc_html_e( 'Discard', 'fast-site-search' ); ?></button>
-				<button type="button" class="button button-primary" data-save aria-keyshortcuts="Control+S Meta+S"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" pathLength="1"/></svg><span data-save-text><?php esc_html_e( 'Save changes', 'fast-site-search' ); ?></span></button>
+				<button type="button" class="fss-quiet" data-undo hidden aria-keyshortcuts="Control+Z Meta+Z"><?php esc_html_e( 'Undo', 'ikes-fast-site-search' ); ?></button>
+				<button type="button" class="button" data-discard><?php esc_html_e( 'Discard', 'ikes-fast-site-search' ); ?></button>
+				<button type="button" class="button button-primary" data-save aria-keyshortcuts="Control+S Meta+S"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" pathLength="1"/></svg><span data-save-text><?php esc_html_e( 'Save changes', 'ikes-fast-site-search' ); ?></span></button>
 			</div>
 		</form>
 
 		<aside class="fss-preview" data-preview aria-labelledby="fss-preview-label">
 			<form role="search" autocomplete="off">
-				<label for="fss-search" id="fss-preview-label"><?php esc_html_e( 'Try a search', 'fast-site-search' ); ?></label>
+				<label for="fss-search" id="fss-preview-label"><?php esc_html_e( 'Try a search', 'ikes-fast-site-search' ); ?></label>
 				<input type="search" id="fss-search" value="<?php echo esc_attr( $settings['search'] ); ?>" autocomplete="off" spellcheck="false" enterkeyhint="search">
 			</form>
-			<p class="fss-speed" data-speed hidden><span class="fss-ms"></span> <abbr title="<?php esc_attr_e( 'milliseconds', 'fast-site-search' ); ?>">ms</abbr> <span class="fss-total" role="status"></span></p>
+			<p class="fss-speed" data-speed hidden><span class="fss-ms"></span> <abbr title="<?php esc_attr_e( 'milliseconds', 'ikes-fast-site-search' ); ?>">ms</abbr> <span class="fss-total" role="status"></span></p>
 			<div class="fss-answer">
 				<p class="fss-message" data-message role="status" hidden></p>
 				<div class="fss-searches" data-searches hidden>
@@ -169,7 +176,7 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 					<ul class="fss-results fss-gone" data-gone inert aria-hidden="true"></ul>
 				</div>
 			</div>
-			<p class="fss-legend" data-legend hidden><?php esc_html_e( 'The lines show how well each result fits, and what each field adds to that. The arrows compare this with what visitors see now.', 'fast-site-search' ); ?></p>
+			<p class="fss-legend" data-legend hidden><?php esc_html_e( 'The lines show how well each result fits, and what each field adds to that. The arrows compare this with what visitors see now.', 'ikes-fast-site-search' ); ?></p>
 			<p class="screen-reader-text" role="status" data-heard></p>
 		</aside>
 	</div>
@@ -196,7 +203,7 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 			<span class="fss-samples"></span>
 			<span class="fss-share"><span></span><span class="fss-line" aria-hidden="true"></span></span>
 			<code class="fss-key"></code>
-			<span class="fss-added" hidden><?php esc_html_e( 'Added', 'fast-site-search' ); ?></span>
+			<span class="fss-added" hidden><?php esc_html_e( 'Added', 'ikes-fast-site-search' ); ?></span>
 		</div>
 	</template>
 </div>

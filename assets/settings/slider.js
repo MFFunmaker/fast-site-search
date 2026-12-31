@@ -150,4 +150,4 @@
 
 		return { draw };
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

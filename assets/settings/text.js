@@ -96,4 +96,4 @@
 			element.replaceChildren( ...parts, text.slice( end ) );
 		},
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

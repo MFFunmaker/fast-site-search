@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application;
+namespace IkesFastSiteSearch\Indexing\Application;
 
-use FastSiteSearch\Indexing\Domain\Selection;
-use FastSiteSearch\Indexing\Domain\Selections;
+use IkesFastSiteSearch\Indexing\Domain\Selection;
+use IkesFastSiteSearch\Indexing\Domain\Selections;
 
 /**
  * Chooses what of a site is found.

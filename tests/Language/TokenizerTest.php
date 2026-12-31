@@ -1,6 +1,6 @@
 <?php
 
-use FastSiteSearch\Language\Domain\Word;
+use IkesFastSiteSearch\Language\Domain\Word;
 
 /**
  * @return list<string> Every term under which a text is found.

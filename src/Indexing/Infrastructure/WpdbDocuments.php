@@ -1,12 +1,15 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Application\Contracts\Field;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Documents;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Documents;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
+use Throwable;
 use wpdb;
 
 /**
@@ -29,9 +32,6 @@ final class WpdbDocuments implements Documents {
 	/** Whether after() has been called, indicating a multi-batch bulk read where upfront table caching pays off. */
 	private bool $bulk_mode = false;
 
-	/** @var array<int, int> Content byte lengths fetched by the most recent after() call. */
-	private array $known_sizes = array();
-
 	/** @var array<int, array<string, string|null>> Prefetched wp_posts rows from after() (post_content is null when > INLINE_CONTENT_BYTES). */
 	private array $prefetched = array();
 
@@ -48,36 +48,57 @@ final class WpdbDocuments implements Documents {
 		private readonly Database $db,
 		private readonly wpdb $wpdb,
 		private readonly Corpus $corpus,
-		private readonly PostText $text,
+		private readonly ShownText $text,
+		private readonly RiskyWork $printing,
+		private readonly MembersOnly $members_only,
 	) {
 		$this->searchable = new SearchablePosts( $corpus );
 	}
 
 	public function read( array $post_ids ): iterable {
-		if ( ! $post_ids ) {
-			return;
+		try {
+			yield from $this->read_as_wanted( $post_ids );
+		} catch ( Throwable $error ) {
+			// The index keeps what it has of a post that fails. Of one that only members may read now, that may be from the
+			// time when everybody could. So such a post never fails on its own: it is read again without other plugins.
+			if ( $error instanceof DatabaseError || count( $post_ids ) > 1 || ! $this->members_only->among( $post_ids ) ) {
+				throw $error;
+			}
+
+			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+			$rows = $this->rows_of( $post_ids );
+
+			try {
+				$left_out = $this->left_out_of( $rows );
+			} catch ( Throwable ) {
+				// Nobody can say whether it may be found at all.
+				$left_out = $rows;
+			}
+
+			if ( $rows ) {
+				yield from $this->read_together( $post_ids, $left_out, false );
+			}
 		}
+	}
 
-		$sizes = $this->sizes_for( $post_ids );
+	/**
+	 * Reads the posts with the text that other plugins want in the index.
+	 *
+	 * @param list<int> $post_ids
+	 *
+	 * @return iterable<Document>
+	 */
+	private function read_as_wanted( array $post_ids ): iterable {
+		$rows     = $this->rows_of( $post_ids );
+		$left_out = $this->left_out_of( $rows );
+		$group    = array();
+		$size     = 0;
 
-		/**
-		 * Filters which of some posts are indexed. Leave out those that no search should find.
-		 *
-		 * A post is only looked at again when it changes. If something else decides this, do_action(
-		 * 'fast_site_search_reindex', $post_ids ) has the posts looked at.
-		 *
-		 * @param list<int> $post_ids Posts that every visitor may read, of the types that are indexed.
-		 */
-		$wanted = function_exists( 'apply_filters' )
-			? (array) apply_filters( 'fast_site_search_post_ids', array_keys( $sizes ) )
-			: array_keys( $sizes );
-		$sizes  = array_intersect_key( $sizes, array_flip( array_map( intval( ... ), $wanted ) ) );
-		$group  = array();
-		$size   = 0;
+		foreach ( $rows as $post_id => $row ) {
+			$bytes = isset( $left_out[ $post_id ] ) ? 0 : (int) $row['size'];
 
-		foreach ( $sizes as $post_id => $bytes ) {
 			if ( $group && $size + $bytes > self::MOST_BYTES ) {
-				yield from $this->read_together( $group );
+				yield from $this->read_together( $group, $left_out );
 				$group = array();
 				$size  = 0;
 			}
@@ -87,16 +108,39 @@ final class WpdbDocuments implements Documents {
 		}
 
 		if ( $group ) {
-			yield from $this->read_together( $group );
+			yield from $this->read_together( $group, $left_out );
 		}
 
 		$this->prefetched = array();
 	}
 
+	/**
+	 * @param array<int, array<string, string|null>> $rows By post ID.
+	 *
+	 * @return array<int, array<string, string|null>> Those of the posts that another plugin keeps out of the index. It has
+	 *     none of their words. But WordPress may still find them, so it does know which of them are for members.
+	 */
+	private function left_out_of( array $rows ): array {
+		if ( ! $rows ) {
+			return array();
+		}
+
+		/**
+		 * Filters which of some posts are indexed. Leave out those that no search should find.
+		 *
+		 * A post is only looked at again when it changes. If something else decides this, do_action(
+		 * 'ikes_fast_site_search_reindex', $post_ids ) has the posts looked at.
+		 *
+		 * @param list<int> $post_ids Posts that every visitor may read, of the types that are indexed.
+		 */
+		$wanted = (array) apply_filters( 'ikes_fast_site_search_post_ids', array_keys( $rows ) );
+
+		return array_diff_key( $rows, array_flip( array_map( intval( ... ), $wanted ) ) );
+	}
+
 	public function after( int $post_id, int $limit ): array {
-		$this->bulk_mode   = true;
-		$this->known_sizes = array();
-		$this->prefetched  = array();
+		$this->bulk_mode  = true;
+		$this->prefetched = array();
 
 		$rows = $this->db->rows(
 			'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_excerpt, p.post_author,
@@ -110,10 +154,9 @@ final class WpdbDocuments implements Documents {
 		$ids = array();
 
 		foreach ( $rows as $row ) {
-			$id                       = (int) $row['ID'];
-			$ids[]                    = $id;
-			$this->known_sizes[ $id ] = (int) $row['size'];
-			$this->prefetched[ $id ]  = $row;
+			$id                      = (int) $row['ID'];
+			$ids[]                   = $id;
+			$this->prefetched[ $id ] = $row;
 		}
 
 		return $ids;
@@ -123,57 +166,49 @@ final class WpdbDocuments implements Documents {
 		return (int) $this->db->value( "SELECT COUNT(*) FROM %i p WHERE {$this->searchable->rough_condition}", array( $this->wpdb->posts, ...$this->searchable->values ) );
 	}
 
+	public function unprinted(): array {
+		return PostPrinter::reasons( $this->printing->given_up() );
+	}
+
 	/**
-	 * @param non-empty-list<int> $post_ids
+	 * @param list<int> $post_ids
 	 *
-	 * @return array<int, int> Content byte lengths by post ID, in ID order.
+	 * @return array<int, array<string, string|null>> Those of the posts that every visitor may read, by ID and in that order:
+	 *     what kind they are, when they were changed, and how long their content is.
 	 */
-	private function sizes_for( array $post_ids ): array {
-		if ( $this->known_sizes && count( $post_ids ) === count( $this->known_sizes ) ) {
-			$all_known = true;
+	private function rows_of( array $post_ids ): array {
+		$known = array_intersect_key( $this->prefetched, array_flip( $post_ids ) );
 
-			foreach ( $post_ids as $id ) {
-				if ( ! isset( $this->known_sizes[ $id ] ) ) {
-					$all_known = false;
-					break;
-				}
-			}
-
-			if ( $all_known ) {
-				$sizes             = $this->known_sizes;
-				$this->known_sizes = array();
-
-				return $sizes;
-			}
+		// Those that after() has just read, or none.
+		if ( count( $known ) === count( $post_ids ) ) {
+			return $known;
 		}
 
-		$this->known_sizes = array();
-
-		return array_map(
-			intval( ... ),
-			array_column(
-				$this->db->rows(
-					'SELECT p.ID, LENGTH( p.post_content ) AS size FROM %i p WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
-					array( $this->wpdb->posts, ...$post_ids, ...$this->searchable->values )
-				),
-				'size',
-				'ID'
-			)
+		return array_column(
+			$this->db->rows(
+				'SELECT p.ID, p.post_type, p.post_status, p.post_modified, LENGTH( p.post_content ) AS size FROM %i p WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
+				array( $this->wpdb->posts, ...$post_ids, ...$this->searchable->values )
+			),
+			null,
+			'ID'
 		);
 	}
 
 	/**
-	 * @param non-empty-list<int> $post_ids
+	 * @param non-empty-list<int>                    $post_ids
+	 * @param array<int, array<string, string|null>> $left_out    The posts of which the index gets no words, by ID.
+	 * @param bool                                   $asks_others Whether other plugins may change what is indexed.
 	 *
 	 * @return iterable<Document>
 	 */
-	private function read_together( array $post_ids ): iterable {
+	private function read_together( array $post_ids, array $left_out, bool $asks_others = true ): iterable {
 		$authors   = $this->bulk_mode ? $this->author_map() : false;
-		$posts     = array();
+		$posts     = array_intersect_key( $left_out, array_flip( $post_ids ) );
+		$wanted    = array_values( array_diff( $post_ids, array_keys( $posts ) ) );
 		$need_full = array();
 		$need_body = array();
 
-		foreach ( $post_ids as $id ) {
+		foreach ( $wanted as $id ) {
 			if ( isset( $this->prefetched[ $id ] ) ) {
 				$row = $this->prefetched[ $id ];
 				unset( $this->prefetched[ $id ] );
@@ -250,7 +285,8 @@ final class WpdbDocuments implements Documents {
 			}
 		}
 
-		$fields = array_replace_recursive( array_fill_keys( $post_ids, array() ), $this->taxonomy_terms( $post_ids ), $this->meta( $post_ids ) );
+		$members_only = array_fill_keys( $this->members_only->among( $post_ids ), true );
+		$fields       = $wanted ? array_replace_recursive( array_fill_keys( $wanted, array() ), $this->taxonomy_terms( $wanted ), $this->meta( $wanted ) ) : array();
 
 		/**
 		 * Filters text to index beside what WordPress has of some posts. With this a plugin can load its own data for all
@@ -259,12 +295,15 @@ final class WpdbDocuments implements Documents {
 		 * @param array<int, array<string, string>> $fields   HTML or plain text by post ID and field name.
 		 * @param list<int>                         $post_ids The posts.
 		 */
-		$fields = function_exists( 'apply_filters' )
-			? (array) apply_filters( 'fast_site_search_batch_fields', $fields, $post_ids )
-			: $fields;
+		$fields = $asks_others && $wanted ? (array) apply_filters( 'ikes_fast_site_search_batch_fields', $fields, $wanted ) : $fields;
+		$texts  = array();
 
-		foreach ( $posts as $post ) {
-			$id     = (int) $post['ID'];
+		foreach ( $posts as $id => $post ) {
+			if ( isset( $left_out[ $id ] ) ) {
+				$texts[ $id ] = array();
+				continue;
+			}
+
 			$author = $authors !== false
 				? ( $authors[ (int) $post['post_author'] ] ?? '' )
 				: ( array_key_exists( 'display_name', $post ) ? (string) $post['display_name'] : ( $batch_authors[ (int) ( $post['post_author'] ?? 0 ) ] ?? '' ) );
@@ -285,11 +324,16 @@ final class WpdbDocuments implements Documents {
 			 *     meta:<key> and taxonomy:<name>.
 			 * @param int                   $post_id The post.
 			 */
-			$text = function_exists( 'apply_filters' )
-				? array_filter( (array) apply_filters( 'fast_site_search_fields', $text, $id ), is_scalar( ... ) )
-				: $text;
+			$text = $asks_others ? array_filter( (array) apply_filters( 'ikes_fast_site_search_fields', $text, $id ), is_scalar( ... ) ) : $text;
 
-			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], array_map( fn ( mixed $html ) => $this->text->of( (string) $html ), $text ) );
+			// Of a post for members only what everybody sees, so its blocks and shortcodes are not printed either.
+			$texts[ $id ] = isset( $members_only[ $id ] ) ? array_filter( $text, fn ( int|string $field ) => Field::is_open( (string) $field ), ARRAY_FILTER_USE_KEY ) : $text;
+		}
+
+		foreach ( $this->text->of( $texts ) as $id => [ $text, $is_complete ] ) {
+			$post = $posts[ $id ];
+
+			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete );
 		}
 	}
 
@@ -389,10 +433,7 @@ final class WpdbDocuments implements Documents {
 		);
 
 		// A serialized value is data for a program. The plugin that wrote it can add its text with a filter.
-		return self::joined(
-			array_filter( $rows, fn ( array $row ) => ! function_exists( 'is_serialized' ) || ! is_serialized( $row['text'] ) ),
-			Field::meta( ... )
-		);
+		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'] ) ), Field::meta( ... ) );
 	}
 
 	/**

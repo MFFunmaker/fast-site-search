@@ -1,16 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Application\CheckIndex;
-use FastSiteSearch\Indexing\Application\IndexChanges;
-use FastSiteSearch\Indexing\Application\KeepIndex;
-use FastSiteSearch\Indexing\Application\RebuildIndex;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\DamagedIndex;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
-use FastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Indexing\Application\CheckIndex;
+use IkesFastSiteSearch\Indexing\Application\IndexChanges;
+use IkesFastSiteSearch\Indexing\Application\KeepIndex;
+use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
+use IkesFastSiteSearch\Indexing\Domain\TakenOver;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostPrinter;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Shared\Infrastructure\LostLock;
 use Throwable;
 
 /**
@@ -19,19 +22,31 @@ use Throwable;
 final readonly class Worker {
 
 	/** The event for work that is known to be there. */
-	public const string WORK = 'fast_site_search_work';
+	public const string WORK = 'ikes_fast_site_search_work';
 
 	/** The hourly event that looks for work. */
-	public const string CHECK = 'fast_site_search_check';
+	public const string CHECK = 'ikes_fast_site_search_check';
+
+	/** The event that finds the posts that others may read than before. It is given the last post that was looked at. */
+	public const string COMPARE = 'ikes_fast_site_search_compare';
+
+	/** The event that finds the posts with some text. */
+	public const string FIND = 'ikes_fast_site_search_find';
 
 	/** When every post was last compared with the index. */
-	public const string CHECKED_OPTION = 'fast_site_search_checked';
+	public const string CHECKED_OPTION = 'ikes_fast_site_search_checked';
 
 	/** Seconds after a response, when a process of the web server is kept busy. */
 	private const float AFTER_RESPONSE = 2;
 
 	/** Seconds in the background. */
 	private const float AT_ONCE = 50;
+
+	/** With more of PHP's memory in use than this, another process goes on. Some plugins leave a bit behind for each post. */
+	private const float MOST_MEMORY = 2 / 3;
+
+	/** Bytes that it may use in any case. On some sites WordPress and its plugins take nearly all memory from the start. */
+	private const int SOME_MEMORY = 16_000_000;
 
 	/**
 	 * The services are for the current site, and made only when there is work.
@@ -42,6 +57,8 @@ final readonly class Worker {
 	 * @param Closure(): CheckIndex    $check_index
 	 * @param Closure(): RebuildIndex  $rebuild_index
 	 * @param Closure(): ?IndexChanges $index_changes Of the index that searches use, if there is one.
+	 * @param Closure(int): ?int       $compare_next  Notes which of the next posts others may read than before. Takes and
+	 *                                                gives the last post that was looked at; null when there are no more.
 	 */
 	public function __construct(
 		private Closure $lock,
@@ -50,13 +67,26 @@ final readonly class Worker {
 		private Closure $check_index,
 		private Closure $rebuild_index,
 		private Closure $index_changes,
+		private Closure $compare_next,
 	) {}
 
 	public function boot(): void {
 		add_action( self::WORK, fn () => $this->work() );
 		add_action( self::CHECK, fn () => $this->attempt( $this->check( ... ) ) );
+		add_action(
+			self::COMPARE,
+			fn ( int $after = 0 ) => $this->attempt( fn () => $this->compare( $after, $this->for_some_time() ), fn ( int $seconds ) => $this->compare_later( $after, $seconds ) )
+		);
 		// This is all that a visitor's request does, also on a new site of a network. The event does the rest.
 		add_action( 'init', $this->schedule_checks( ... ) );
+
+		// The settings page asks WP-Cron for this. On a site that can't call itself WordPress never gets WP-Cron started, but
+		// with each try it keeps all others out for a minute.
+		if ( wp_doing_cron() && isset( $_GET[ self::WORK ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Anybody may start WP-Cron.
+			// The owner of the site has sent it, and posts are printed for nobody in particular.
+			PostPrinter::forget_sender();
+			add_action( 'wp_loaded', $this->run_events( ... ), PHP_INT_MAX );
+		}
 	}
 
 	/**
@@ -66,6 +96,15 @@ final readonly class Worker {
 		if ( ! wp_next_scheduled( self::WORK ) ) {
 			wp_schedule_single_event( time() + $seconds, self::WORK );
 		}
+	}
+
+	/**
+	 * Has somebody look in the background, soon, which posts others may read than before.
+	 *
+	 * @param int $after The last post that was looked at.
+	 */
+	public function compare_later( int $after = 0, int $seconds = 0 ): void {
+		wp_schedule_single_event( time() + $seconds, self::COMPARE, array( $after ) );
 	}
 
 	/**
@@ -92,6 +131,10 @@ final readonly class Worker {
 					}
 
 					$index_changes( $chunk );
+				}
+
+				if ( $index_changes->has_left_some() ) {
+					$this->continue_later();
 				}
 			}
 		);
@@ -148,12 +191,30 @@ final readonly class Worker {
 	 * @param float $seconds About how long.
 	 */
 	public function work( float $seconds = self::AT_ONCE ): void {
-		$this->attempt( fn () => $this->keep( $seconds ) );
+		$this->attempt( fn () => $this->keep( $this->for_some_time( $seconds ) ) );
 	}
 
 	public function unschedule(): void {
-		wp_unschedule_hook( self::WORK );
-		wp_unschedule_hook( self::CHECK );
+		array_map( wp_unschedule_hook( ... ), array( self::WORK, self::CHECK, self::COMPARE, self::FIND ) );
+	}
+
+	/**
+	 * Does all that waits for WP-Cron and is about the index.
+	 */
+	private function run_events(): void {
+		// Otherwise WordPress does this right after it has loaded.
+		wp_raise_memory_limit( 'cron' );
+
+		foreach ( wp_get_ready_cron_jobs() as $time => $events ) {
+			foreach ( array( self::COMPARE, self::FIND ) as $hook ) {
+				foreach ( $events[ $hook ] ?? array() as $event ) {
+					wp_unschedule_event( $time, $hook, $event['args'] );
+					do_action_ref_array( $hook, $event['args'] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- Both have the prefix.
+				}
+			}
+		}
+
+		$this->work();
 	}
 
 	private function schedule_checks(): void {
@@ -162,20 +223,27 @@ final readonly class Worker {
 		}
 	}
 
-	private function keep( float $seconds = self::AT_ONCE ): void {
+	/**
+	 * @return Closure(): bool Whether there still is time. It is asked after each step.
+	 */
+	private function for_some_time( float $seconds = self::AT_ONCE ): Closure {
 		// Servers often stop PHP after 30 seconds.
-		$limit = (int) ini_get( 'max_execution_time' );
-		$end   = microtime( true ) + ( $limit > 0 ? min( $seconds, $limit / 2 ) : $seconds );
-		$done  = ( $this->keep_index )()(
-			( $this->wanted )(),
-			function () use ( $end ): bool {
-				$this->free_memory();
+		$limit  = (int) ini_get( 'max_execution_time' );
+		$end    = microtime( true ) + ( $limit > 0 ? min( $seconds, $limit / 2 ) : $seconds );
+		$memory = self::most_memory();
 
-				return microtime( true ) < $end;
-			}
-		);
+		return function () use ( $end, $memory ): bool {
+			$this->free_memory();
 
-		if ( ! $done ) {
+			return microtime( true ) < $end && memory_get_usage() < $memory;
+		};
+	}
+
+	/**
+	 * @param Closure(): bool $may_go_on
+	 */
+	private function keep( Closure $may_go_on ): void {
+		if ( ! ( $this->keep_index )()( ( $this->wanted )(), $may_go_on ) ) {
 			$this->continue_later();
 		}
 	}
@@ -189,22 +257,42 @@ final readonly class Worker {
 			update_option( self::CHECKED_OPTION, time(), false );
 		}
 
-		$this->keep();
+		$this->compare( 0, $this->for_some_time() );
+	}
+
+	/**
+	 * @param int             $after     The last post that was looked at.
+	 * @param Closure(): bool $may_go_on
+	 */
+	private function compare( int $after, Closure $may_go_on ): void {
+		do {
+			$after = ( $this->compare_next )( $after );
+		} while ( $after !== null && $may_go_on() );
+
+		if ( $after !== null ) {
+			$this->compare_later( $after );
+		}
+
+		$this->keep( $may_go_on );
 	}
 
 	/**
 	 * Tries again later when it fails or when another process is at work.
 	 *
-	 * @param Closure(): void $work
+	 * @param Closure(): void         $work
+	 * @param Closure(int): void|null $later Has it done again after so many seconds.
 	 */
-	private function attempt( Closure $work ): void {
+	private function attempt( Closure $work, ?Closure $later = null ): void {
+		$later ??= $this->continue_later( ... );
+
 		try {
-			if ( ! $this->alone( $work ) ) {
-				$this->continue_later( 30 );
+			// In its recovery mode WordPress leaves out a plugin that fails, and that may be the one that keeps posts for members.
+			if ( wp_is_recovery_mode() || ! $this->alone( $work ) ) {
+				$later( 30 );
 			}
 		} catch ( Throwable $error ) {
 			// A post that fails is set aside, so it is the database or a mistake in a plugin's filter.
-			$this->continue_later( MINUTE_IN_SECONDS );
+			$later( MINUTE_IN_SECONDS );
 			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
 		}
 	}
@@ -227,6 +315,9 @@ final readonly class Worker {
 			// The old one still is better than none until then.
 			( $this->rebuild_index )()( ( $this->wanted )() );
 			throw $error;
+		} catch ( TakenOver | LostLock ) {
+			// A post took so long that another process has gone on.
+			return false;
 		} finally {
 			try {
 				$lock->release();
@@ -238,9 +329,19 @@ final readonly class Worker {
 	}
 
 	/**
-	 * Plugins that add their text to the index may load a lot of posts, and WordPress would keep them all.
+	 * How much may be in use before some more work.
 	 */
-	private function free_memory(): void {
+	private static function most_memory(): int {
+		$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
+
+		return $limit > 0 ? max( (int) ( $limit * self::MOST_MEMORY ), memory_get_usage() + self::SOME_MEMORY ) : PHP_INT_MAX;
+	}
+
+	/**
+	 * Has WordPress forget what it has read. Plugins that add their text to the index may load a lot of posts, and it would
+	 * keep them all.
+	 */
+	public function free_memory(): void {
 		$GLOBALS['wpdb']->queries = array();
 
 		if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_runtime' ) ) {

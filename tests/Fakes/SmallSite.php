@@ -3,15 +3,15 @@
 namespace Tests\Fakes;
 
 use Closure;
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Documents;
-use FastSiteSearch\Indexing\Domain\Draft;
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Domain\Index;
-use FastSiteSearch\Indexing\Domain\IndexState;
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Indexing\Domain\Changes;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Documents;
+use IkesFastSiteSearch\Indexing\Domain\Draft;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Domain\Index;
+use IkesFastSiteSearch\Indexing\Domain\IndexState;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
 use RuntimeException;
 
 /**
@@ -24,6 +24,9 @@ final class SmallSite implements Documents, IndexStates, Storage {
 
 	/** @var list<int> Posts that can't be read. */
 	public array $broken = array();
+
+	/** @var list<int> Posts of which this process can read only a part. */
+	public array $incomplete = array();
 
 	/** Something that happens right after posts are read, once. */
 	public ?Closure $after_reading = null;
@@ -115,7 +118,7 @@ final class SmallSite implements Documents, IndexStates, Storage {
 				throw new RuntimeException( "Post $post_id is broken" );
 			}
 
-			yield new Document( $post_id, 'post', 'publish', '2020-01-01 00:00:00', array( 'title' => $title, 'content' => '' ) );
+			yield new Document( $post_id, 'post', 'publish', '2020-01-01 00:00:00', array( 'title' => $title, 'content' => '' ), is_complete: ! in_array( $post_id, $this->incomplete, true ) );
 		}
 
 		if ( $this->after_reading ) {
@@ -134,5 +137,9 @@ final class SmallSite implements Documents, IndexStates, Storage {
 
 	public function count(): int {
 		return count( $this->posts );
+	}
+
+	public function unprinted(): array {
+		return array();
 	}
 }

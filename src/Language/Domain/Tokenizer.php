@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * Splits text into terms: lowercase, without accents and punctuation. Posts and searches go through the same rules, or

@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Language\Domain\Word;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Word;
 
 /**
  * What a visitor typed, as the words to look for.

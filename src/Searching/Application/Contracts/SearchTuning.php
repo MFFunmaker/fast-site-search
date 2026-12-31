@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application\Contracts;
+namespace IkesFastSiteSearch\Searching\Application\Contracts;
 
 /**
  * Lets the owner of the current site set its search.

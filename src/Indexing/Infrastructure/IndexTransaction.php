@@ -1,14 +1,14 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 use Closure;
-use FastSiteSearch\Indexing\Domain\DamagedIndex;
-use FastSiteSearch\Indexing\Domain\TakenOver;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\Lock;
-use FastSiteSearch\Shared\Infrastructure\LostLock;
-use FastSiteSearch\Shared\Infrastructure\LostTransaction;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
+use IkesFastSiteSearch\Indexing\Domain\TakenOver;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Shared\Infrastructure\LostLock;
+use IkesFastSiteSearch\Shared\Infrastructure\LostTransaction;
 
 /**
  * Writes to an index, all or nothing, and only as long as this process is the one that may.

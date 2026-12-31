@@ -37,7 +37,7 @@ final class SqliteWpdb extends \wpdb {
 			$pdo->createAggregate(
 				'BIT_OR',
 				fn ( mixed $context, int $rownumber, mixed $val ) => ( (int) $context ) | ( (int) $val ),
-				fn ( mixed $context ) => (int) $context,
+				fn ( mixed $context ) => (string) (int) $context,
 				1
 			);
 			$this->pdo = $pdo;
@@ -58,7 +58,7 @@ final class SqliteWpdb extends \wpdb {
 			$this->pdo->sqliteCreateAggregate(
 				'BIT_OR',
 				fn ( mixed $context, int $rownumber, mixed $val ) => ( (int) $context ) | ( (int) $val ),
-				fn ( mixed $context ) => (int) $context,
+				fn ( mixed $context ) => (string) (int) $context,
 				1
 			);
 		}
@@ -263,6 +263,10 @@ final class SqliteWpdb extends \wpdb {
 		$sql = (string) preg_replace( '/\bINSERT\s+IGNORE\s+INTO\b/i', 'INSERT OR IGNORE INTO', $sql );
 		$sql = (string) preg_replace( '/\bCAST\s*\(\s*([^)]+)\s+AS\s+BINARY\s*\)/i', 'CAST($1 AS BLOB)', $sql );
 
+		// BIT_OR() is a function in PHP here. Before PHP 8.5, a number loses all but its last 32 bits on the way there and back, so
+		// both ways it goes as text.
+		$sql = (string) preg_replace( '/\bBIT_OR\s*(\((?:[^()]++|(?1))*+\))/i', 'BIT_OR( CAST( $1 AS TEXT ) )', $sql );
+
 		// MySQL row-value IN ((a,b),(c,d)) -> SQLite IN (VALUES (a,b),(c,d)).
 		$sql = (string) preg_replace( '/\)\s+IN\s*\(\s*\(/i', ') IN (VALUES (', $sql );
 
@@ -272,8 +276,8 @@ final class SqliteWpdb extends \wpdb {
 		// MySQL LIMIT offset, count -> SQLite LIMIT count OFFSET offset.
 		$sql = (string) preg_replace( '/\bLIMIT\s+(\d+)\s*,\s*(\d+)/i', 'LIMIT $2 OFFSET $1', $sql );
 
-		// Parenthesized SELECT ... LIMIT N inside UNION ALL (supporting nested parens in WHERE) -> SELECT * FROM (SELECT ... LIMIT N).
-		if ( stripos( $sql, 'UNION ALL' ) !== false ) {
+		// Parenthesized SELECT ... LIMIT N, alone or inside UNION ALL (supporting nested parens in WHERE) -> SELECT * FROM (SELECT ... LIMIT N).
+		if ( $sql[0] === '(' || stripos( $sql, 'UNION ALL' ) !== false ) {
 			$sql = self::wrap_union_branches( $sql );
 		}
 

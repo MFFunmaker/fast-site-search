@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
 /**
  * What an SQL condition says about post types and statuses. Most searches ask for nothing else, and then nobody has to
@@ -9,20 +9,28 @@ namespace FastSiteSearch\Searching\Infrastructure;
  * It understands comparisons of these columns with texts, and AND, OR, NOT and parentheses around them. Whatever else
  * there is counts as unknown, so the answer for a kind of post is yes, no or perhaps.
  */
-final readonly class KindCondition {
+final class KindCondition {
 
-	private const string TOKEN = '~\s*+(\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--[^\n]*|#[^\n]*|`[^`]*+`(?:\.`[^`]*+`)?+|[\w.{}@]++|\|\||&&|<>|!=|<=|>=|\S)~s';
+	/** A list of numbers in parentheses is one token, because it can be a list of all products of a shop. */
+	private const string TOKEN = '~\s*+(\([\d,\s]++\)|\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--[^\n]*|#[^\n]*|`[^`]*+`(?:\.`[^`]*+`)?+|[\w.{}@]++|\|\||&&|<>|!=|<=|>=|\S)~s';
+
+	/** @var array<string, self> Bounded static memoization of parsed immutable WHERE trees across repeated queries. */
+	private static array $cache = array();
 
 	/**
-	 * @param array<mixed> $tree      Of these: array( 'and', list of trees ), array( 'or', list of trees ), array( 'not', tree ),
+	 * @param array<mixed>      $tree       Of these: array( 'and', list of trees ), array( 'or', list of trees ), array( 'not', tree ),
 	 *     array( 'is', column, list of texts ) or array( 'known', bool|null ).
-	 * @param list<string> $others
-	 * @param list<string> $kinds_sql Top-level SQL parts that depend only on post_type and post_status.
+	 * @param list<string>      $others
+	 * @param list<string>|null $kinds_sql  Top-level SQL parts that depend only on post_type and post_status; null until computed lazily.
+	 * @param string            $source_sql Original SQL string for lazy kinds_sql() extraction.
+	 * @param string            $posts      The posts table name for lazy kinds_sql() extraction.
 	 */
 	private function __construct(
-		private array $tree,
-		private array $others,
-		private array $kinds_sql = array(),
+		private readonly array $tree,
+		private readonly array $others,
+		private ?array $kinds_sql = null,
+		private readonly string $source_sql = '',
+		private readonly string $posts = '',
 	) {}
 
 	/**
@@ -30,24 +38,38 @@ final readonly class KindCondition {
 	 * @param string $posts The name of the posts table.
 	 */
 	public static function of( string $sql, string $posts ): self {
+		$key = $posts . "\0" . $sql;
+
+		if ( isset( self::$cache[ $key ] ) ) {
+			return self::$cache[ $key ];
+		}
+
 		preg_match_all( self::TOKEN, $sql, $found, PREG_OFFSET_CAPTURE );
 		$tokens = array_column( $found[1], 0 );
 
 		if ( ! $tokens ) {
-			return new self( array( 'known', null ), array() );
+			$result = new self( array( 'known', null ), array(), array() );
+		} else {
+			$at   = 0;
+			$tree = self::alternatives( $tokens, $at, $posts );
+			$tree = $at === count( $tokens ) ? $tree : array( 'known', null );
+
+			if ( self::is_understood( $tree ) ) {
+				// Avoid a second pass over tokens via split_parts() unless kinds_sql() is actually requested.
+				$result = new self( $tree, array(), null, $sql, $posts );
+			} else {
+				[ $others, $kinds_sql ] = self::split_parts( $sql, $found[1], $posts );
+				$result                 = new self( $tree, $others, $kinds_sql );
+			}
 		}
 
-		$at   = 0;
-		$tree = self::alternatives( $tokens, $at, $posts );
-		$tree = $at === count( $tokens ) ? $tree : array( 'known', null );
-
-		if ( self::is_understood( $tree ) ) {
-			return new self( $tree, array(), self::split_parts( $sql, $found[1], $posts )[1] );
+		if ( count( self::$cache ) >= 32 ) {
+			array_shift( self::$cache );
 		}
 
-		[ $others, $kinds_sql ] = self::split_parts( $sql, $found[1], $posts );
+		self::$cache[ $key ] = $result;
 
-		return new self( $tree, $others, $kinds_sql );
+		return $result;
 	}
 
 	/**
@@ -111,7 +133,87 @@ final readonly class KindCondition {
 	 * @return list<string> Top-level SQL conditions on post_type and post_status alone, for composite index seeks.
 	 */
 	public function kinds_sql(): array {
+		if ( $this->kinds_sql === null ) {
+			preg_match_all( self::TOKEN, $this->source_sql, $found, PREG_OFFSET_CAPTURE );
+			$this->kinds_sql = self::split_parts( $this->source_sql, $found[1], $this->posts )[1];
+		}
+
 		return $this->kinds_sql;
+	}
+
+	/**
+	 * Fast O(|AST|) sound check for whether every satisfiable (post_type, post_status) pair lies strictly inside the
+	 * allowed sets. Returns true only when guaranteed covered; false means the caller should verify with allows().
+	 *
+	 * @param array<string, true> $allowed_types    Lowercase type names as keys.
+	 * @param array<string, true> $allowed_statuses Lowercase status names as keys.
+	 */
+	public function allows_only( array $allowed_types, array $allowed_statuses ): bool {
+		[ $types_ok, $statuses_ok ] = self::bounded_by( $this->tree, $allowed_types, $allowed_statuses );
+
+		return $types_ok && $statuses_ok;
+	}
+
+	/**
+	 * Sound bottom-up abstract interpretation returning [types_bounded, statuses_bounded].
+	 *
+	 * @param array<mixed>        $node
+	 * @param array<string, true> $allowed_types
+	 * @param array<string, true> $allowed_statuses
+	 *
+	 * @return array{bool, bool}
+	 */
+	private static function bounded_by( array $node, array $allowed_types, array $allowed_statuses ): array {
+		switch ( $node[0] ) {
+			case 'known':
+				return $node[1] === false ? array( true, true ) : array( false, false );
+
+			case 'is':
+				$set = $node[1] === 'post_type' ? $allowed_types : $allowed_statuses;
+
+				foreach ( $node[2] as $value ) {
+					if ( ! isset( $set[ $value ] ) ) {
+						return array( false, false );
+					}
+				}
+
+				return $node[1] === 'post_type' ? array( true, false ) : array( false, true );
+
+			case 'and':
+				$types_ok    = false;
+				$statuses_ok = false;
+
+				foreach ( $node[1] as $child ) {
+					[ $ct, $cs ] = self::bounded_by( $child, $allowed_types, $allowed_statuses );
+					$types_ok    = $types_ok || $ct;
+					$statuses_ok = $statuses_ok || $cs;
+
+					if ( $types_ok && $statuses_ok ) {
+						return array( true, true );
+					}
+				}
+
+				return array( $types_ok, $statuses_ok );
+
+			case 'or':
+				$types_ok    = true;
+				$statuses_ok = true;
+
+				foreach ( $node[1] as $child ) {
+					[ $ct, $cs ] = self::bounded_by( $child, $allowed_types, $allowed_statuses );
+					$types_ok    = $types_ok && $ct;
+					$statuses_ok = $statuses_ok && $cs;
+
+					if ( ! $types_ok && ! $statuses_ok ) {
+						return array( false, false );
+					}
+				}
+
+				return array( $types_ok, $statuses_ok );
+
+			default:
+				return array( false, false );
+		}
 	}
 
 	/**

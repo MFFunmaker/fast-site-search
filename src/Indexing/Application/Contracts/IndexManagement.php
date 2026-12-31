@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application\Contracts;
+namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * Lets the owner of the current site look after its index.
@@ -25,6 +25,11 @@ interface IndexManagement {
 	public function taxonomies(): array;
 
 	/**
+	 * @return list<AddedField> The fields that other plugins add to posts.
+	 */
+	public function added_fields(): array;
+
+	/**
 	 * @return list<string> The names of all fields that the posts in the index have.
 	 */
 	public function fields(): array;
@@ -33,6 +38,12 @@ interface IndexManagement {
 	 * Whether another plugin or the theme decides as well what is indexed.
 	 */
 	public function has_other_influence(): bool;
+
+	/**
+	 * @return list<string> The names of membership plugins on this site whose protected posts everybody finds by their text,
+	 *     because the index can't tell which ones they are.
+	 */
+	public function unknown_memberships(): array;
 
 	/**
 	 * Chooses what is found. If that changes the index, a new one is made in the background.

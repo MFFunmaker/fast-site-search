@@ -9,7 +9,7 @@
 	const { Spring, fade, isOn } = app.motion;
 
 	const MOST = 8;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector ) => page.querySelector( selector );
 
 	/**
@@ -47,7 +47,7 @@
 			item.dataset.id = id;
 			item.innerHTML = '<span class="fss-place"></span><span class="fss-picture" aria-hidden="true"></span><a target="_blank" rel="noopener noreferrer"><span></span> <span class="screen-reader-text"></span></a><span class="fss-moved"><span aria-hidden="true"></span><span class="screen-reader-text"></span></span><span class="fss-found"></span><span class="fss-score" aria-hidden="true"></span>';
 			/* translators: Hidden accessibility text. */
-			item.querySelector( 'a' ).lastChild.textContent = __( '(opens in a new tab)', 'fast-site-search' );
+			item.querySelector( 'a' ).lastChild.textContent = __( '(opens in a new tab)', 'ikes-fast-site-search' );
 			row.part = Object.fromEntries( [ 'place', 'picture', 'moved', 'found', 'score' ].map( ( name ) => [ name, item.querySelector( `.fss-${ name }` ) ] ) );
 			row.link = item.querySelector( 'a' );
 			row.y = new Spring( 0, ( y ) => {
@@ -77,8 +77,8 @@
 			element.toggleAttribute( 'data-up', before === null || by > 0 );
 
 			if ( before === null ) {
-				say( seen, __( 'New', 'fast-site-search' ) );
-				say( read, __( 'New here', 'fast-site-search' ) );
+				say( seen, __( 'New', 'ikes-fast-site-search' ) );
+				say( read, __( 'New here', 'ikes-fast-site-search' ) );
 			} else if ( by === 0 ) {
 				say( seen, '' );
 				say( read, '' );
@@ -87,9 +87,9 @@
 				say( read, sprintf(
 					by > 0
 						/* translators: %d: number of places */
-						? _n( 'Up %d place', 'Up %d places', by, 'fast-site-search' )
+						? _n( 'Up %d place', 'Up %d places', by, 'ikes-fast-site-search' )
 						/* translators: %d: number of places */
-						: _n( 'Down %d place', 'Down %d places', -by, 'fast-site-search' ),
+						: _n( 'Down %d place', 'Down %d places', -by, 'ikes-fast-site-search' ),
 					Math.abs( by )
 				) );
 			}
@@ -106,7 +106,7 @@
 				return name;
 			} );
 			/* translators: %s: names of fields, such as "Title, Text" */
-			const [ before, after = '' ] = __( 'Found in: %s', 'fast-site-search' ).split( '%s' );
+			const [ before, after = '' ] = __( 'Found in: %s', 'ikes-fast-site-search' ).split( '%s' );
 
 			element.replaceChildren( before, ...names.flatMap( ( name, i ) => i ? [ ', ', name ] : [ name ] ), after );
 		};
@@ -271,31 +271,31 @@
 			}
 
 			if ( ! isReady() ) {
-				return __( 'You can try searches here as soon as the index is ready.', 'fast-site-search' );
+				return __( 'You can try searches here as soon as the index is ready.', 'ikes-fast-site-search' );
 			}
 
 			if ( ! words ) {
-				return __( 'Type something that your visitors look for, or try one of these:', 'fast-site-search' );
+				return __( 'Type something that your visitors look for, or try one of these:', 'ikes-fast-site-search' );
 			}
 
 			if ( ! found ) {
-				return __( 'WordPress answers searches with “quotes” or a -minus itself, so these settings don’t change them.', 'fast-site-search' );
+				return __( 'WordPress answers searches with “quotes” or a -minus itself, so these settings don’t change them.', 'ikes-fast-site-search' );
 			}
 
 			if ( ! found.total ) {
 				/* translators: %s: what somebody typed */
-				return sprintf( __( 'With these settings, nothing is found for “%s”.', 'fast-site-search' ), words );
+				return sprintf( __( 'With these settings, nothing is found for “%s”.', 'ikes-fast-site-search' ), words );
 			}
 
 			return found.corrections
 				/* translators: 1: misspelled word, 2: other words */
-				.map( ( { typed, meant } ) => sprintf( __( '“%1$s” is nowhere on this site, so this looks for %2$s.', 'fast-site-search' ), typed, meant.map( ( word ) => `“${ word }”` ).join( ', ' ) ) )
+				.map( ( { typed, meant } ) => sprintf( __( '“%1$s” is nowhere on this site, so this looks for %2$s.', 'ikes-fast-site-search' ), typed, meant.map( ( word ) => `“${ word }”` ).join( ', ' ) ) )
 				.join( ' ' );
 		};
 
 		const writeTotal = ( total ) => {
 			/* translators: %s: number of results */
-			say( find( '.fss-total' ), sprintf( _n( '%s result', '%s results', total, 'fast-site-search' ), number.format( total ) ) );
+			say( find( '.fss-total' ), sprintf( _n( '%s result', '%s results', total, 'ikes-fast-site-search' ), number.format( total ) ) );
 		};
 
 		const learn = ( found ) => {
@@ -441,7 +441,7 @@
 
 				if ( now && now !== first ) {
 					/* translators: %s: title of a post */
-					say( heard, sprintf( __( 'First now: %s', 'fast-site-search' ), now ) );
+					say( heard, sprintf( __( 'First now: %s', 'ikes-fast-site-search' ), now ) );
 				}
 
 				first = now;
@@ -513,4 +513,4 @@
 			},
 		};
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

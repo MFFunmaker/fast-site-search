@@ -1,9 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Lets a search find the posts that a query of WordPress would, apart from the words: whatever it asks about types,
@@ -21,6 +22,9 @@ final class QueryEligibility implements Eligibility {
 
 	/** All that the query asks. */
 	private readonly PostFilter $everything;
+
+	/** @var array<string, array<string, bool>> By type and status, because a search asks for the same ones very often. */
+	private array $allowed = array();
 
 	/**
 	 * @param Database     $db
@@ -49,9 +53,9 @@ final class QueryEligibility implements Eligibility {
 		}
 
 		$this->lists  = $lists;
-		$can_cache    = $cacheable_tables && $this->uses_only_tables( $cacheable_tables );
+		$version      = $cacheable_tables && Cache::using_external() && $this->uses_only_tables( $cacheable_tables ) ? $this->version() : null;
 		$this->others = $others || trim( $join ) !== ''
-			? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ), $this->kinds->kinds_sql(), $can_cache )
+			? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ), $this->kinds->kinds_sql(), $version )
 			: null;
 
 		// WordPress keeps posts with a password from visitors by a condition that it writes together with those on the words,
@@ -61,7 +65,17 @@ final class QueryEligibility implements Eligibility {
 
 	public function allows( string $type, string $status ): bool {
 		// Perhaps is not no: filter() finds out.
-		return $this->kinds->allows( $type, $status ) !== false;
+		return $this->allowed[ $type ][ $status ] ??= $this->kinds->allows( $type, $status ) !== false;
+	}
+
+	/**
+	 * Fast O(|AST|) sound check for whether the query can only ever match the given post types and statuses.
+	 *
+	 * @param array<string, true> $allowed_types    Lowercase type names as keys.
+	 * @param array<string, true> $allowed_statuses Lowercase status names as keys.
+	 */
+	public function allows_only( array $allowed_types, array $allowed_statuses ): bool {
+		return $this->kinds->allows_only( $allowed_types, $allowed_statuses );
 	}
 
 	public function filter( array $scores ): array {
@@ -130,10 +144,11 @@ final class QueryEligibility implements Eligibility {
 	 * Prevents caching queries that filter on postmeta, WooCommerce lookup tables, or other unmonitored plugin tables.
 	 *
 	 * @param list<string> $allowed Table names (case-insensitive).
+	 * @param string       $order   The query's order in SQL, because that can have subqueries too.
 	 */
-	public function uses_only_tables( array $allowed ): bool {
+	public function uses_only_tables( array $allowed, string $order = '' ): bool {
 		$known   = array_fill_keys( array_map( strtolower( ... ), $allowed ), true );
-		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/", '', $this->join . ' ' . $this->where );
+		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]++|\\\\.|'')*+'/", '', "$this->join $this->where $order" );
 
 		// Catch every table introduced by JOIN or FROM (including subqueries like NOT IN (SELECT ... FROM wp_postmeta)).
 		preg_match_all( '/\b(?:JOIN|FROM)\s+`?([a-zA-Z0-9_]+)`?/i', $cleaned, $matches );
@@ -150,6 +165,22 @@ final class QueryEligibility implements Eligibility {
 		}
 
 		return true;
+	}
+
+	/**
+	 * What changes whenever other posts may meet the conditions or come in another order, as long as both are about nothing but
+	 * posts and terms.
+	 *
+	 * WordPress says that the terms have changed whenever anybody saves a post, even a draft, or comments on one. Most searches
+	 * only go by what is in the row of each post, and find the same as before. The number of comments is in there too, but the
+	 * index doesn't follow it.
+	 *
+	 * @param string $order The query's order in SQL, or an empty string when the best posts come first.
+	 */
+	public function version( string $order = '' ): string {
+		$is_only_about_rows = $this->uses_only_tables( array(), $order ) && stripos( "$this->where $order", 'comment_count' ) === false;
+
+		return Cache::results_version() . ':' . ( $is_only_about_rows ? '' : Cache::terms_version() );
 	}
 
 	/**

@@ -74,8 +74,8 @@ jobs:
       - run: bin/test-site "$WP_TESTS_PATH" ${{ matrix.wordpress }}
       - name: Make an index with WP-CLI
         run: |
-          wp --path="$WP_TESTS_PATH" fast-site-search rebuild
-          wp --path="$WP_TESTS_PATH" fast-site-search status
+          wp --path="$WP_TESTS_PATH" ikes-fast-site-search rebuild
+          wp --path="$WP_TESTS_PATH" ikes-fast-site-search status
       - run: composer test:wordpress
 
   standards:
@@ -96,4 +96,4 @@ jobs:
       - run: bin/build
       - uses: WordPress/plugin-check-action@v1
         with:
-          build-dir: ./dist/fast-site-search
+          build-dir: ./dist/ikes-fast-site-search

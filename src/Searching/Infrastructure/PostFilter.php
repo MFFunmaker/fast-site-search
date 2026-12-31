@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Finds out which posts meet conditions in SQL.
@@ -35,21 +35,20 @@ final class PostFilter {
 	/** @var array<int, int>|null All posts that meet the conditions, as bits. */
 	private ?array $all = null;
 
-	/** Number of small IN (...) lookups already executed; switches to one bitmap on repeated windowed calls. */
-	private int $small_lookups = 0;
-
 	/**
-	 * @param string $id        The column that has the post's ID.
-	 * @param string $from      A table, and others that are joined.
-	 * @param string $where     Conditions, prepared.
-	 * @param bool   $cacheable Whether the bitset from all() may be cached across requests in external object cache.
+	 * @param Database    $db
+	 * @param string      $id      The column that has the post's ID.
+	 * @param string      $from    A table, and others that are joined.
+	 * @param string      $where   Conditions, prepared.
+	 * @param string|null $version What changes whenever other posts may meet the conditions, to keep them in the object cache;
+	 *     null to look them up for every search.
 	 */
 	public function __construct(
 		private readonly Database $db,
 		private readonly string $id,
 		private readonly string $from,
 		private readonly string $where,
-		private readonly bool $cacheable = false,
+		private readonly ?string $version = null,
 	) {}
 
 	/**
@@ -60,11 +59,11 @@ final class PostFilter {
 	 * @param non-empty-list<string> $conditions      All have to be met.
 	 * @param list<string>           $kind_conditions Post type/status predicates to keep when querying $posts so
 	 *     composite indexes such as type_status_date can seek directly.
-	 * @param bool                   $cacheable       Whether the filter depends only on core posts/terms tables.
+	 * @param string|null            $version         As for the constructor.
 	 */
-	public static function of( Database $db, string $posts, string $join, array $conditions, array $kind_conditions = array(), bool $cacheable = false ): self {
+	public static function of( Database $db, string $posts, string $join, array $conditions, array $kind_conditions = array(), ?string $version = null ): self {
 		$where   = '( ' . implode( ' ) AND ( ', $conditions ) . ' )';
-		$without = self::without_posts( $db, $posts, $join, $where, $cacheable );
+		$without = self::without_posts( $db, $posts, $join, $where, $version );
 
 		if ( $without !== null ) {
 			return $without;
@@ -73,7 +72,7 @@ final class PostFilter {
 		$all   = $kind_conditions ? array( ...$kind_conditions, ...$conditions ) : $conditions;
 		$where = self::sargable_dates( '( ' . implode( ' ) AND ( ', $all ) . ' )', $posts );
 
-		return new self( $db, "$posts.ID", "$posts $join", $where, $cacheable );
+		return new self( $db, "$posts.ID", "$posts $join", $where, $version );
 	}
 
 	/**
@@ -171,8 +170,7 @@ final class PostFilter {
 			return array();
 		}
 
-		if ( $this->all === null && count( $posts ) <= self::FEW && $this->small_lookups < 2 ) {
-			++$this->small_lookups;
+		if ( $this->all === null && count( $posts ) <= self::FEW ) {
 			$ids  = implode( ',', array_keys( $posts ) );
 			$rows = array_filter(
 				$this->db->column( "SELECT DISTINCT {$this->id} FROM {$this->from} WHERE ( {$this->where} ) AND {$this->id} IN ($ids)" ),
@@ -221,7 +219,7 @@ final class PostFilter {
 	}
 
 	private function bitset_cache_key(): ?string {
-		if ( ! $this->cacheable || ! Cache::using_external() || ! function_exists( 'wp_cache_get' ) || ! function_exists( 'wp_cache_get_last_changed' ) ) {
+		if ( $this->version === null ) {
 			return null;
 		}
 
@@ -231,7 +229,7 @@ final class PostFilter {
 			$raw = $GLOBALS['wpdb']->remove_placeholder_escape( $raw );
 		}
 
-		return 'pf:' . md5( $raw ) . ':' . Cache::results_version() . ':' . wp_cache_get_last_changed( 'terms' );
+		return 'pf:' . md5( $raw ) . ':' . $this->version;
 	}
 
 	/**
@@ -239,7 +237,7 @@ final class PostFilter {
 	 *
 	 * @return self|null Null when that is not possible.
 	 */
-	private static function without_posts( Database $db, string $posts, string $join, string $where, bool $cacheable ): ?self {
+	private static function without_posts( Database $db, string $posts, string $join, string $where, ?string $version ): ?self {
 		preg_match_all( sprintf( self::JOIN, preg_quote( "$posts.ID", '~' ) ), $join, $tables, PREG_SET_ORDER );
 
 		if ( ! $tables || trim( str_replace( array_column( $tables, 0 ), '', $join ) ) !== '' ) {
@@ -259,7 +257,7 @@ final class PostFilter {
 			return null;
 		}
 
-		return new self( $db, $id, ( $alias !== '' ? "$table AS $alias" : $table ) . ' ' . $with_id( str_replace( $sql, '', $join ) ), $where, $cacheable );
+		return new self( $db, $id, ( $alias !== '' ? "$table AS $alias" : $table ) . ' ' . $with_id( str_replace( $sql, '', $join ) ), $where, $version );
 	}
 
 	/**

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 use InvalidArgumentException;
 
@@ -34,12 +34,18 @@ final readonly class Tuning {
 	/** @var list<list<string>> Sets of words that mean the same, as the owner wrote them. */
 	public array $synonyms;
 
+	/** @var array<string, float> What fields are worth as long as the owner hasn't changed it. */
+	private array $usual;
+
 	/**
 	 * @param array<string, float|int> $weights  By field, from 0, which leaves it out, to MOST.
 	 * @param array<array<string>>     $synonyms Sets of words that mean the same. A word alone in its set means nothing.
+	 * @param array<string, float>     $usual    What the fields are worth that other plugins add, as long as the owner hasn't
+	 *     changed it.
 	 */
-	public function __construct( array $weights = array(), array $synonyms = array() ) {
-		$normalized = array();
+	public function __construct( array $weights = array(), array $synonyms = array(), array $usual = array() ) {
+		$this->usual = self::WEIGHTS + array_map( fn ( float $weight ) => min( $weight, (float) self::MOST ), $usual );
+		$normalized  = array();
 
 		foreach ( $weights as $field => $weight ) {
 			if ( ! is_finite( $weight ) || $weight < 0 || $weight > self::MOST ) {
@@ -49,9 +55,9 @@ final readonly class Tuning {
 			$normalized[ (string) $field ] = (float) $weight;
 		}
 
-		$untouched = new Engine( self::WEIGHTS, Synonyms::none() );
+		$untouched = new Engine( $this->usual, Synonyms::none() );
 		$wildcards = array_filter( $normalized, fn ( string $field ) => $field === '*' || str_ends_with( $field, ':*' ), ARRAY_FILTER_USE_KEY );
-		$baseline  = $wildcards ? new Engine( $wildcards + self::WEIGHTS, Synonyms::none() ) : $untouched;
+		$baseline  = $wildcards ? new Engine( $wildcards + $this->usual, Synonyms::none() ) : $untouched;
 		$changed   = array();
 
 		foreach ( $normalized as $field => $weight ) {
@@ -73,14 +79,21 @@ final readonly class Tuning {
 	 * @param array<array<string>>     $synonyms
 	 */
 	public function with( array $weights, array $synonyms ): self {
-		return new self( $weights + $this->changed_weights, $synonyms );
+		return new self( $weights + $this->changed_weights, $synonyms, $this->usual );
+	}
+
+	/**
+	 * As it is on a site whose owner has changed nothing.
+	 */
+	public function untouched(): self {
+		return new self( usual: $this->usual );
 	}
 
 	/**
 	 * @return array<string, float> By field, and by "meta:*", "taxonomy:*" and "*" for all others.
 	 */
 	public function weights(): array {
-		return $this->changed_weights + self::WEIGHTS;
+		return $this->changed_weights + $this->usual;
 	}
 
 	/**

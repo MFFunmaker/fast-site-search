@@ -1,15 +1,15 @@
 <?php
 
-use FastSiteSearch\Searching\Domain\Clause;
-use FastSiteSearch\Searching\Domain\Closeness;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\KnownTerm;
-use FastSiteSearch\Searching\Domain\Occurrence;
-use FastSiteSearch\Searching\Domain\Ranking;
-use FastSiteSearch\Searching\Domain\Reading;
-use FastSiteSearch\Searching\Domain\Requirement;
-use FastSiteSearch\Searching\Domain\Spelling;
-use FastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Domain\Clause;
+use IkesFastSiteSearch\Searching\Domain\Closeness;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Searching\Domain\Occurrence;
+use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Domain\Reading;
+use IkesFastSiteSearch\Searching\Domain\Requirement;
+use IkesFastSiteSearch\Searching\Domain\Spelling;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
 
 /**
  * @param array<string, array{int, Closeness}> $terms Posts and closeness by term.
@@ -67,6 +67,34 @@ it( 'prefers one mistake to two, however common the word', function () {
 
 	expect( array_column( ( new Spelling() )->corrections( 'cabinetsyx', $terms ), 'text' ) )->toBe( array( 'cabinetsy' ) );
 } );
+
+it( 'passes over no word that is near enough', function ( array $letters ) {
+	mt_srand( 5 );
+	$word     = fn () => implode( '', array_map( fn () => $letters[ mt_rand( 0, count( $letters ) - 1 ) ], range( 1, mt_rand( 7, 10 ) ) ) );
+	$terms    = array_map( fn ( int $posts ) => new KnownTerm( $word(), 'x', $posts ), range( 1, 400 ) );
+	$spelling = new Spelling();
+	$found    = 0;
+
+	for ( $i = 0; $i < 60; $i++ ) {
+		$typed = $word();
+		$near  = array();
+
+		// The most used ones first.
+		foreach ( array_reverse( $terms ) as $term ) {
+			$near[ $spelling->distance( $typed, $term->text ) ][] = $term->text;
+		}
+
+		$nearest = $near[1] ?? ( $spelling->most_edits( $typed ) > 1 ? $near[2] ?? array() : array() );
+		$found  += $nearest ? 1 : 0;
+		expect( array_column( $spelling->corrections( $typed, $terms ), 'text' ) )->toBe( array_slice( $nearest, 0, 3 ) );
+	}
+
+	expect( $found )->toBeGreaterThan( 20 );
+} )->with( array(
+	'plain letters'         => array( array( 'a', 'b', 'c' ) ),
+	'some with accents'     => array( array( 'a', 'b', 'é' ) ),
+	'letters of more bytes' => array( array( 'ж', '本', 'a' ) ),
+) );
 
 it( 'keeps a term once, as near as it can be, without mutating prior readings', function () {
 	$term    = new KnownTerm( 'oak', 'oak', 4 );
@@ -166,6 +194,43 @@ it( 'gives the same order for a page as for everything', function ( int $posts, 
 	'zero requested'         => array( 5000, 0, 0 ),
 	'near integer max'       => array( 10, PHP_INT_MAX - 2, 10 ),
 ) );
+
+it( 'gives the posts after one and before another, from both ends', function ( ?int $after, ?int $before ) {
+	mt_srand( 7 );
+	$scores = array();
+
+	foreach ( range( 1, 2000 ) as $post_id ) {
+		$scores[ $post_id ] = (float) mt_rand( 1, 40 );
+	}
+
+	$ranking  = new Ranking( $scores );
+	$all      = $ranking->best( 0, null );
+	$first    = $after === null ? 0 : $after + 1;
+	$expected = array_slice( $all, $first, max( 0, ( $before ?? 2000 ) - $first ) );
+	$between  = $ranking->between( $all[ $after ?? -1 ] ?? null, $all[ $before ?? -1 ] ?? null );
+
+	expect( $between->total() )->toBe( count( $expected ) )
+		->and( $between->best( 0, 10 ) )->toBe( array_slice( $expected, 0, 10 ) )
+		->and( $between->last( 0, 10 ) )->toBe( array_slice( array_reverse( $expected ), 0, 10 ) )
+		->and( $between->last( 5, null ) )->toBe( array_slice( array_reverse( $expected ), 5 ) );
+} )->with( array(
+	'all of them'                => array( null, null ),
+	'after the first'            => array( 0, null ),
+	'after one in the middle'    => array( 990, null ),
+	'after the last'             => array( 1999, null ),
+	'before one in the middle'   => array( null, 990 ),
+	'before the first'           => array( null, 0 ),
+	'between two'                => array( 100, 1500 ),
+	'after one that comes later' => array( 1500, 100 ),
+) );
+
+it( 'has no posts after or before one that is not found', function () {
+	$ranking = new Ranking( array( 1 => 3.0, 2 => 2.0, 3 => 1.0 ) );
+
+	expect( $ranking->between( 4, null )->best( 0, null ) )->toBe( array() )
+		->and( $ranking->between( null, 4 )->best( 0, null ) )->toBe( array() )
+		->and( $ranking->between( 1, 4 )->best( 0, null ) )->toBe( array() );
+} );
 
 it( 'does not look up :* for unprefixed fields and guards zero average length', function () {
 	$engine = new Engine( array( ':*' => 9.0, '*' => 1.0 ), Synonyms::none() );

@@ -5,7 +5,7 @@ const { test } = require( 'node:test' );
 const assert = require( 'node:assert/strict' );
 require( '../../assets/settings/ranking.js' );
 
-const { rank } = globalThis.fastSiteSearch;
+const { rank } = globalThis.ikesFastSiteSearch;
 
 for ( const { search, found, tries } of require( './rankings.json' ) ) {
 	test( `"${ search }" with ${ tries.length } other weights`, () => {
