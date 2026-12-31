@@ -412,14 +412,16 @@ final class Relevance {
 		$this->occurrences->load_range( $essential_terms, $start, $end );
 
 		$scores = array();
+		$parts  = array();
+		sort( $essential );
 
 		foreach ( $essential as $c ) {
-			$scored = $this->score_window( $all_clauses[ $c ], $rarities[ $c ], $start, $end );
+			$parts[ $c ] = $this->score_window( $all_clauses[ $c ], $rarities[ $c ], $start, $end );
 
 			if ( ! $scores ) {
-				$scores = $scored;
+				$scores = $parts[ $c ];
 			} else {
-				foreach ( $scored as $post_id => $score ) {
+				foreach ( $parts[ $c ] as $post_id => $score ) {
 					$scores[ $post_id ] = ( $scores[ $post_id ] ?? 0.0 ) + $score;
 				}
 			}
@@ -462,7 +464,9 @@ final class Relevance {
 		$remaining = $non_essential_max;
 
 		foreach ( $non_essential as $c ) {
-			foreach ( $this->score_window( $all_clauses[ $c ], $rarities[ $c ], $start, $end, $scores ) as $post_id => $score ) {
+			$parts[ $c ] = $this->score_window( $all_clauses[ $c ], $rarities[ $c ], $start, $end, $scores );
+
+			foreach ( $parts[ $c ] as $post_id => $score ) {
 				$scores[ $post_id ] += $score;
 			}
 
@@ -480,6 +484,14 @@ final class Relevance {
 			if ( ! $scores ) {
 				return array();
 			}
+		}
+
+		// The order in which the parts are added up can change the last digit of a score. Posts that are equally good only keep
+		// their places from one page to the next when it is the same order everywhere.
+		ksort( $parts );
+
+		foreach ( $scores as $post_id => $score ) {
+			$scores[ $post_id ] = array_sum( array_column( $parts, $post_id ) );
 		}
 
 		return $scores;

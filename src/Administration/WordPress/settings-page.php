@@ -78,6 +78,10 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 		<summary></summary>
 		<ul></ul>
 	</details>
+	<details class="fss-failures" data-unprinted hidden>
+		<summary></summary>
+		<ul></ul>
+	</details>
 	<noscript><p><?php esc_html_e( 'This page needs JavaScript.', 'fast-site-search' ); ?></p></noscript>
 
 	<div class="fss-columns">
@@ -126,6 +130,9 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 				<h2 id="fss-types"><?php esc_html_e( 'What visitors can find', 'fast-site-search' ); ?></h2>
 				<?php if ( $settings['has_other_contents'] ) : ?>
 					<p class="fss-note"><?php esc_html_e( 'Your theme or another plugin decides this too, so less or more may be found.', 'fast-site-search' ); ?></p>
+				<?php endif; ?>
+				<?php if ( $settings['unknown_memberships'] ) : ?>
+					<p class="fss-note"><?php /* translators: 1: a plugin, or several, 2: a filter */ echo esc_html( sprintf( __( 'This plugin can’t tell which posts are protected with %1$s. So visitors still find them by any word of their text, as they would without it. A developer can change that with the filter %2$s.', 'fast-site-search' ), wp_sprintf( '%l', $settings['unknown_memberships'] ), 'fast_site_search_members_only' ) ); ?></p>
 				<?php endif; ?>
 				<div class="fss-types" data-types>
 					<?php foreach ( $settings['types'] as $content_type ) : ?>

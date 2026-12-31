@@ -4,6 +4,7 @@ namespace FastSiteSearch\Indexing\WordPress;
 
 use Closure;
 use FastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use FastSiteSearch\Indexing\Infrastructure\PostPrinter;
 use Throwable;
 use WP_User;
 
@@ -43,9 +44,10 @@ final class ChangeWatcher {
 		$this->on( 'clean_post_cache', $this->cache_cleaned( ... ) );
 		$this->on( 'deleted_post', $this->post_changed( ... ) );
 
-		// A comment changes only the number of comments, and a busy post would be indexed again for each one.
+		// A comment changes only the number of comments, and a busy post would be indexed again for each one. The end comes after
+		// all others, because WooCommerce then saves the new rating of a product.
 		$this->on( 'pre_wp_update_comment_count_now', $this->counting_comments_start( ... ) );
-		$this->on( 'wp_update_comment_count', $this->counting_comments_end( ... ) );
+		$this->on( 'wp_update_comment_count', $this->counting_comments_end( ... ), PHP_INT_MAX );
 
 		// Every way to give a post a term or take one away ends in one of these, deleting the term included.
 		$this->on( 'added_term_relationship', $this->terms_changed( ... ) );
@@ -214,7 +216,8 @@ final class ChangeWatcher {
 	 * @param list<int> $post_ids
 	 */
 	private function note( array $post_ids ): void {
-		if ( ! $post_ids ) {
+		// A shortcode that changes its own post, such as one that counts, would have it printed again and again.
+		if ( ! $post_ids || PostPrinter::is_printing() ) {
 			return;
 		}
 

@@ -19,24 +19,31 @@ final readonly class Corpus {
 	/** @var list<string> */
 	public array $meta_keys;
 
+	/** @var list<string> */
+	public array $influences;
+
 	/**
 	 * @param array<string> $types
 	 * @param array<string> $statuses
 	 * @param array<string> $taxonomies
 	 * @param array<string> $meta_keys
+	 * @param array<string> $influences What else decides about the text of posts, such as "barcodes:1" for the first version
+	 *     of a field that another plugin adds. With other influences the posts have to be read again.
 	 */
-	public function __construct( array $types, array $statuses, array $taxonomies, array $meta_keys ) {
+	public function __construct( array $types, array $statuses, array $taxonomies, array $meta_keys, array $influences = array() ) {
 		$this->types      = self::sorted( $types );
 		$this->statuses   = self::sorted( $statuses );
 		$this->taxonomies = self::sorted( $taxonomies );
 		$this->meta_keys  = self::sorted( $meta_keys );
+		$this->influences = self::sorted( $influences );
 	}
 
 	public function equals( self $other ): bool {
 		return $this->types === $other->types
 			&& $this->statuses === $other->statuses
 			&& $this->taxonomies === $other->taxonomies
-			&& $this->meta_keys === $other->meta_keys;
+			&& $this->meta_keys === $other->meta_keys
+			&& $this->influences === $other->influences;
 	}
 
 	/**

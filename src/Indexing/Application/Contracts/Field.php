@@ -30,6 +30,13 @@ final readonly class Field {
 		return str_starts_with( $field, 'taxonomy:' );
 	}
 
+	/**
+	 * Whether everybody sees this part of a post, even of one that only members may read.
+	 */
+	public static function is_open( string $field ): bool {
+		return $field === self::TITLE || $field === self::AUTHOR || self::is_taxonomy( $field );
+	}
+
 	public static function key( string $field ): string {
 		$at = strpos( $field, ':' );
 

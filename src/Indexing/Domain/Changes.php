@@ -8,9 +8,15 @@ namespace FastSiteSearch\Indexing\Domain;
 interface Changes {
 
 	/**
-	 * @return array<int, int> Up to $limit changed posts, without those set aside: post ID => revision.
+	 * Gives first what somebody has changed last. The posts that only show something that has changed come after all others,
+	 * the newest first.
+	 *
+	 * @param int $skip So many of the first ones are left out.
+	 *
+	 * @return array<int, int> Up to $limit changed posts in the order of their IDs, without those set aside: post ID =>
+	 *     revision, which is at least 1.
 	 */
-	public function next( int $limit ): array;
+	public function next( int $limit, int $skip = 0 ): array;
 
 	/**
 	 * @param list<int> $post_ids

@@ -3,6 +3,7 @@
 namespace FastSiteSearch\Indexing\WordPress;
 
 use Closure;
+use FastSiteSearch\Indexing\Application\Contracts\IndexDescription;
 use FastSiteSearch\Indexing\Application\DescribeIndex;
 use WP_CLI;
 
@@ -27,6 +28,10 @@ final readonly class IndexCommand {
 	 *     wp fast-site-search rebuild
 	 */
 	public function rebuild(): void {
+		if ( is_user_logged_in() ) {
+			WP_CLI::error( __( 'Run this command without --user. The index has what visitors see who are not logged in.', 'fast-site-search' ) );
+		}
+
 		$start = microtime( true );
 		$shown = $start;
 
@@ -48,7 +53,7 @@ final readonly class IndexCommand {
 		}
 
 		$index = ( $this->describe_index )()();
-		$this->show_failures( $index->failures );
+		$this->show_troubles( $index );
 
 		if ( $index->stage !== null ) {
 			WP_CLI::error( __( 'Too many posts could not be indexed, so the new index is not used.', 'fast-site-search' ) );
@@ -83,20 +88,22 @@ final readonly class IndexCommand {
 			WP_CLI::log( sprintf( __( 'A new index is being made. It has %1$s of about %2$s posts.', 'fast-site-search' ), number_format_i18n( $index->posts_read ), number_format_i18n( $index->posts_expected ) ) );
 		}
 
-		$this->show_failures( $index->failures );
+		$this->show_troubles( $index );
 
 		if ( ! $index->is_searchable || $index->failures ) {
 			WP_CLI::halt( 1 );
 		}
 	}
 
-	/**
-	 * @param array<int, string> $failures
-	 */
-	private function show_failures( array $failures ): void {
-		foreach ( $failures as $post_id => $reason ) {
+	private function show_troubles( IndexDescription $index ): void {
+		foreach ( $index->failures as $post_id => $reason ) {
 			/* translators: 1: post ID, 2: reason */
 			WP_CLI::warning( sprintf( __( 'Post %1$d could not be indexed and is tried again within the hour: %2$s', 'fast-site-search' ), $post_id, $reason ) );
+		}
+
+		foreach ( $index->unprinted as $post_id => $reason ) {
+			/* translators: 1: post ID, 2: reason */
+			WP_CLI::warning( sprintf( __( 'Post %1$d is indexed without what its blocks and shortcodes show, until somebody saves it: %2$s', 'fast-site-search' ), $post_id, $reason ) );
 		}
 	}
 }

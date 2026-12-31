@@ -15,8 +15,11 @@ final readonly class WpdbChanges implements Changes {
 		private SearchablePosts $searchable,
 	) {}
 
-	public function next( int $limit ): array {
-		return self::revisions( $this->db->rows( 'SELECT post_id, revision FROM %i WHERE is_failed = 0 ORDER BY post_id LIMIT %d', array( $this->tables->changes, $limit ) ) );
+	public function next( int $limit, int $skip = 0 ): array {
+		$next = self::revisions( $this->db->rows( 'SELECT post_id, revision FROM %i WHERE is_failed = 0 ORDER BY revision DESC, post_id DESC LIMIT %d OFFSET %d', array( $this->tables->changes, $limit, $skip ) ) );
+		ksort( $next );
+
+		return $next;
 	}
 
 	public function among( array $post_ids ): array {
@@ -48,10 +51,11 @@ final readonly class WpdbChanges implements Changes {
 	}
 
 	public function add_unnoticed(): void {
+		// A post without words may be one that another plugin has kept out of the index until now.
 		$unnoticed = $this->db->column(
 			"SELECT p.ID FROM %i p LEFT JOIN %i x ON x.post_id = p.ID LEFT JOIN %i k ON k.id = x.kind_id
 			WHERE {$this->searchable->condition}
-				AND ( x.post_id IS NULL OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( CAST( k.post_type AS BINARY ) <> CAST( p.post_type AS BINARY ) OR CAST( k.post_status AS BINARY ) <> CAST( p.post_status AS BINARY ) ) ) )",
+				AND ( x.post_id IS NULL OR x.lengths = '' OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( CAST( k.post_type AS BINARY ) <> CAST( p.post_type AS BINARY ) OR CAST( k.post_status AS BINARY ) <> CAST( p.post_status AS BINARY ) ) ) )",
 			array( $this->wpdb->posts, $this->tables->posts, $this->tables->kinds, ...$this->searchable->values )
 		);
 		$gone      = $this->db->column(

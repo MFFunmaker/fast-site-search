@@ -21,6 +21,7 @@
 		const progress = find( '[data-progress]' );
 		const rebuildButton = find( '[data-rebuild]' );
 		const failures = find( '[data-failures]' );
+		const unprinted = find( '[data-unprinted]' );
 		// The server tells every two seconds or so how far it is. In between, the line goes on.
 		const done = new Spring( 0, ( value ) => ( progress.value = value ), { response: 2.4, isOwn: true } );
 
@@ -78,22 +79,22 @@
 			];
 		};
 
-		const drawFailures = ( now ) => {
-			failures.hidden = ! now.failures.length;
-			failures.open ||= now.held_up;
+		/** Shows some posts, each with a link and a reason, or nothing when there are none. */
+		const drawItems = ( list, summary, items ) => {
+			list.hidden = ! items.length;
 
-			if ( now.failures.length ) {
-				find( 'summary', failures ).textContent = __( 'Some items could not be read. They are tried again within the hour.', 'fast-site-search' );
-				find( 'ul', failures ).replaceChildren( ...now.failures.map( ( failure ) => {
+			if ( items.length ) {
+				find( 'summary', list ).textContent = summary;
+				find( 'ul', list ).replaceChildren( ...items.map( ( { title, url, reason } ) => {
 					const item = document.createElement( 'li' );
-					const href = safeUrl( failure.url );
+					const href = safeUrl( url );
 					const link = document.createElement( href ? 'a' : 'span' );
 
-					link.textContent = failure.title;
+					link.textContent = title;
 					if ( href ) {
 						link.href = href;
 					}
-					item.append( link, ` ${ failure.reason }` );
+					item.append( link, ` ${ reason }` );
 
 					return item;
 				} ) );
@@ -137,8 +138,20 @@
 				progress.removeAttribute( 'value' );
 			}
 
-			drawFailures( now );
+			failures.open ||= now.held_up;
+			drawItems( failures, __( 'Some items could not be read. They are tried again within the hour.', 'fast-site-search' ), now.failures );
+			drawItems( unprinted, __( 'Some items can’t be found by what their blocks and shortcodes show, because that ends with an error. They are tried again when you save them.', 'fast-site-search' ), now.unprinted );
 			isNew && isReady();
+		};
+
+		/**
+		 * Starts WP-Cron without the cookies of the owner, because plugins may show more to a browser that has some. Only a site
+		 * that is behind a password as a whole answers nothing without them.
+		 */
+		const startCron = async () => {
+			const request = ( credentials ) => fetch( start.cron, { mode: 'no-cors', credentials } );
+
+			( await request( 'omit' ) ).ok || await request( 'same-origin' );
 		};
 
 		let isFollowing = false;
@@ -168,8 +181,13 @@
 					}
 
 					draw( next, true );
-					// If nothing has changed, another process is at it.
-					await pause( before === JSON.stringify( status ) ? 2000 : 0 );
+
+					// If nothing has changed, another process is at it, or has to be: blocks and shortcodes are only read in the
+					// background, as for a visitor. WordPress can't always start that itself.
+					if ( before === JSON.stringify( status ) ) {
+						startCron().catch( () => {} );
+						await pause( 2000 );
+					}
 				} catch ( error ) {
 					const code = error?.data?.status;
 

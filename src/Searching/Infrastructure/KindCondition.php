@@ -11,7 +11,8 @@ namespace FastSiteSearch\Searching\Infrastructure;
  */
 final class KindCondition {
 
-	private const string TOKEN = '~\s*+(\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--[^\n]*|#[^\n]*|`[^`]*+`(?:\.`[^`]*+`)?+|[\w.{}@]++|\|\||&&|<>|!=|<=|>=|\S)~s';
+	/** A list of numbers in parentheses is one token, because it can be a list of all products of a shop. */
+	private const string TOKEN = '~\s*+(\([\d,\s]++\)|\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--[^\n]*|#[^\n]*|`[^`]*+`(?:\.`[^`]*+`)?+|[\w.{}@]++|\|\||&&|<>|!=|<=|>=|\S)~s';
 
 	/** @var array<string, self> Bounded static memoization of parsed immutable WHERE trees across repeated queries. */
 	private static array $cache = array();

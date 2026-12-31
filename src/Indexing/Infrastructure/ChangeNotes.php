@@ -6,6 +6,7 @@ use FastSiteSearch\Indexing\Domain\Generation;
 use FastSiteSearch\Indexing\Domain\IndexStates;
 use FastSiteSearch\Shared\Infrastructure\Cache;
 use FastSiteSearch\Shared\Infrastructure\Database;
+use FastSiteSearch\Shared\Infrastructure\RiskyWork;
 use wpdb;
 
 /**
@@ -14,16 +15,32 @@ use wpdb;
  */
 final readonly class ChangeNotes {
 
+	/** So many posts are compared at once. */
+	private const int COMPARED = 500;
+
+	/**
+	 * The revision of a post that only shows something that has changed, such as a pattern or the name of a category. One that
+	 * somebody has changed gets the time, and those with the highest are indexed first.
+	 */
+	private const int SHOWS_A_CHANGE = 1;
+
+	/**
+	 * @param RiskyWork $printing Which posts are not printed because they have ended PHP.
+	 */
 	public function __construct(
 		private Database $db,
 		private wpdb $wpdb,
 		private IndexStates $states,
+		private RiskyWork $printing,
 	) {}
 
 	/**
 	 * @param list<int> $post_ids Any posts, also of kinds that are not indexed.
+	 * @param int|null  $revision The time, if it is not given.
 	 */
-	public function posts( array $post_ids ): void {
+	public function posts( array $post_ids, ?int $revision = null ): void {
+		$revision ??= time();
+		$this->printing->try_again( $post_ids );
 		$state = $this->states->latest();
 
 		sort( $post_ids );
@@ -47,15 +64,55 @@ final readonly class ChangeNotes {
 				);
 
 				if ( $matched ) {
-					$this->note( $state->live(), 'VALUES ' . Database::marks( $matched, '(%d)' ), $matched );
+					$this->note( $state->live(), 'VALUES ' . Database::marks( $matched, "(%d,$revision)" ), $matched );
 				}
 			}
 
 			if ( $state->next() ) {
 				// Whatever is being read into the new index is not in its tables yet, so nothing can be left out.
-				$this->note( $state->next(), 'VALUES ' . Database::marks( $chunk, '(%d)' ), $chunk );
+				$this->note( $state->next(), 'VALUES ' . Database::marks( $chunk, "(%d,$revision)" ), $chunk );
 			}
 		}
+	}
+
+	/**
+	 * Notes those of the next posts that only members may read now and everybody could before, or the other way round.
+	 *
+	 * @param int               $after       The last post that was looked at.
+	 * @param array<Generation> $generations The indexes that say how it was before.
+	 *
+	 * @return int|null The last post that it looked at, or null when there are no more.
+	 */
+	public function opened_and_protected( int $after, MembersOnly $members_only, array $generations ): ?int {
+		$lists = array();
+		$args  = array();
+
+		foreach ( $generations as $generation ) {
+			// When nobody keeps posts for members, only those can have changed that were for members before.
+			foreach ( $members_only->has_anyone_to_ask() ? array( 0, 1 ) : array( 1 ) as $was ) {
+				$lists[] = '( SELECT post_id, members_only FROM %i WHERE members_only = %d AND post_id > %d ORDER BY post_id LIMIT %d )';
+				array_push( $args, $this->tables( $generation )->posts, $was, $after, self::COMPARED );
+			}
+		}
+
+		$before = $lists ? $this->db->rows(
+			'SELECT post_id, MIN( members_only ) AS lowest, MAX( members_only ) AS highest FROM ( ' . implode( ' UNION ALL ', $lists ) . ' ) indexed GROUP BY post_id ORDER BY post_id LIMIT %d',
+			array( ...$args, self::COMPARED )
+		) : array();
+
+		if ( ! $before ) {
+			return null;
+		}
+
+		$post_ids = array_map( intval( ... ), array_column( $before, 'post_id' ) );
+		$are      = array_flip( $members_only->among( $post_ids ) );
+		$changed  = array_filter( $before, fn ( array $post ) => isset( $are[ $post['post_id'] ] ) ? $post['lowest'] === '0' : $post['highest'] === '1' );
+
+		if ( $changed ) {
+			$this->posts( array_map( intval( ... ), array_column( $changed, 'post_id' ) ) );
+		}
+
+		return max( $post_ids );
 	}
 
 	/**
@@ -67,6 +124,48 @@ final readonly class ChangeNotes {
 
 	public function by_author( int $user_id ): void {
 		$this->indexed_posts( 'WHERE p.post_author = %d', array( $user_id ) );
+	}
+
+	/**
+	 * Notes all posts with one of these texts, and those that show such a post as a synced pattern. This one is slow, because
+	 * it reads the text of all posts.
+	 *
+	 * @param list<string> $texts
+	 */
+	public function with_text( array $texts ): void {
+		$types = array();
+
+		while ( $texts ) {
+			$likes  = array_map( fn ( string $text ) => '%' . addcslashes( $text, '_%\\' ) . '%', $texts );
+			$found  = $this->db->rows(
+				"SELECT ID, post_type FROM %i WHERE post_type <> 'revision' AND (" . implode( ' OR ', array_fill( 0, count( $likes ), 'post_content LIKE %s OR post_excerpt LIKE %s' ) ) . ')',
+				array( $this->wpdb->posts, ...array_merge( ...array_map( fn ( string $like ) => array( $like, $like ), $likes ) ) )
+			);
+			$new    = array_diff_key( array_column( $found, 'post_type', 'ID' ), $types );
+			$types += $new;
+			$texts  = array_merge( ...array_map( self::of_pattern( ... ), array_keys( $new, 'wp_block', true ) ) );
+		}
+
+		$this->posts( array_keys( $types ), self::SHOWS_A_CHANGE );
+	}
+
+	/**
+	 * @return list<string> A post that shows this synced pattern has one of them in its text.
+	 */
+	public static function of_pattern( int $pattern_id ): array {
+		return array( "\"ref\":$pattern_id}", "\"ref\":$pattern_id," );
+	}
+
+	/**
+	 * Notes the posts that have ended PHP when they were printed.
+	 *
+	 * @return list<string> Any other post with one of these texts was read without the block or shortcode that did it.
+	 */
+	public function unprinted(): array {
+		$given_up = $this->printing->given_up();
+		$this->posts( array_keys( $given_up ), self::SHOWS_A_CHANGE );
+
+		return array_merge( ...array_map( fn ( string $name ) => array( "[$name", '<!-- wp:' . strip_core_block_namespace( $name ) ), PostPrinter::dangerous( $given_up ) ) );
 	}
 
 	/**
@@ -92,17 +191,17 @@ final readonly class ChangeNotes {
 		foreach ( $this->states->latest()->kept() as $generation ) {
 			$searchable = new SearchablePosts( $generation->blueprint->corpus );
 
-			$this->note( $generation, "SELECT p.ID FROM %i p $which AND {$searchable->condition}", array( $this->wpdb->posts, ...$args, ...$searchable->values ) );
+			$this->note( $generation, 'SELECT p.ID, ' . self::SHOWS_A_CHANGE . " FROM %i p $which AND {$searchable->condition}", array( $this->wpdb->posts, ...$args, ...$searchable->values ) );
 		}
 	}
 
 	/**
-	 * @param string           $posts A statement that gives post IDs.
+	 * @param string           $posts A statement that gives post IDs, each with a revision.
 	 * @param list<int|string> $args
 	 */
 	private function note( Generation $generation, string $posts, array $args ): void {
 		$changed = $this->db->run(
-			"INSERT INTO %i (post_id) $posts ON DUPLICATE KEY UPDATE revision = revision + 1, is_failed = 0, failure = ''",
+			"INSERT INTO %i (post_id, revision) $posts ON DUPLICATE KEY UPDATE revision = GREATEST( revision + 1, VALUES( revision ) ), is_failed = 0, failure = ''",
 			array( $this->tables( $generation )->changes, ...$args )
 		);
 

@@ -12,9 +12,13 @@ use FastSiteSearch\Indexing\Domain\Storage;
  */
 final readonly class DescribeIndex {
 
+	/**
+	 * @param int $others How many changes wait that are not of a post itself, but of something that posts show.
+	 */
 	public function __construct(
 		private IndexStates $states,
 		private Storage $storage,
+		private int $others = 0,
 	) {}
 
 	public function __invoke(): IndexDescription {
@@ -25,18 +29,20 @@ final readonly class DescribeIndex {
 		$changes    = $next ?? $live ? $this->storage->changes( $next ?? $live ) : null;
 		$waiting    = $changes?->count() ?? 0;
 		$failures   = $changes?->failures( 20 ) ?? array();
+		$documents  = $next ?? $live ? $this->storage->documents( $next ?? $live ) : null;
 		$posts_read = $next ? $this->storage->index( $next )->posts() : 0;
 		$failed     = $next && $failures ? $changes->count_failures() : 0;
 
 		return new IndexDescription(
 			is_searchable: $live !== null,
 			posts: $live ? $this->storage->index( $live )->posts() : 0,
-			waiting: $waiting,
+			waiting: $waiting + $this->others,
 			failures: $failures,
 			stage: $next?->stage->value,
 			posts_read: $posts_read,
-			posts_expected: $next ? $this->storage->documents( $next )->count() : 0,
+			posts_expected: $next ? $documents->count() : 0,
 			is_held_up: $next !== null && $state->is_held_up( $posts_read, $waiting, $failed ),
+			unprinted: array_slice( $documents?->unprinted() ?? array(), 0, 20, true ),
 		);
 	}
 

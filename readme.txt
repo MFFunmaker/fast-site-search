@@ -19,6 +19,7 @@ WordPress looks through every post for the exact letters that a visitor typed. P
 * **Other forms of a word are found**, in English: "hunting" also finds "hunt".
 * **The last word may be unfinished**, so "remi" finds "remington".
 * **More is searched:** categories, tags and other public taxonomies, excerpts, authors' names and product codes (SKUs), besides titles and texts.
+* **What people read counts, not how it is stored.** The text of synced patterns, of tables made with TablePress and of other blocks and shortcodes is found too. What a block or shortcode keeps from visitors is not.
 * **It stays fast on large sites.** With 171,332 posts on a desktop computer, a search for a usual word took about 3 milliseconds and one for a whole question about 44. WordPress itself took more than a second.
 
 It works as soon as it is active. Your theme's search form, results page and filters go on working, because the plugin answers WordPress's own searches. If something is ever wrong with the index, WordPress answers instead.
@@ -42,23 +43,29 @@ Searches in the admin, for media, for a "quoted phrase" and with an -excluded wo
 
 Private posts, drafts and posts with a password are not in the index, so nobody finds them with a search on the site.
 
+Of a post that only members may read, visitors and members find what everybody sees: its title, its categories and tags, and its author. Nobody finds it by a word of its text. The questions below say with which membership plugins this works, and when it doesn't.
+
 = For developers =
 
 These filters change what is indexed. A new index is made after a change, while the old one goes on answering:
 
 * `fast_site_search_post_types`, `fast_site_search_taxonomies` and `fast_site_search_meta_keys`: which are indexed. They have the last word over the settings page.
 * `fast_site_search_stemmer`: how the forms of a word are recognized, for languages other than English.
+* `fast_site_search_added_fields`: the fields that your plugin adds, with the name and the usual weight that the settings page shows for them.
+* `fast_site_search_prints`: whether the index has what a block or a shortcode shows, by its name.
 
 These change what is indexed of a post, from the next time that it is read:
 
 * `fast_site_search_post_ids`: which posts are indexed.
 * `fast_site_search_fields` and `fast_site_search_batch_fields`: the text of one post or of many, with fields of your own.
+* `fast_site_search_members_only`: which posts only members may read, so that nothing of their text is in the index. When your answer changes, the posts are read again within the hour.
 
 These work at once:
 
 * `fast_site_search_weights`: what each field is worth.
 * `fast_site_search_synonyms`: what else to look for when a word is typed.
 * `fast_site_search_answers`: whether the index answers a search or WordPress does.
+* `fast_site_search_cache_query`: whether the results of a search are kept for a while, on a site with an object cache such as Redis.
 
 `do_action( 'fast_site_search_reindex', $post_ids )` has posts read again.
 
@@ -73,7 +80,7 @@ add_filter( 'fast_site_search_synonyms', function ( $synonyms ) {
 With WP-CLI:
 
 * `wp fast-site-search rebuild` makes a new index.
-* `wp fast-site-search status` shows how the index is doing, and which posts could not be indexed.
+* `wp fast-site-search status` shows how the index is doing, and which posts could not be indexed, or only without what their blocks and shortcodes show.
 
 == Installation ==
 
@@ -81,7 +88,7 @@ With WP-CLI:
 2. The index is made in the background. That takes seconds on a small site and a few minutes on a very large one. Until it is ready, WordPress answers searches as before.
 3. Settings > Fast Site Search shows how far it is. There you can also try searches, and change what counts.
 
-The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp fast-site-search rebuild`, or let your server run WP-Cron.
+The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post.
 
 It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5.7 and 8.0 and with MariaDB 10.11.
 
@@ -109,9 +116,40 @@ Only `_sku` unless you add others under Settings > Fast Site Search, because cus
 
 `add_filter( 'fast_site_search_meta_keys', fn ( $keys ) => array( ...$keys, 'isbn' ) );`
 
+= Is the text of synced patterns, tables and shortcodes found? =
+
+Yes, in the posts that show it, as somebody reads it who is not logged in. When a synced pattern or a table of TablePress changes, the posts with it are read again. Of what one post shows this way, about the first million characters are found, which is enough for a table with 10,000 rows of eight columns.
+
+When nearly all posts of a very large site show the same pattern, reading them again takes a while: more than 20 minutes for 95,000 posts on a desktop computer. A new index took 2 to 4 minutes there, so "Rebuild index" under Settings > Fast Site Search is faster. Posts that you save meanwhile are found within seconds.
+
+What is not the post's own content is left out: lists of other posts, menus, calendars, comments, forms, carts and accounts. This is decided by the name of the block or shortcode, and developers can decide otherwise with the filter `fast_site_search_prints`.
+
+Some changes can't be noticed: when a shortcode takes its text from a table of its own or from another website, or when you change the settings of a plugin that hides text. Then press "Rebuild index" under Settings > Fast Site Search. WordPress asks no other website and sends no mail while it reads posts for the index, so a text that comes from another website may be missing.
+
+A plugin may add its shortcodes only while a page is shown. Then the index has the text inside them as it is stored, also what they keep from visitors. WordPress's own search finds that too.
+
+= Can a search give away what only members may read? =
+
+Not with these plugins: Members, Ultimate Member, Paid Memberships Pro, Simple Membership, WP-Members, Restrict Content (now Kadence Memberships), Groups, Paid Member Subscriptions, ProfilePress, Content Control and User Access Manager. When you protect a post or open it again, the index follows soon, also when you do that for a whole category. It has to read these posts again first, in the background. For thousands of posts that takes minutes, and until then a search still finds the words of their texts.
+
+In these cases WordPress itself still looks into the whole text, as it does without this plugin:
+
+* while there is no index, which is until the first one is ready;
+* when an address asks for a kind of content that is not in the index, such as one that you left out in the settings. WordPress's REST API asks for all kinds, so don't leave out one that has posts for members;
+* when your theme or another plugin searches on its own, past this one. A live search that shows results while somebody types may do that.
+
+If a shortcode or a block keeps only a part of a post for members, the index doesn't have that part. But where WordPress itself answers, as in these cases, it finds the words of that part too.
+
+MemberPress, WooCommerce Memberships, s2Member and Memberful are not supported, and Restrict Content Pro has not been tried. With these, or with rules of your own, say which posts are for members. This is for all posts in a category:
+
+`add_filter( 'fast_site_search_members_only', fn ( $members_only, $post_ids ) => array(
+	...$members_only,
+	...array_filter( $post_ids, fn ( $post_id ) => has_category( 'members', $post_id ) ),
+), 10, 2 );`
+
 = A post is not found. Why? =
 
-Settings > Fast Site Search shows whether the index is ready and which posts it could not read, and so does `wp fast-site-search status`. If you try a search there, you also see where its words are found. A post of a type that is left out of searches, a private post and one with a password are never in it.
+Settings > Fast Site Search shows whether the index is ready, which posts it could not read, and which ones it has without what their blocks and shortcodes show, and so does `wp fast-site-search status`. If you try a search there, you also see where its words are found. A post of a type that is left out of searches, a private post and one with a password are never in it. One that only members may read is found by its title, but not by its text.
 
 == Screenshots ==
 

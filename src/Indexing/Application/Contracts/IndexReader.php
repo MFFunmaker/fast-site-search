@@ -28,6 +28,16 @@ interface IndexReader {
 	public function posts(): int;
 
 	/**
+	 * @return list<int> The posts that only members may read. Of these it has only what everybody sees, such as the title.
+	 */
+	public function members_only(): array;
+
+	/**
+	 * Whether this post is one of them.
+	 */
+	public function is_members_only( int $post_id ): bool;
+
+	/**
 	 * @return array<int, IndexedField> By the number that occurrences have.
 	 */
 	public function fields(): array;

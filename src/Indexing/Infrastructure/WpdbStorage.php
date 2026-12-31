@@ -12,6 +12,7 @@ use FastSiteSearch\Indexing\Domain\Storage;
 use FastSiteSearch\Language\Domain\Stemmer;
 use FastSiteSearch\Shared\Infrastructure\Database;
 use FastSiteSearch\Shared\Infrastructure\Lock;
+use FastSiteSearch\Shared\Infrastructure\RiskyWork;
 use wpdb;
 
 /**
@@ -20,14 +21,24 @@ use wpdb;
 final readonly class WpdbStorage implements Storage {
 
 	/**
-	 * @param Closure(string): Stemmer $stemmer Gives the one for a locale.
+	 * @param Closure(string): Stemmer $stemmer     Gives the one for a locale.
+	 * @param Closure(): void|null     $after_death Is called when a block or shortcode of a post has ended PHP. Null when this
+	 *     process can't print posts as a visitor sees them.
 	 */
 	public function __construct(
 		private Database $db,
 		private wpdb $wpdb,
 		private Lock $lock,
 		private Closure $stemmer,
+		private ?Closure $after_death = null,
 	) {}
+
+	/**
+	 * Notes which posts are being printed, and which ones have ended PHP.
+	 */
+	public static function printing( Database $db, wpdb $wpdb ): RiskyWork {
+		return new RiskyWork( $db, $wpdb->options, 'fast_site_search_printing' );
+	}
 
 	public function create( Generation $generation ): void {
 		$this->tables( $generation )->create( defer_indexes: true );
@@ -49,7 +60,12 @@ final readonly class WpdbStorage implements Storage {
 	}
 
 	public function documents( Generation $generation ): Documents {
-		return new WpdbDocuments( $this->db, $this->wpdb, $generation->blueprint->corpus, new PostText( array_keys( $GLOBALS['shortcode_tags'] ?? array() ) ) );
+		$corpus   = $generation->blueprint->corpus;
+		$names    = new PrintedNames();
+		$printing = self::printing( $this->db, $this->wpdb );
+		$printer  = $this->after_death ? new PostPrinter( $names, $corpus->types, $printing, $this->after_death ) : null;
+
+		return new WpdbDocuments( $this->db, $this->wpdb, $corpus, new ShownText( $names, $printer, $names->can_hide_blocks( $corpus->influences ) ), $printing, new MembersOnly( $this->db, $this->wpdb ) );
 	}
 
 	public function index( Generation $generation ): Index {

@@ -45,7 +45,7 @@ final readonly class SiteTuning implements SearchTuning {
 	}
 
 	public function usual_weights( array $fields ): array {
-		return self::worth( new Tuning(), $fields );
+		return self::worth( $this->tunings->current()->untouched(), $fields );
 	}
 
 	public function most(): int {

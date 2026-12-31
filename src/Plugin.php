@@ -35,6 +35,18 @@ final readonly class Plugin {
 
 		register_activation_hook( $file, $stop );
 		register_deactivation_hook( $file, $stop );
+
+		// Another plugin may bring something to index, or take it away. The new index is made in a request that has it loaded.
+		$look_soon = function ( string $plugin ) use ( $file ): void {
+			if ( $plugin !== plugin_basename( $file ) ) {
+				$this->indexing->look_soon();
+			}
+		};
+
+		add_action( 'activated_plugin', $look_soon );
+		add_action( 'deactivated_plugin', $look_soon );
+		add_action( 'switch_theme', fn () => $this->indexing->look_soon() );
+		add_action( 'upgrader_process_complete', fn () => $this->indexing->look_soon() );
 	}
 
 	public function uninstall(): void {

@@ -65,7 +65,7 @@ final readonly class SettingsPage {
 
 	private function show(): void {
 		$settings = ( $this->settings )()->all();
-		$encoded  = wp_json_encode( $settings, JSON_HEX_TAG | JSON_HEX_AMP );
+		$encoded  = wp_json_encode( $settings + array( 'cron' => site_url( 'wp-cron.php?fast_site_search_work=1' ) ), JSON_HEX_TAG | JSON_HEX_AMP );
 
 		wp_add_inline_script( self::SLUG . '-page', 'window.fastSiteSearch.start = ' . ( is_string( $encoded ) ? $encoded : 'null' ) . ';', 'before' );
 

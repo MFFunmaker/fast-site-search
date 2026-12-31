@@ -28,6 +28,7 @@ final readonly class PackedEntry {
 		public string $fingerprint,
 		public array $lengths,
 		public array $postings,
+		public bool $is_members_only,
 	) {}
 
 	public static function of( Entry $entry, Catalog $catalog ): self {
@@ -50,7 +51,7 @@ final readonly class PackedEntry {
 			}
 		}
 
-		return new self( $entry->post_id, $kind, $entry->modified, $entry->fingerprint, $lengths, $postings );
+		return new self( $entry->post_id, $kind, $entry->modified, $entry->fingerprint, $lengths, $postings, $entry->is_members_only );
 	}
 
 	/**
@@ -58,11 +59,11 @@ final readonly class PackedEntry {
 	 */
 	public static function save( array $rows, Database $db, string $table ): void {
 		$db->insert(
-			'INSERT INTO %i (post_id, kind_id, modified, fingerprint, lengths, terms)',
+			'INSERT INTO %i (post_id, kind_id, modified, fingerprint, lengths, terms, members_only)',
 			array( $table ),
-			'(%d,%d,%s,%b,%b,%b)',
+			'(%d,%d,%s,%b,%b,%b,%d)',
 			$rows,
-			'ON DUPLICATE KEY UPDATE kind_id = VALUES( kind_id ), modified = VALUES( modified ), fingerprint = VALUES( fingerprint ), lengths = VALUES( lengths ), terms = VALUES( terms )'
+			'ON DUPLICATE KEY UPDATE kind_id = VALUES( kind_id ), modified = VALUES( modified ), fingerprint = VALUES( fingerprint ), lengths = VALUES( lengths ), terms = VALUES( terms ), members_only = VALUES( members_only )'
 		);
 	}
 
@@ -128,6 +129,6 @@ final readonly class PackedEntry {
 		$compressed = function_exists( 'gzdeflate' ) ? gzdeflate( $terms, 1 ) : false;
 		$terms      = $compressed !== false ? "1$compressed" : "0$terms";
 
-		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, $lengths, $terms );
+		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, $lengths, $terms, (int) $this->is_members_only );
 	}
 }

@@ -11,6 +11,8 @@ use FastSiteSearch\Indexing\Application\DescribeIndex;
 use FastSiteSearch\Indexing\Application\SelectContent;
 use FastSiteSearch\Indexing\Domain\Selection;
 use FastSiteSearch\Indexing\Domain\Selections;
+use FastSiteSearch\Indexing\Infrastructure\AddedFields;
+use FastSiteSearch\Indexing\Infrastructure\MembersOnly;
 use FastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
 
 /**
@@ -49,6 +51,10 @@ final readonly class SiteIndex implements IndexManagement {
 		return ( new WordPressCorpus( $this->selections->current() ) )->current()->taxonomies;
 	}
 
+	public function added_fields(): array {
+		return AddedFields::all();
+	}
+
 	public function fields(): array {
 		return array_values( array_map( fn ( IndexedField $field ) => $field->name, ( $this->reader )()?->fields() ?? array() ) );
 	}
@@ -58,6 +64,10 @@ final readonly class SiteIndex implements IndexManagement {
 			|| has_filter( 'fast_site_search_taxonomies' )
 			|| has_filter( 'fast_site_search_meta_keys' )
 			|| has_filter( 'fast_site_search_post_ids' );
+	}
+
+	public function unknown_memberships(): array {
+		return MembersOnly::unknown_here();
 	}
 
 	public function select( array $left_out_types, array $meta_keys ): void {

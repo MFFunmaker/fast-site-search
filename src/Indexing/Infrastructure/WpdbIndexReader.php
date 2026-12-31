@@ -138,6 +138,14 @@ final class WpdbIndexReader implements IndexReader {
 		return array_sum( array_map( fn ( IndexedKind $kind ) => $kind->posts, $this->kinds() ) );
 	}
 
+	public function members_only(): array {
+		return array_map( intval( ... ), $this->db->column( 'SELECT post_id FROM %i WHERE members_only = 1 ORDER BY post_id', array( $this->tables->posts ) ) );
+	}
+
+	public function is_members_only( int $post_id ): bool {
+		return (bool) $this->db->value( 'SELECT members_only FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) );
+	}
+
 	public function fields(): array {
 		if ( $this->fields === null ) {
 			$this->load_metadata();

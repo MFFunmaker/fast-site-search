@@ -28,21 +28,32 @@ final readonly class KeepIndex {
 	/** How many posts of a new index are read at once. */
 	private const int BATCH = 50;
 
+	/** So many batches of changes the index in use gets at most before a process goes on with a new one, which will have all of them. */
+	private const int CHANGES_FIRST = 5;
+
+	/** After so many seconds of reading, it looks whether it may go on. */
+	private const float AT_ONCE = 5;
+
+	/** It also does when reading has taken so much memory. */
+	private const int MOST_BYTES = 48_000_000;
+
 	/**
 	 * @param Closure(string): Tokenizer $tokenizer Gives the one for a locale.
 	 * @param int                        $batch     How many posts of a new index are read at once.
+	 * @param float                      $seconds   What was read for so long is saved.
 	 */
 	public function __construct(
 		private IndexStates $states,
 		private Storage $storage,
 		private Closure $tokenizer,
 		private int $batch = self::BATCH,
+		private float $seconds = self::AT_ONCE,
 	) {}
 
 	/**
 	 * @param Closure(): bool $may_go_on Asked after each step.
 	 *
-	 * @return bool Whether everything is done.
+	 * @return bool Whether everything is done. If not, another process has to go on.
 	 */
 	public function __invoke( Blueprint $wanted, Closure $may_go_on ): bool {
 		$state = $this->states->latest();
@@ -63,13 +74,16 @@ final readonly class KeepIndex {
 		} else {
 			$this->states->save( $state );
 		}
-		$live = $state->searchable();
 
-		if ( $live && ! $this->catch_up( $live, $may_go_on ) ) {
-			return false;
+		$live          = $state->searchable();
+		$is_up_to_date = $live ? $this->catch_up( $live, $may_go_on, $state->next() ? self::CHANGES_FIRST : PHP_INT_MAX ) : true;
+
+		if ( $is_up_to_date === null || ! $state->next() ) {
+			return (bool) $is_up_to_date;
 		}
 
-		return ! $state->next() || $this->build( $state, $may_go_on );
+		// The other one is still in use when too many posts of the new one have failed.
+		return $this->build( $state, $may_go_on ) && ( $is_up_to_date || ! $state->next() || $this->catch_up( $live, $may_go_on ) );
 	}
 
 	/**
@@ -130,8 +144,11 @@ final readonly class KeepIndex {
 
 	/**
 	 * @param Closure(): bool $may_go_on
+	 * @param int             $batches   So many at most.
+	 *
+	 * @return bool|null Whether the index has all changes, or null when this process may not go on.
 	 */
-	private function catch_up( Generation $generation, Closure $may_go_on ): bool {
+	private function catch_up( Generation $generation, Closure $may_go_on, int $batches = PHP_INT_MAX ): ?bool {
 		$index_changes = new IndexChanges(
 			$this->storage->changes( $generation ),
 			$this->storage->documents( $generation ),
@@ -141,11 +158,15 @@ final readonly class KeepIndex {
 
 		while ( $index_changes() ) {
 			if ( ! $may_go_on() ) {
+				return null;
+			}
+
+			if ( --$batches === 0 ) {
 				return false;
 			}
 		}
 
-		return true;
+		return ! $index_changes->has_left_some();
 	}
 
 	/**
@@ -158,6 +179,7 @@ final readonly class KeepIndex {
 		$tokenizer = ( $this->tokenizer )( $next->blueprint->locale );
 		$expected  = $documents->count();
 		$last      = $draft->last_post();
+		$saved     = microtime( true );
 
 		while ( true ) {
 			$post_ids = $documents->after( $last, $this->batch );
@@ -167,7 +189,9 @@ final readonly class KeepIndex {
 				return true;
 			}
 
-			foreach ( $this->entries( $post_ids, $documents, $changes, $tokenizer ) as $entry ) {
+			[ $entries, $last, $is_complete ] = $this->entries( $post_ids, $documents, $changes, $tokenizer );
+
+			foreach ( $entries as $entry ) {
 				try {
 					$draft->add( $entry );
 				} catch ( DamagedIndex | TakenOver $error ) {
@@ -179,40 +203,72 @@ final readonly class KeepIndex {
 
 				if ( $draft->is_full() ) {
 					$draft->save( $expected, $entry->post_id );
+					$saved = microtime( true );
 				}
 			}
 
-			$last = max( $post_ids );
+			// The next ones need the memory.
+			unset( $entries );
+			$goes_on = $is_complete && $may_go_on();
 
-			if ( ! $may_go_on() ) {
+			// Some servers kill PHP after a while. The next process should not have to read all of this again.
+			if ( ! $goes_on || microtime( true ) - $saved >= $this->seconds ) {
 				$draft->save( $expected, $last );
+				$saved = microtime( true );
+			}
+
+			if ( ! $goes_on ) {
 				return false;
 			}
 		}
 	}
 
 	/**
+	 * Reads some posts, or the first of them when that takes long or much memory.
+	 *
 	 * @param non-empty-list<int> $post_ids
 	 *
-	 * @return list<Entry> In the order of the posts.
+	 * @return array{list<Entry>, int, bool} In the order of the posts, the last post that is done, and whether this process
+	 *     can read the next one completely.
 	 */
 	private function entries( array $post_ids, Documents $documents, Changes $changes, Tokenizer $tokenizer ): array {
 		$entries = array();
+		$start   = microtime( true );
+		$memory  = memory_get_usage();
 
 		try {
 			foreach ( $documents->read( $post_ids ) as $document ) {
+				if ( ! $document->is_complete ) {
+					return array( $entries, $document->post_id - 1, false );
+				}
+
 				$entries[] = Entry::of( $document, $tokenizer );
+
+				if ( microtime( true ) - $start >= $this->seconds || memory_get_usage() - $memory >= self::MOST_BYTES ) {
+					return array( $entries, $document->post_id, true );
+				}
 			}
 
-			return $entries;
+			return array( $entries, max( $post_ids ), true );
 		} catch ( Throwable $error ) {
 			if ( count( $post_ids ) === 1 ) {
 				$changes->add_failure( $post_ids[0], $error->getMessage() );
-				return array();
+				return array( array(), $post_ids[0], true );
 			}
 		}
 
 		// One of them failed, and only on its own does it show which.
-		return array_merge( ...array_map( fn ( int $post_id ) => $this->entries( array( $post_id ), $documents, $changes, $tokenizer ), $post_ids ) );
+		$entries = array();
+
+		foreach ( $post_ids as $post_id ) {
+			[ $entry, $last, $is_complete ] = $this->entries( array( $post_id ), $documents, $changes, $tokenizer );
+			array_push( $entries, ...$entry );
+
+			if ( ! $is_complete ) {
+				return array( $entries, $last, false );
+			}
+		}
+
+		return array( $entries, max( $post_ids ), true );
 	}
 }

@@ -95,6 +95,9 @@ final readonly class PostOrder {
 		$id_col  = "{$this->posts}.ID";
 		$date    = "{$this->posts}.post_date";
 
+		// Another plugin's condition may have a percent sign in it, which is no placeholder.
+		[ $where, $extra ] = str_replace( '%', '%%', array( $where, $extra ) );
+
 		for ( $round = 0; $round < 3; $round++ ) {
 			if ( $pairs !== null && count( $pairs ) > 1 ) {
 				// Per-(post_type, post_status) UNION ALL keeps every branch on type_status_date (type=ref, Using index, zero filesort).

@@ -92,6 +92,7 @@ final class OptionIndexStates implements IndexStates {
 			'statuses'   => $generation->blueprint->corpus->statuses,
 			'taxonomies' => $generation->blueprint->corpus->taxonomies,
 			'meta_keys'  => $generation->blueprint->corpus->meta_keys,
+			'influences' => $generation->blueprint->corpus->influences,
 		) : null;
 	}
 
@@ -120,7 +121,7 @@ final class OptionIndexStates implements IndexStates {
 					$stored['layout'] ?? null,
 					$stored['locale'] ?? null,
 					$stored['analysis'] ?? null,
-					new Corpus( $stored['types'] ?? null, $stored['statuses'] ?? null, $stored['taxonomies'] ?? null, $stored['meta_keys'] ?? null ),
+					new Corpus( $stored['types'] ?? null, $stored['statuses'] ?? null, $stored['taxonomies'] ?? null, $stored['meta_keys'] ?? null, $stored['influences'] ?? array() ),
 				),
 				Stage::from( $stored['stage'] ?? '' ),
 			);

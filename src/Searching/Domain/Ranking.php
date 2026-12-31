@@ -90,6 +90,46 @@ final readonly class Ranking {
 	}
 
 	/**
+	 * The same from the other end: the last post first.
+	 *
+	 * @return list<int>
+	 */
+	public function last( int $skipped, ?int $count ): array {
+		$turned = array();
+
+		foreach ( $this->scores as $post_id => $score ) {
+			$turned[ -$post_id ] = -$score;
+		}
+
+		return array_map( fn ( int $post_id ) => -$post_id, ( new self( $turned ) )->best( $skipped, $count ) );
+	}
+
+	/**
+	 * Only the posts after one of them and before another one, where these are given. When such a post is not found any more
+	 * nobody can say what comes after it, so there are none.
+	 */
+	public function between( ?int $after, ?int $before ): self {
+		$highest = $after === null ? INF : $this->scores[ $after ] ?? null;
+		$lowest  = $before === null ? -INF : $this->scores[ $before ] ?? null;
+		$between = array();
+
+		if ( $highest === null || $lowest === null ) {
+			return new self( array() );
+		}
+
+		foreach ( $this->scores as $post_id => $score ) {
+			$is_after  = $score < $highest || ( $score === $highest && $post_id < $after );
+			$is_before = $score > $lowest || ( $score === $lowest && $post_id > $before );
+
+			if ( $is_after && $is_before ) {
+				$between[ $post_id ] = $score;
+			}
+		}
+
+		return new self( $between );
+	}
+
+	/**
 	 * Sorting a hundred thousand posts to show ten takes longer than everything else.
 	 *
 	 * @return array<int, float>

@@ -2,6 +2,7 @@
 
 namespace FastSiteSearch\Indexing\Infrastructure;
 
+use FastSiteSearch\Indexing\Application\Contracts\AddedField;
 use FastSiteSearch\Indexing\Domain\Corpus;
 use FastSiteSearch\Indexing\Domain\Selection;
 
@@ -10,8 +11,12 @@ use FastSiteSearch\Indexing\Domain\Selection;
  */
 final readonly class WordPressCorpus {
 
+	/**
+	 * @param list<string> $influences What decides about the text of posts, besides the fields that other plugins add.
+	 */
 	public function __construct(
 		private Selection $selection,
+		private array $influences = array(),
 	) {}
 
 	/**
@@ -46,7 +51,13 @@ final readonly class WordPressCorpus {
 		 */
 		$meta_keys = (array) apply_filters( 'fast_site_search_meta_keys', array_values( array_unique( array( '_sku', ...$this->selection->meta_keys ) ) ) );
 
-		return new Corpus( self::names( $types ), array_values( get_post_stati( array( 'public' => true ) ) ), self::names( $taxonomies ), self::names( $meta_keys ) );
+		return new Corpus(
+			self::names( $types ),
+			array_values( get_post_stati( array( 'public' => true ) ) ),
+			self::names( $taxonomies ),
+			self::names( $meta_keys ),
+			array( ...$this->influences, ...array_map( fn ( AddedField $field ) => "$field->name:$field->version", AddedFields::all() ) ),
+		);
 	}
 
 	/**

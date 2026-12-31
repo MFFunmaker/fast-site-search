@@ -38,13 +38,8 @@ final readonly class SiteSearch {
 			return false;
 		}
 
-		$types    = $this->index->post_types();
+		$types    = array( ...$this->index->post_types(), ...$this->left_out_types( $query ) );
 		$statuses = $this->index->post_statuses();
-		$wanted   = array_filter( (array) $query->get( 'post_type' ) );
-
-		if ( ! $wanted || in_array( 'any', $wanted, true ) ) {
-			array_push( $types, ...array_values( get_post_types( array( 'exclude_from_search' => false ) ) ) );
-		}
 
 		if ( ! $query->get( 'post_status' ) ) {
 			array_push( $statuses, ...array_values( get_post_stati( array( 'private' => true ) ) ) );
@@ -74,6 +69,28 @@ final readonly class SiteSearch {
 	}
 
 	/**
+	 * @return list<string> The post types that are not in the index, but that a query asks for when it names no type.
+	 */
+	public function left_out_types( WP_Query $query ): array {
+		$wanted = array_filter( (array) $query->get( 'post_type' ) );
+
+		return ! $wanted || in_array( 'any', $wanted, true )
+			? array_values( array_diff( get_post_types( array( 'exclude_from_search' => false ) ), $this->index->post_types() ) )
+			: array();
+	}
+
+	/**
+	 * @return list<int> The posts that only members may read.
+	 */
+	public function members_only(): array {
+		return $this->index->members_only();
+	}
+
+	public function is_members_only( int $post_id ): bool {
+		return $this->index->is_members_only( $post_id );
+	}
+
+	/**
 	 * All posts that a search finds, for WordPress to do with them what the index can't.
 	 *
 	 * @return Ranking|null Null when the search has no words.
@@ -83,29 +100,35 @@ final readonly class SiteSearch {
 	}
 
 	/**
-	 * @param int|null       $count How many posts are on the page; null for all.
-	 * @param PostOrder|null $order Null for the best first.
+	 * @param int|null         $count   How many posts are on the page; null for all.
+	 * @param PostOrder|null   $order   Null for the best first.
+	 * @param GraphQLPage|null $graphql Where the page is, when WPGraphQL asks for it.
 	 *
 	 * @return array{list<int>, int}|null The posts of the page and how many there are on all pages, or null when WordPress
 	 *     has to answer.
 	 */
-	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null ): ?array {
-		$engine = $this->engine( $query, $search );
-		$key    = $this->can_cache( $query, $eligibility, $order )
-			? $this->cache_key( $query, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql() ) )
+	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null, ?GraphQLPage $graphql = null ): ?array {
+		$engine     = $this->engine( $query, $search );
+		$need_total = ! $query->get( 'no_found_rows' );
+		$key        = $this->can_cache( $query, $eligibility, $order )
+			? $this->cache_key( $query, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql, $need_total ) )
 			: null;
-		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
+		$cached     = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
 
 		if ( is_array( $cached ) ) {
 			return $cached;
 		}
 
-		$need_total = ! (bool) $query->get( 'no_found_rows' );
-		$top_k      = $order === null && $count !== null && $skipped + $count <= 500 ? $skipped + $count + 20 : null;
-		$ranking    = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $top_k, $need_total );
+		$is_cut  = $graphql && ! $order && ! $graphql->is_first();
+		$top_k   = $order === null && ! $is_cut && $count !== null && $skipped + $count <= 500 ? $skipped + $count + 20 : null;
+		$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $top_k, $need_total );
 
 		if ( ! $ranking ) {
 			return null;
+		}
+
+		if ( $is_cut ) {
+			$ranking = $ranking->between( $graphql->after, $graphql->before );
 		}
 
 		$total     = $ranking->total();
@@ -128,7 +151,11 @@ final readonly class SiteSearch {
 				$top_k = null;
 			}
 
-			$next = $order ? $order->slice( $ranking->posts(), $skipped, $needed ) : $ranking->best( $skipped, $needed );
+			$next = match ( true ) {
+				$order !== null                       => $order->slice( $ranking->posts(), $skipped, $needed ),
+				$graphql && $graphql->is_from_the_end => $ranking->last( $skipped, $needed ),
+				default                               => $ranking->best( $skipped, $needed ),
+			};
 
 			if ( $next === null ) {
 				return null;
