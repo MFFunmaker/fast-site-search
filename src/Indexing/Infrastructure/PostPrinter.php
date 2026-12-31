@@ -65,8 +65,8 @@ final class PostPrinter {
 		'numpages',
 	);
 
-	/** The parts of what setlocale() sets that every server has. */
-	private const array REGION = array( LC_COLLATE, LC_CTYPE, LC_MONETARY, LC_NUMERIC, LC_TIME );
+	/** What setlocale() sets: all of it, and then the parts that every server has. */
+	private const array REGION = array( LC_ALL, LC_COLLATE, LC_CTYPE, LC_MONETARY, LC_NUMERIC, LC_TIME );
 
 	/** They only make styles for blocks. That takes WordPress longer than the text, and it would keep those of all posts. */
 	private const array STYLES = array(
@@ -295,7 +295,12 @@ final class PostPrinter {
 			}
 
 			if ( self::region() !== $region ) {
-				array_map( setlocale( ... ), self::REGION, $region );
+				foreach ( array_combine( self::REGION, $region ) as $part => $name ) {
+					// PHP takes no longer names. That can only be the one for all, where the parts differ, and they come after it.
+					if ( strlen( $name ) < 255 ) {
+						setlocale( $part, $name );
+					}
+				}
 			}
 
 			// With another encoding the index would read no letters but those from a to z.
