@@ -69,11 +69,10 @@ final readonly class CountPosts {
 
 		$posts = array();
 
-		foreach ( $forms as $form ) {
-			foreach ( $this->occurrences->of( $form->text ) as $list ) {
-				for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-					$posts[ $list[ $i ] ] = true;
-				}
+		foreach ( $this->occurrences->of( array_column( $forms, 'text' ) ) as [ $post_id, $steps ] ) {
+			foreach ( $steps as $step ) {
+				$post_id          += $step;
+				$posts[ $post_id ] = true;
 			}
 		}
 

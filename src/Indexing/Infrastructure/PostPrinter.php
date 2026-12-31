@@ -675,10 +675,10 @@ final class PostPrinter {
 	}
 
 	private static function set_limits( string $display_errors, int $seconds ): void {
-		ini_set( 'display_errors', $display_errors ); // phpcs:ignore WordPress.PHP.IniSet.display_errors_Disallowed -- Only while a post is printed.
+		ini_set( 'display_errors', $display_errors ); // phpcs:ignore WordPress.PHP.IniSet.display_errors_Disallowed, Squiz.PHP.DiscouragedFunctions.Discouraged, PluginCheck.CodeAnalysis.PHPErrorReporting.IniDirectiveDisplay_errors -- Only while a post is printed.
 
 		if ( function_exists( 'set_time_limit' ) ) {
-			set_time_limit( $seconds );
+			set_time_limit( $seconds ); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- The same.
 		}
 	}
 }

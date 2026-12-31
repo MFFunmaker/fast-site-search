@@ -50,29 +50,6 @@ final readonly class Engine {
 	}
 
 	/**
-	 * Sound upper bound on value() for any occurrence in a field whose block has at most $max_frequency occurrences and
-	 * $max_density (frequency / length). Holds for all live field weights and average lengths without reindexing.
-	 */
-	public function max_value( string $field, float $average_length, int $max_frequency, float $max_density ): float {
-		$weight = $this->weight( $field );
-
-		if ( $weight <= 0.0 || $max_frequency <= 0 ) {
-			return 0.0;
-		}
-
-		$correction = self::LENGTH_CORRECTIONS[ $field ] ?? self::LENGTH_CORRECTION;
-		$by_freq    = $max_frequency / ( 1.0 - $correction );
-
-		if ( ! is_finite( $max_density ) ) {
-			return $weight * $by_freq;
-		}
-
-		$by_density = ( max( 1.0, $average_length ) / $correction ) * $max_density;
-
-		return $weight * min( $by_freq, $by_density );
-	}
-
-	/**
 	 * How much of a word there is in a field, corrected for the field's length. This is all of an occurrence's worth that
 	 * doesn't depend on what the field is worth.
 	 */

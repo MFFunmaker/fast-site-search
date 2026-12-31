@@ -11,7 +11,7 @@ use FastSiteSearch\Shared\Infrastructure\Database;
 final readonly class Tables {
 
 	/** Names this way to store an index. One that was stored in another way can't be read, and has to be made again. */
-	public const string LAYOUT = '6';
+	public const string LAYOUT = '8';
 
 	/** Every table of this plugin has this in its name, after the site's prefix. */
 	private const string PREFIX = 'fast_site_search_';
@@ -63,7 +63,7 @@ final readonly class Tables {
 			: 'PRIMARY KEY (term), UNIQUE KEY id (id), KEY stem (stem, posts, id), KEY prefix_posts (prefix, posts, term, id)';
 		$tables     = array(
 			$this->terms    => "id INT UNSIGNED NOT NULL, term $word, stem $word, prefix VARCHAR(2) NOT NULL, posts INT UNSIGNED NOT NULL, $terms_keys",
-			$this->postings => "term_id INT UNSIGNED NOT NULL, first_post $post_id, summary VARBINARY(1800) NOT NULL, postings BLOB NOT NULL, PRIMARY KEY (term_id, first_post)",
+			$this->postings => "term_id INT UNSIGNED NOT NULL, first_post $post_id, postings BLOB NOT NULL, PRIMARY KEY (term_id, first_post)",
 			$this->nearby   => 'place INT UNSIGNED NOT NULL, entries MEDIUMBLOB NOT NULL, PRIMARY KEY (place)',
 			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(16) NOT NULL, lengths BLOB NOT NULL, terms MEDIUMBLOB NOT NULL, members_only TINYINT UNSIGNED NOT NULL, PRIMARY KEY (post_id), KEY members_only (members_only)",
 			$this->fields   => 'id SMALLINT UNSIGNED NOT NULL, name VARCHAR(300) NOT NULL, posts INT UNSIGNED NOT NULL, length BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id)',

@@ -356,7 +356,7 @@ final class SearchReplacement {
 	}
 
 	private static function has_balanced_parens( string $sql ): bool {
-		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/", '', $sql );
+		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]++|\\\\.|'')*+'/", '', $sql );
 		$depth   = 0;
 
 		for ( $i = 0, $end = strlen( $cleaned ); $i < $end; $i++ ) {
@@ -382,7 +382,10 @@ final class SearchReplacement {
 			return array( 0, null );
 		}
 
-		return preg_match( '/^\s*LIMIT\s+(?:(\d+)\s*,\s*)?(\d+)\s*$/i', $sql, $found ) ? array( (int) $found[1], (int) $found[2] ) : null;
+		// More than any site has posts, but few enough to add something to them.
+		$number = fn ( string $digits ) => min( (int) $digits, PHP_INT_MAX >> 2 );
+
+		return preg_match( '/^\s*LIMIT\s+(?:(\d+)\s*,\s*)?(\d+)\s*$/i', $sql, $found ) ? array( $number( $found[1] ), $number( $found[2] ) ) : null;
 	}
 
 	/**

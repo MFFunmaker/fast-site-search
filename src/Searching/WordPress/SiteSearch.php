@@ -18,6 +18,9 @@ use WP_Query;
  */
 final readonly class SiteSearch {
 
+	/** So many posts more than the page has are ranked, in case that some have been deleted or hidden a moment ago. */
+	private const int SPARE = 20;
+
 	public function __construct(
 		private IndexReader $index,
 		private SearchPosts $search_posts,
@@ -108,20 +111,20 @@ final readonly class SiteSearch {
 	 *     has to answer.
 	 */
 	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null, ?GraphQLPage $graphql = null ): ?array {
-		$engine     = $this->engine( $query, $search );
-		$need_total = ! $query->get( 'no_found_rows' );
-		$key        = $this->can_cache( $query, $eligibility, $order )
-			? $this->cache_key( $query, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql, $need_total ) )
+		$engine = $this->engine( $query, $search );
+		$key    = $this->can_cache( $query, $eligibility, $order )
+			? $this->cache_key( $query, $eligibility->version( $order?->sql() ?? '' ), array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
 			: null;
-		$cached     = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
+		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
 
-		if ( is_array( $cached ) ) {
+		// Somebody may have hidden one of these posts while this plugin was not there to notice.
+		if ( is_array( $cached ) && $eligibility->among( $cached[0] ) === $cached[0] ) {
 			return $cached;
 		}
 
 		$is_cut  = $graphql && ! $order && ! $graphql->is_first();
-		$top_k   = $order === null && ! $is_cut && $count !== null && $skipped + $count <= 500 ? $skipped + $count + 20 : null;
-		$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $top_k, $need_total );
+		$most    = $order || $is_cut || $count === null ? null : $skipped + $count + self::SPARE;
+		$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, $order ? Breadth::OTHER_ORDER : Breadth::BEST_FIRST, $most );
 
 		if ( ! $ranking ) {
 			return null;
@@ -140,15 +143,15 @@ final readonly class SiteSearch {
 		do {
 			$needed = $count === null ? null : $count - count( $page );
 
-			// If deleted-post backfill ever outruns the top-K buffer, re-rank without truncation once.
-			if ( $top_k !== null && $order === null && $needed !== null && $skipped + $needed > $ranking->kept() && $ranking->kept() >= $top_k ) {
+			// So many posts are gone that even the spare ones are not enough.
+			if ( $most !== null && $needed !== null && $skipped + $needed > $ranking->kept() && $ranking->kept() >= $most ) {
 				$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, Breadth::BEST_FIRST );
 
 				if ( ! $ranking ) {
 					return null;
 				}
 
-				$top_k = null;
+				$most = null;
 			}
 
 			$next = match ( true ) {
@@ -216,7 +219,7 @@ final readonly class SiteSearch {
 		global $wpdb;
 
 		$allowed   = array( $wpdb->posts, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms );
-		$can_cache = $eligibility->uses_only_tables( $allowed );
+		$can_cache = $eligibility->uses_only_tables( $allowed, $order?->sql() ?? '' );
 
 		/**
 		 * Filters whether Fast Site Search caches the page of results for a search query.
@@ -228,12 +231,12 @@ final readonly class SiteSearch {
 	}
 
 	/**
-	 * Keyed by Fast Site Search's own searchable-post salt (immune to orders/revisions/drafts) plus index & terms salts.
 	 * Works in both persistent object caches and WordPress's intra-request memory cache.
 	 *
+	 * @param string       $version See QueryEligibility.
 	 * @param array<mixed> $request Scalar request fingerprint.
 	 */
-	private function cache_key( WP_Query $query, array $request ): ?string {
+	private function cache_key( WP_Query $query, string $version, array $request ): ?string {
 		if ( ! $query->get( 'cache_results' ) || ! function_exists( 'wp_cache_get' ) || ! function_exists( 'wp_cache_get_last_changed' ) ) {
 			return null;
 		}
@@ -241,6 +244,6 @@ final readonly class SiteSearch {
 		// WordPress writes "%" in another way in every request.
 		$request = $GLOBALS['wpdb']->remove_placeholder_escape( (string) wp_json_encode( $request ) );
 
-		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . Cache::results_version() . ':' . wp_cache_get_last_changed( 'terms' );
+		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . $version;
 	}
 }

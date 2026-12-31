@@ -37,8 +37,11 @@ final readonly class ChangeNotes {
 	/**
 	 * @param list<int> $post_ids Any posts, also of kinds that are not indexed.
 	 * @param int|null  $revision The time, if it is not given.
+	 *
+	 * @return bool Whether searches find any of them, or did.
 	 */
-	public function posts( array $post_ids, ?int $revision = null ): void {
+	public function posts( array $post_ids, ?int $revision = null ): bool {
+		$are_found  = false;
 		$revision ??= time();
 		$this->printing->try_again( $post_ids );
 		$state = $this->states->latest();
@@ -64,6 +67,7 @@ final readonly class ChangeNotes {
 				);
 
 				if ( $matched ) {
+					$are_found = true;
 					$this->note( $state->live(), 'VALUES ' . Database::marks( $matched, "(%d,$revision)" ), $matched );
 				}
 			}
@@ -73,6 +77,8 @@ final readonly class ChangeNotes {
 				$this->note( $state->next(), 'VALUES ' . Database::marks( $chunk, "(%d,$revision)" ), $chunk );
 			}
 		}
+
+		return $are_found;
 	}
 
 	/**

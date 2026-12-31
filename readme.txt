@@ -20,7 +20,7 @@ WordPress looks through every post for the exact letters that a visitor typed. P
 * **The last word may be unfinished**, so "remi" finds "remington".
 * **More is searched:** categories, tags and other public taxonomies, excerpts, authors' names and product codes (SKUs), besides titles and texts.
 * **What people read counts, not how it is stored.** The text of synced patterns, of tables made with TablePress and of other blocks and shortcodes is found too. What a block or shortcode keeps from visitors is not.
-* **It stays fast on large sites.** With 171,332 posts on a desktop computer, a search for a usual word took about 3 milliseconds and one for a whole question about 44. WordPress itself took more than a second.
+* **It stays fast on large sites.** With 171,332 posts on a desktop computer, a search for a usual word took about 3 milliseconds and one for a whole question about 32. WordPress itself took more than a second.
 
 It works as soon as it is active. Your theme's search form, results page and filters go on working, because the plugin answers WordPress's own searches. If something is ever wrong with the index, WordPress answers instead.
 
@@ -50,7 +50,7 @@ Of a post that only members may read, visitors and members find what everybody s
 These filters change what is indexed. A new index is made after a change, while the old one goes on answering:
 
 * `fast_site_search_post_types`, `fast_site_search_taxonomies` and `fast_site_search_meta_keys`: which are indexed. They have the last word over the settings page.
-* `fast_site_search_stemmer`: how the forms of a word are recognized, for languages other than English.
+* `fast_site_search_stemmer`: how the forms of a word are recognized, for languages other than English. After a change of this one WordPress answers until the new index is ready.
 * `fast_site_search_added_fields`: the fields that your plugin adds, with the name and the usual weight that the settings page shows for them.
 * `fast_site_search_prints`: whether the index has what a block or a shortcode shows, by its name.
 
@@ -96,7 +96,7 @@ It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5
 
 = How large is the index? =
 
-It depends on your texts. 171,332 scientific abstracts take about 420 MB. It is kept in tables of its own, whose names begin with your site's prefix and `fast_site_search_`. While a new index is made there are two for a moment.
+It depends on your texts. 171,332 scientific abstracts take about 260 MB. It is kept in tables of its own, whose names begin with your site's prefix and `fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
 
 = What happens when I turn it off or delete it? =
 

@@ -375,11 +375,13 @@ final class Database {
 			return false;
 		}
 
-		// Whoever listens to WordPress's statements shall see these too. WordPress itself always listens, but only to put back the
-		// percent signs that it has hidden, and here it hides none.
+		// Whoever listens to WordPress's statements shall see these too. WordPress itself always listens, once for every connection
+		// that a plugin has, but only to put back the percent signs that it has hidden, and here it hides none.
 		foreach ( $GLOBALS['wp_filter']['query']->callbacks ?? array() as $callbacks ) {
 			foreach ( $callbacks as $callback ) {
-				if ( $callback['function'] !== array( $this->wpdb, 'remove_placeholder_escape' ) ) {
+				$listener = $callback['function'];
+
+				if ( ! is_array( $listener ) || ! $listener[0] instanceof wpdb || $listener[1] !== 'remove_placeholder_escape' ) {
 					return false;
 				}
 			}

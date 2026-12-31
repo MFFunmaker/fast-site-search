@@ -8,59 +8,51 @@ namespace FastSiteSearch\Searching\Domain;
 interface Occurrences {
 
 	/**
+	 * Cuts the posts into parts. Whoever looks at one after the other never needs much memory, however large the site is.
+	 *
+	 * @param list<string> $terms
+	 * @param int          $most  In each part, these terms are about so often at most.
+	 *
+	 * @return non-empty-list<array{int, int}> The lowest and the highest post ID of each part, in rising order. Nearly always
+	 *     one part with all.
+	 */
+	public function parts( array $terms, int $most ): array;
+
+	/**
 	 * Tells which terms will be asked for, so that they can be fetched together.
 	 *
 	 * @param list<string>           $terms
-	 * @param array<int, mixed>|null $only  When given, only occurrences for these post IDs (as keys) are needed.
+	 * @param array<int, mixed>|null $only  The posts that matter, as keys, if not all do.
+	 * @param int                    $first The lowest post ID that matters.
+	 * @param int                    $last  The highest one.
 	 */
-	public function load( array $terms, ?array $only = null ): void;
+	public function load( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): void;
 
 	/**
-	 * All occurrences of a term. There may be hundreds of thousands, so they are not objects but lists of numbers: a post
-	 * ID, the code of the occurrence, the next post ID and so on.
+	 * All occurrences of some terms. There may be hundreds of thousands, so they are not objects but lists of numbers. A term
+	 * has one list or more, and this goes through one of them:
 	 *
-	 * @param array<int, mixed>|null $only When given, the adapter may omit occurrences outside these post IDs (as keys).
+	 *     [ $post_id, $steps, $numbers, $codes ] = $list;
 	 *
-	 * @return iterable<array<int, int>> Each list starts at key 1.
+	 *     foreach ( $steps as $i => $step ) {
+	 *         $post_id += $step;
+	 *         $code     = $codes[ $numbers[ $i ] ];
+	 *     }
+	 *
+	 * @param list<string>           $terms
+	 * @param array<int, mixed>|null $only  The posts that matter, as keys, if not all do. The lists may have others as well.
+	 * @param int                    $first The lowest post ID that matters.
+	 * @param int                    $last  The highest one.
+	 *
+	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> By term, one term after the
+	 *     other as they are given.
 	 */
-	public function of( string $term, ?array $only = null ): iterable;
+	public function of( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable;
 
 	/**
-	 * Lets the adapter free occurrences that will not be needed again in this ranking.
-	 *
-	 * @param list<string> $terms Empty to free all.
+	 * Tells that nothing will be asked for again soon, so that it can be forgotten.
 	 */
-	public function release( array $terms = array() ): void;
-
-	/**
-	 * Prefetches lightweight block summaries for upper-bound pruning before deciding which posting ranges need to be read.
-	 *
-	 * @param list<string> $terms
-	 */
-	public function load_summaries( array $terms ): void;
-
-	/**
-	 * Batch-fetches any posting bodies overlapping [min_post, max_post] that were deferred by load_summaries().
-	 *
-	 * @param list<string> $terms
-	 */
-	public function load_range( array $terms, int $min_post, int $max_post ): void;
-
-	/**
-	 * Uncompressed block summaries for a term, or an empty list when unavailable.
-	 *
-	 * @return list<OccurrenceBlock>
-	 */
-	public function blocks( string $term ): array;
-
-	/**
-	 * Zero-copy SoA runs of a term from blocks that overlap [min_post, max_post]. Each yielded tuple is
-	 * [first_post, count, values] where values[1..count] are post-ID deltas (cumulative from first_post) and
-	 * values[(count+1)..(2*count)] are occurrence codes.
-	 *
-	 * @return iterable<array{int, int, array<int, int>}>
-	 */
-	public function of_range( string $term, int $min_post, int $max_post ): iterable;
+	public function release(): void;
 
 	/**
 	 * What a code stands for. Many occurrences have the same one.

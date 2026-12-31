@@ -38,7 +38,7 @@ final readonly class PreviewSearch {
 	 */
 	public function __invoke( string $search, Engine $tried, Engine $current, Eligibility $allowed, Eligibility $found, int $count, ?array $contend_by = null ): ?Preview {
 		$start        = hrtime( true );
-		$ranking      = ( $this->search_posts )( $search, $tried, $allowed );
+		$ranking      = ( $this->search_posts )( $search, $tried, $allowed, most: max( $count, FindContenders::BEST ) );
 		$best         = $ranking?->best( 0, $count ) ?? array();
 		$milliseconds = ( hrtime( true ) - $start ) / 1e6;
 
@@ -48,7 +48,7 @@ final readonly class PreviewSearch {
 
 		$others   = $contend_by === null ? new Contenders( array(), false ) : ( $this->find_contenders )( $search, $ranking, $tried, $allowed, $contend_by );
 		$posts    = array_values( array_unique( array( ...$best, ...$others->posts ) ) );
-		$before   = array_flip( ( $this->search_posts )( $search, $current, $found )?->best( 0, self::COMPARED ) ?? array() );
+		$before   = array_flip( ( $this->search_posts )( $search, $current, $found, most: self::COMPARED )?->best( 0, self::COMPARED ) ?? array() );
 		$findings = new Findings( $this->occurrences );
 		$evidence = $findings->evidence( $ranking, $posts );
 		$fields   = Findings::fields( $evidence );
