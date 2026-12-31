@@ -7,8 +7,8 @@ use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Domain\Generation;
 use IkesFastSiteSearch\Indexing\Domain\IndexState;
-use IkesFastSiteSearch\Indexing\Domain\Posting;
 use IkesFastSiteSearch\Indexing\Domain\Stage;
+use IkesFastSiteSearch\Indexing\Infrastructure\Posting;
 use IkesFastSiteSearch\Language\Domain\Typos;
 use IkesFastSiteSearch\Searching\Domain\Spelling;
 

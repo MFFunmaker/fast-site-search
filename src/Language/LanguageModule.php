@@ -12,7 +12,10 @@ use IkesFastSiteSearch\Language\Infrastructure\WordPressAccentFolder;
 /**
  * Turns text into terms, the same way for posts and for searches.
  */
-final readonly class LanguageModule {
+final class LanguageModule {
+
+	/** @var array<string, Analysis> Request-local memoized analyses keyed by locale when no stemmer filter is hooked. */
+	private array $analyses = array();
 
 	/**
 	 * The language that the current site is written in. This is the site's setting, and not get_locale(), which plugins
@@ -34,6 +37,12 @@ final readonly class LanguageModule {
 	}
 
 	public function analysis( string $locale ): Analysis {
+		$has_filter = has_filter( 'ikes_fast_site_search_stemmer' );
+
+		if ( ! $has_filter && isset( $this->analyses[ $locale ] ) ) {
+			return $this->analyses[ $locale ];
+		}
+
 		$stemmer = str_starts_with( $locale, 'en' ) ? new EnglishStemmer() : new NoStemmer();
 
 		/**
@@ -42,8 +51,13 @@ final readonly class LanguageModule {
 		 * @param Stemmer $stemmer English has one. Other languages get one that leaves every word as it is.
 		 * @param string  $locale  Such as "en_US".
 		 */
-		$filtered = apply_filters( 'ikes_fast_site_search_stemmer', $stemmer, $locale );
+		$filtered = $has_filter ? apply_filters( 'ikes_fast_site_search_stemmer', $stemmer, $locale ) : $stemmer;
+		$analysis = new Analysis( $locale, new Tokenizer( new WordPressAccentFolder( $locale ), $locale ), $filtered instanceof Stemmer ? $filtered : $stemmer );
 
-		return new Analysis( $locale, new Tokenizer( new WordPressAccentFolder( $locale ), $locale ), $filtered instanceof Stemmer ? $filtered : $stemmer );
+		if ( ! $has_filter ) {
+			$this->analyses[ $locale ] = $analysis;
+		}
+
+		return $analysis;
 	}
 }

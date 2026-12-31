@@ -23,18 +23,21 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 /**
  * Answers searches from the index.
  */
-final readonly class SearchingModule {
+final class SearchingModule {
+
+	/** @var array{object, mixed, string, SiteSearch}|null Memoized request-local SiteSearch for the active index and tuning. */
+	private ?array $cached_site = null;
 
 	public function __construct(
-		private LanguageModule $language,
-		private IndexingModule $indexing,
+		private readonly LanguageModule $language,
+		private readonly IndexingModule $indexing,
 	) {}
 
 	public function boot(): void {
 		$tables = new TablePressSearch();
 
 		$tables->boot();
-		( new SearchReplacement( $this->site( ... ), fn () => new Database( $GLOBALS['wpdb'] ), $tables ) )->boot();
+		( new SearchReplacement( $this->site( ... ), fn () => new Database( $GLOBALS['wpdb'] ), $tables, $this->indexing->has_membership_protection( ... ) ) )->boot();
 	}
 
 	/**
@@ -48,9 +51,27 @@ final readonly class SearchingModule {
 		}
 
 		// A search has to be read by the same rules as the posts were, also right after the site's language has changed.
-		$analysis = $this->language->analysis( $index->locale() );
+		$analysis       = $this->language->analysis( $index->locale() );
+		$saved_tuning   = get_option( OptionTunings::OPTION );
+		$has_addon_hook = has_filter( 'ikes_fast_site_search_added_fields' );
 
-		return new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine( $this->tunings()->current() ) );
+		if (
+			! $has_addon_hook
+			&& $this->cached_site !== null
+			&& $this->cached_site[0] === $index
+			&& $this->cached_site[1] === $saved_tuning
+			&& $this->cached_site[2] === $analysis->signature()
+		) {
+			return $this->cached_site[3];
+		}
+
+		$site = new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine( $this->tunings()->current() ) );
+
+		if ( ! $has_addon_hook ) {
+			$this->cached_site = array( $index, $saved_tuning, $analysis->signature(), $site );
+		}
+
+		return $site;
 	}
 
 	private function tunings(): OptionTunings {

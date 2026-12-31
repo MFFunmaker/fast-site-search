@@ -75,14 +75,16 @@ it( 'answers like the cache that it takes the place of', function () {
 	expect( answers_of( new ForgetfulCache( a_filled_cache() ) ) )->toEqual( answers_of( a_filled_cache() ) );
 } )->skip( fn () => (bool) wp_using_ext_object_cache(), 'Redis counts below zero, and WordPress does not.' );
 
-it( 'keeps everything new to itself', function () {
-	$real = a_filled_cache();
-	answers_of( new ForgetfulCache( $real ) );
+it( 'keeps everything new, deleted, or flushed to itself without touching the real cache', function () {
+	$real  = a_filled_cache();
+	$cache = new ForgetfulCache( $real );
+	answers_of( $cache );
+	$cache->flush_group( 'team' );
+	$cache->flush();
+	$cache->cas( 'token', 'wood', 'Pine' );
+	$cache->append( 'wood', '2' );
 
-	// What was deleted is made again when somebody misses it.
-	$expected = a_filled_cache();
-	$expected->delete_multiple( array( 'gone', 'also gone' ) );
-	expect( $real->cache )->toEqual( $expected->cache );
+	expect( $real->cache )->toEqual( a_filled_cache()->cache );
 } );
 
 it( 'has the other methods of the real one, and its counters by any name', function () {

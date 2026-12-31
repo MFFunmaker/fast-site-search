@@ -61,7 +61,7 @@ final class Lock {
 	public function renew(): void {
 		if ( $this->key === null || ! $this->db->run( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND option_value LIKE %s', array( $this->options, self::value( $this->key ), $this->name, "%-$this->key-%" ) ) ) {
 			$this->key = null;
-			throw new LostLock( 'Fast Site Search: another process has taken over' );
+			throw new LostLock( "Ike's Fast Site Search: another process has taken over" );
 		}
 	}
 

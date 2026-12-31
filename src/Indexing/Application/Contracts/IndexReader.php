@@ -113,8 +113,8 @@ interface IndexReader {
 	 * @param int                    $first The lowest post ID that matters.
 	 * @param int                    $last  The highest one.
 	 *
-	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> By term, one term after the
-	 *     other as they are given.
+	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>|null, array<int, int>}> By term, one term
+	 *     after the other as they are given. A null numbers array means each step index maps directly to the same code index.
 	 */
 	public function occurrences( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable;
 
@@ -127,4 +127,18 @@ interface IndexReader {
 	 * What a code means. The same code always means the same, and there are far fewer codes than occurrences.
 	 */
 	public function occurrence( int $code ): IndexedOccurrence;
+
+	/**
+	 * Computes length-normalized weighted values for a batch of posting codes without allocating per-code objects:
+	 * for each allowed kind and weighted field, weight * frequency / (base + slope * length).
+	 *
+	 * @param list<int>         $codes
+	 * @param array<int, bool>  $allowed_kinds By kind ID.
+	 * @param array<int, float> $field_weight  By field ID (only positive weights).
+	 * @param array<int, float> $field_base    By field ID.
+	 * @param array<int, float> $field_slope   By field ID.
+	 *
+	 * @return array<int, float>
+	 */
+	public function score_codes( array $codes, array $allowed_kinds, array $field_weight, array $field_base, array $field_slope ): array;
 }

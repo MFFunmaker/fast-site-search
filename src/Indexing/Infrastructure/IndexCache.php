@@ -16,20 +16,29 @@ final class IndexCache {
 	/** The blocks of a term are kept in an external object cache up to so many bytes. */
 	public const int MAX_POSTINGS_BYTES = 32_768;
 
+	/** Bounded TTL for optional single-host APCu L1 entries so superseded revisions evict rapidly. */
+	private const int APCU_TTL = 300;
+
 	private readonly string $table_tag;
 	private readonly bool $use_primitives;
+	private readonly bool $use_apcu;
+	private readonly string $persistent_rev;
 	private readonly int $ttl;
 
 	/**
 	 * @param string    $terms_table    The generation's terms table (encodes site prefix + generation number).
 	 * @param bool|null $use_primitives Override external object-cache detection for tests; null uses Cache::using_external().
+	 * @param string    $persistent_rev DB-backed revision token from Catalog::SNAPSHOT_OPTION for safe single-host APCu L1.
 	 */
 	public function __construct(
 		string $terms_table,
 		?bool $use_primitives = null,
+		string $persistent_rev = '',
 	) {
 		$this->table_tag      = substr( md5( $terms_table ), 0, 12 );
 		$this->use_primitives = $use_primitives ?? Cache::using_external();
+		$this->persistent_rev = $persistent_rev;
+		$this->use_apcu       = $use_primitives === null && $persistent_rev !== '' && Cache::apcu_available();
 		$this->ttl            = defined( 'HOUR_IN_SECONDS' ) ? HOUR_IN_SECONDS : 3600;
 	}
 
@@ -151,24 +160,65 @@ final class IndexCache {
 	 * @return list<array{int, string, string, int}>|null
 	 */
 	public function get_beginning( string $beginning, int $limit ): ?array {
-		if ( ! $this->enabled() ) {
-			return null;
+		$found = $this->get_beginnings( array( $beginning ), $limit );
+
+		return $found[ $beginning ] ?? null;
+	}
+
+	/**
+	 * Batched lookup of cached prefix entries by beginning.
+	 *
+	 * @param list<string> $beginnings
+	 *
+	 * @return array<string, list<array{int, string, string, int}>> Only beginnings found in cache.
+	 */
+	public function get_beginnings( array $beginnings, int $limit ): array {
+		if ( ! $this->enabled() || ! $beginnings ) {
+			return array();
 		}
 
-		$cached = wp_cache_get( 'b:' . $this->namespace() . ':' . md5( "$beginning\0$limit" ), Cache::GROUP );
+		$ns   = $this->namespace();
+		$keys = array();
 
-		return is_array( $cached ) ? $cached : null;
+		foreach ( $beginnings as $beginning ) {
+			$keys[ $beginning ] = 'b:' . $ns . ':' . md5( "$beginning\0$limit" );
+		}
+
+		$raw = $this->get_many( array_values( $keys ) );
+		$out = array();
+
+		foreach ( $keys as $beginning => $key ) {
+			if ( isset( $raw[ $key ] ) && is_array( $raw[ $key ] ) ) {
+				$out[ $beginning ] = $raw[ $key ];
+			}
+		}
+
+		return $out;
 	}
 
 	/**
 	 * @param list<array{int, string, string, int}> $rows
 	 */
 	public function set_beginning( string $beginning, int $limit, array $rows ): void {
-		if ( ! $this->enabled() ) {
+		$this->set_beginnings( array( $beginning => $rows ), $limit );
+	}
+
+	/**
+	 * @param array<string, list<array{int, string, string, int}>> $by_beginning
+	 */
+	public function set_beginnings( array $by_beginning, int $limit ): void {
+		if ( ! $this->enabled() || ! $by_beginning ) {
 			return;
 		}
 
-		wp_cache_set( 'b:' . $this->namespace() . ':' . md5( "$beginning\0$limit" ), $rows, Cache::GROUP, $this->ttl );
+		$ns    = $this->namespace();
+		$items = array();
+
+		foreach ( $by_beginning as $beginning => $rows ) {
+			$items[ 'b:' . $ns . ':' . md5( "$beginning\0$limit" ) ] = $rows;
+		}
+
+		$this->set_many( $items );
 	}
 
 	/**
@@ -179,9 +229,10 @@ final class IndexCache {
 			return null;
 		}
 
-		$cached = wp_cache_get( 'n:' . $this->namespace() . ':' . md5( "$term\0$edits" ), Cache::GROUP );
+		$key = 'n:' . $this->namespace() . ':' . md5( "$term\0$edits" );
+		$raw = $this->get_many( array( $key ) );
 
-		return is_array( $cached ) ? $cached : null;
+		return isset( $raw[ $key ] ) && is_array( $raw[ $key ] ) ? $raw[ $key ] : null;
 	}
 
 	/**
@@ -192,7 +243,7 @@ final class IndexCache {
 			return;
 		}
 
-		wp_cache_set( 'n:' . $this->namespace() . ':' . md5( "$term\0$edits" ), $rows, Cache::GROUP, $this->ttl );
+		$this->set_many( array( 'n:' . $this->namespace() . ':' . md5( "$term\0$edits" ) => $rows ) );
 	}
 
 	/**
@@ -249,10 +300,18 @@ final class IndexCache {
 	}
 
 	private function enabled(): bool {
+		if ( $this->use_apcu ) {
+			return true;
+		}
+
 		return $this->use_primitives && function_exists( 'wp_cache_get' ) && function_exists( 'wp_cache_set' );
 	}
 
 	private function namespace(): string {
+		if ( $this->use_apcu ) {
+			return $this->table_tag . ':' . $this->persistent_rev;
+		}
+
 		return $this->table_tag . ':' . Cache::index_version();
 	}
 
@@ -262,6 +321,27 @@ final class IndexCache {
 	 * @return array<string, mixed>
 	 */
 	private function get_many( array $keys ): array {
+		if ( $this->use_apcu ) {
+			$apcu_map = array();
+
+			foreach ( $keys as $key ) {
+				$apcu_map[ 'ifss:' . $key ] = $key;
+			}
+
+			$fetched = apcu_fetch( array_keys( $apcu_map ) );
+			$out     = array();
+
+			if ( is_array( $fetched ) ) {
+				foreach ( $fetched as $apcu_key => $value ) {
+					if ( isset( $apcu_map[ $apcu_key ] ) ) {
+						$out[ $apcu_map[ $apcu_key ] ] = $value;
+					}
+				}
+			}
+
+			return $out;
+		}
+
 		if ( function_exists( 'wp_cache_get_multiple' ) ) {
 			return wp_cache_get_multiple( $keys, Cache::GROUP );
 		}
@@ -279,6 +359,18 @@ final class IndexCache {
 	 * @param array<string, mixed> $items
 	 */
 	private function set_many( array $items ): void {
+		if ( $this->use_apcu ) {
+			$apcu_items = array();
+
+			foreach ( $items as $key => $value ) {
+				$apcu_items[ 'ifss:' . $key ] = $value;
+			}
+
+			apcu_store( $apcu_items, null, self::APCU_TTL );
+
+			return;
+		}
+
 		if ( function_exists( 'wp_cache_set_multiple' ) ) {
 			wp_cache_set_multiple( $items, Cache::GROUP, $this->ttl );
 

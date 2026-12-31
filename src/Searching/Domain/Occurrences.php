@@ -44,10 +44,26 @@ interface Occurrences {
 	 * @param int                    $first The lowest post ID that matters.
 	 * @param int                    $last  The highest one.
 	 *
-	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> By term, one term after the
-	 *     other as they are given.
+	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>|null, array<int, int>}> By term, one term
+	 *     after the other as they are given. Null numbers means each step index maps directly to the same code index.
 	 */
 	public function of( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable;
+
+	/**
+	 * Evaluates a batch of occurrence codes for the given engine and eligibility without per-code object overhead.
+	 *
+	 * @param list<int> $codes
+	 *
+	 * @return array<int, float> Worth by code.
+	 */
+	public function evaluate_codes( array $codes, Engine $engine, Eligibility $eligibility ): array;
+
+	/**
+	 * Counts distinct posts that contain at least one of the given terms, without exposing posting encoding to callers.
+	 *
+	 * @param list<string> $terms
+	 */
+	public function count_posts( array $terms ): int;
 
 	/**
 	 * Tells that nothing will be asked for again soon, so that it can be forgotten.

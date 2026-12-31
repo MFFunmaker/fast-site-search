@@ -60,7 +60,7 @@ final class OptionIndexStates implements IndexStates {
 		wp_cache_delete_multiple( array( 'alloptions', 'notoptions', self::OPTION ), 'options' );
 
 		if ( ! $saved ) {
-			throw new DatabaseError( 'Fast Site Search: another process has changed the state of the index' );
+			throw new DatabaseError( "Ike's Fast Site Search: another process has changed the state of the index" );
 		}
 
 		$this->stored = $new;

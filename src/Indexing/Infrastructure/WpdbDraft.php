@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 use IkesFastSiteSearch\Indexing\Domain\Draft;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Language\Domain\Stemmer;
@@ -101,7 +102,7 @@ final class WpdbDraft implements Draft {
 				if ( $this->postings ) {
 					$cuts = $this->cuts() ?? $this->cut( max( 1.0, $expected / count( $this->rows ) ) );
 
-					$this->write( $this->by_slice( $this->postings, $cuts ), $this->rows[0][0] );
+					$this->write( $this->by_slice( $this->postings, $cuts ), $this->rows[0][0], true );
 				}
 
 				if ( $this->rows ) {
@@ -132,6 +133,7 @@ final class WpdbDraft implements Draft {
 		if ( $slice === null ) {
 			$this->db->run( 'TRUNCATE TABLE %i', array( $this->tables->drafts ) );
 			$this->tables->finish_indexes();
+			( new Catalog( $this->db, $this->tables ) )->save_snapshot();
 			Cache::bump_index();
 
 			return false;
@@ -219,11 +221,22 @@ final class WpdbDraft implements Draft {
 	}
 
 	/**
-	 * @param iterable<array{int, string}> $pieces Of content, by slice.
-	 * @param int                          $source Goes up from one write to the next, for the same slice.
+	 * @param iterable<array{int, string}> $pieces   Of content, by slice.
+	 * @param int                          $source   Goes up from one write to the next, for the same slice.
+	 * @param bool                         $compress Prefix chunks with '1' (deflated) or '0' (raw) to cut draft table I/O.
 	 */
-	private function write( iterable $pieces, int $source ): void {
-		$rows = function () use ( $pieces, $source ) {
+	private function write( iterable $pieces, int $source, bool $compress = false ): void {
+		$encode = static function ( string $blob ) use ( $compress ): string {
+			if ( ! $compress ) {
+				return $blob;
+			}
+
+			$deflated = function_exists( 'gzdeflate' ) ? gzdeflate( $blob, 1 ) : false;
+
+			return $deflated !== false ? "1$deflated" : "0$blob";
+		};
+
+		$rows = function () use ( $pieces, $source, $encode ) {
 			$contents = array();
 			$parts    = array();
 
@@ -232,7 +245,7 @@ final class WpdbDraft implements Draft {
 
 				if ( strlen( $contents[ $slice ] ) >= self::ROW ) {
 					$parts[ $slice ] = ( $parts[ $slice ] ?? 0 ) + 1;
-					yield array( $slice, $source, $parts[ $slice ], $contents[ $slice ] );
+					yield array( $slice, $source, $parts[ $slice ], $encode( $contents[ $slice ] ) );
 					unset( $contents[ $slice ] );
 				}
 			}
@@ -240,7 +253,7 @@ final class WpdbDraft implements Draft {
 			ksort( $contents );
 
 			foreach ( $contents as $slice => $content ) {
-				yield array( $slice, $source, 1 + ( $parts[ $slice ] ?? 0 ), $content );
+				yield array( $slice, $source, 1 + ( $parts[ $slice ] ?? 0 ), $encode( $content ) );
 			}
 		};
 
@@ -253,14 +266,46 @@ final class WpdbDraft implements Draft {
 	private function finish_terms( int $slice, array $contents ): void {
 		$postings = array();
 
-		foreach ( $contents as $i => $content ) {
-			for ( $at = 0, $end = strlen( $content ); $at < $end; ) {
-				$sizes = unpack( 'vterm/Vpostings', $content, $at );
-				$term  = substr( $content, $at + 6, $sizes['term'] );
-				$at   += 6 + $sizes['term'];
+		foreach ( $contents as $i => $raw ) {
+			if ( $raw === '' ) {
+				unset( $contents[ $i ] );
+				continue;
+			}
 
-				$postings[ $term ] = ( $postings[ $term ] ?? '' ) . substr( $content, $at, $sizes['postings'] );
-				$at               += $sizes['postings'];
+			if ( $raw[0] === '1' ) {
+				if ( ! function_exists( 'gzinflate' ) ) {
+					throw new DamagedIndex( 'This server needs the PHP extension "zlib" to read compressed draft slices.' );
+				}
+
+				$content = @gzinflate( substr( $raw, 1 ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Checked immediately below.
+
+				if ( $content === false ) {
+					throw new DamagedIndex( 'A draft slice of the index is damaged.' );
+				}
+			} elseif ( $raw[0] === '0' ) {
+				$content = substr( $raw, 1 );
+			} else {
+				throw new DamagedIndex( 'A draft slice of the index is damaged.' );
+			}
+
+			for ( $at = 0, $end = strlen( $content ); $at < $end; ) {
+				if ( $at + 6 > $end ) {
+					throw new DamagedIndex( 'A draft slice of the index is truncated.' );
+				}
+
+				$sizes        = unpack( 'vterm/Vpostings', $content, $at );
+				$term_len     = (int) ( $sizes['term'] ?? 0 );
+				$postings_len = (int) ( $sizes['postings'] ?? 0 );
+
+				if ( $term_len <= 0 || $postings_len <= 0 || $postings_len % PackedEntry::BYTES !== 0 || $at + 6 + $term_len + $postings_len > $end ) {
+					throw new DamagedIndex( 'A draft slice of the index is damaged.' );
+				}
+
+				$term = substr( $content, $at + 6, $term_len );
+				$at  += 6 + $term_len;
+
+				$postings[ $term ] = ( $postings[ $term ] ?? '' ) . substr( $content, $at, $postings_len );
+				$at               += $postings_len;
 			}
 
 			unset( $contents[ $i ] );
@@ -313,31 +358,26 @@ final class WpdbDraft implements Draft {
 	}
 
 	/**
+	 * Accumulates 4-byte encoded (term_id, length) records directly into flat binary strings per bucket. Every
+	 * (place, packed) pair emitted by finish_terms() is unique because NearbyWords::places() deduplicates buckets per term
+	 * and each term receives a distinct monotonic term_id.
+	 *
 	 * @param list<string> $contents
 	 */
 	private function finish_places( array $contents ): void {
 		$places = array();
 
 		foreach ( $contents as $i => $content ) {
-			if ( $content !== '' ) {
-				$ints = unpack( 'V*', $content );
-
-				for ( $at = 1, $end = count( $ints ); $at < $end; $at += 2 ) {
-					$places[ $ints[ $at ] ][ $ints[ $at + 1 ] ] = true;
-				}
+			for ( $at = 0, $end = strlen( $content ); $at + 8 <= $end; $at += 8 ) {
+				$place            = unpack( 'V', $content, $at )[1];
+				$places[ $place ] = ( $places[ $place ] ?? '' ) . substr( $content, $at + 4, 4 );
 			}
 
 			unset( $contents[ $i ] );
 		}
 
 		ksort( $places, SORT_NUMERIC );
-		$packed = array();
-
-		foreach ( $places as $place => $entries ) {
-			$packed[ $place ] = pack( 'V*', ...array_keys( $entries ) );
-		}
-
-		( new NearbyWords( $this->db, $this->tables->nearby ) )->add( $packed );
+		( new NearbyWords( $this->db, $this->tables->nearby ) )->add( $places );
 	}
 
 	private static function count_posts( string $postings ): int {

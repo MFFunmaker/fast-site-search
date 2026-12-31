@@ -180,16 +180,28 @@ final readonly class KeepIndex {
 		$expected  = $documents->count();
 		$last      = $draft->last_post();
 		$saved     = microtime( true );
+		$batch     = $this->batch;
+		$floor     = min( 10, $this->batch );
 
 		while ( true ) {
-			$post_ids = $documents->after( $last, $this->batch );
+			$post_ids = $documents->after( $last, $batch );
 
 			if ( ! $post_ids ) {
 				$draft->save( $expected, $last );
 				return true;
 			}
 
+			$batch_start                      = microtime( true );
 			[ $entries, $last, $is_complete ] = $this->entries( $post_ids, $documents, $changes, $tokenizer );
+			$batch_elapsed                    = microtime( true ) - $batch_start;
+			$processed                        = count( $entries );
+
+			if ( $last < max( $post_ids ) ) {
+				// Adapt down to recent throughput so slow-printing posts do not prefetch and discard hundreds of unused rows.
+				$batch = max( $floor, min( $this->batch, $processed ) );
+			} elseif ( $batch < $this->batch && $batch_elapsed < $this->seconds * 0.5 ) {
+				$batch = min( $this->batch, $batch * 2 );
+			}
 
 			foreach ( $entries as $entry ) {
 				try {

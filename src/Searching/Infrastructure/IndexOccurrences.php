@@ -5,6 +5,8 @@ namespace IkesFastSiteSearch\Searching\Infrastructure;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedKind;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
 use IkesFastSiteSearch\Searching\Domain\Occurrence;
 use IkesFastSiteSearch\Searching\Domain\Occurrences;
 
@@ -22,6 +24,9 @@ final class IndexOccurrences implements Occurrences {
 	/** @var array<int, Occurrence> */
 	private array $meanings = array();
 
+	/** @var array{Engine, Eligibility, array<int, bool>, array<int, float>, array<int, float>, array<int, float>}|null */
+	private ?array $compiled = null;
+
 	public function __construct(
 		private readonly IndexReader $index,
 	) {}
@@ -38,7 +43,58 @@ final class IndexOccurrences implements Occurrences {
 		return $this->index->occurrences( $terms, $only, $first, $last );
 	}
 
+	public function count_posts( array $terms ): int {
+		$posts = array();
+
+		foreach ( $this->index->occurrences( $terms ) as [ $post_id, $steps ] ) {
+			foreach ( $steps as $step ) {
+				$post_id          += $step;
+				$posts[ $post_id ] = true;
+			}
+		}
+
+		return count( $posts );
+	}
+
+	public function evaluate_codes( array $codes, Engine $engine, Eligibility $eligibility ): array {
+		if ( ! $codes ) {
+			return array();
+		}
+
+		if ( $this->compiled === null || $this->compiled[0] !== $engine || $this->compiled[1] !== $eligibility ) {
+			$this->kinds  ??= $this->index->kinds();
+			$this->fields ??= $this->index->fields();
+			$allowed_kinds = array();
+
+			foreach ( $this->kinds as $id => $kind ) {
+				if ( $eligibility->allows( $kind->type, $kind->status ) ) {
+					$allowed_kinds[ $id ] = true;
+				}
+			}
+
+			$field_weight = array();
+			$field_base   = array();
+			$field_slope  = array();
+
+			foreach ( $this->fields as $id => $field ) {
+				$weight = $engine->weight( $field->name );
+
+				if ( $weight > 0.0 ) {
+					$b                   = $engine->length_correction( $field->name );
+					$field_weight[ $id ] = $weight;
+					$field_base[ $id ]   = 1.0 - $b;
+					$field_slope[ $id ]  = $b / max( 1.0, $field->average_length );
+				}
+			}
+
+			$this->compiled = array( $engine, $eligibility, $allowed_kinds, $field_weight, $field_base, $field_slope );
+		}
+
+		return $this->index->score_codes( $codes, $this->compiled[2], $this->compiled[3], $this->compiled[4], $this->compiled[5] );
+	}
+
 	public function release(): void {
+		$this->compiled = null;
 		$this->index->release();
 	}
 

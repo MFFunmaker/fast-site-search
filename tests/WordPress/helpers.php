@@ -57,7 +57,10 @@ function take_plugin_away(): void {
 	foreach ( $GLOBALS['wp_filter'] as $hook => $listeners ) {
 		foreach ( $listeners->callbacks as $priority => $callbacks ) {
 			foreach ( array_column( $callbacks, 'function' ) as $callback ) {
-				if ( $callback instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback ) )->getClosureScopeClass()?->getName(), 'IkesFastSiteSearch\\' ) ) {
+				if (
+					( $callback instanceof Closure && str_starts_with( (string) ( new ReflectionFunction( $callback ) )->getClosureScopeClass()?->getName(), 'IkesFastSiteSearch\\' ) )
+					|| ( is_array( $callback ) && isset( $callback[0] ) && is_object( $callback[0] ) && str_starts_with( get_class( $callback[0] ), 'IkesFastSiteSearch\\' ) )
+				) {
 					remove_filter( $hook, $callback, $priority );
 				}
 			}

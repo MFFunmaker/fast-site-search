@@ -118,7 +118,15 @@ final class UsedNames {
 		$is_declared = $this->is_declaration( $i );
 		$is_argument = $this->is( $i + 1, ':' ) && ( $this->is( $i - 1, '(' ) || $this->is( $i - 1, ',' ) );
 
-		if ( $is_member || $is_declared || $is_argument || in_array( strtolower( $word ), self::RESERVED, true ) ) {
+		if ( $is_member ) {
+			if ( $this->tokens[ $i - 1 ]->is( T_DOUBLE_COLON ) && strtolower( $word ) === 'fromcallable' && $this->is( $i + 1, '(' ) ) {
+				$this->read_called_names( $i + 2 );
+			}
+
+			return;
+		}
+
+		if ( $is_declared || $is_argument || in_array( strtolower( $word ), self::RESERVED, true ) ) {
 			return;
 		}
 

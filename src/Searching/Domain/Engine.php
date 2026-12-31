@@ -50,6 +50,13 @@ final readonly class Engine {
 	}
 
 	/**
+	 * How much a long field is held against its post (BM25F b_f parameter).
+	 */
+	public function length_correction( string $field ): float {
+		return self::LENGTH_CORRECTIONS[ $field ] ?? self::LENGTH_CORRECTION;
+	}
+
+	/**
 	 * How much of a word there is in a field, corrected for the field's length. This is all of an occurrence's worth that
 	 * doesn't depend on what the field is worth.
 	 */

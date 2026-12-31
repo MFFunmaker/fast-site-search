@@ -10,14 +10,14 @@ use wpdb;
  * A plugin that keeps posts for members. Its own function decides which. But most of these functions need several queries
  * for a post, so first one query finds the posts that can have a rule at all.
  */
-abstract readonly class MembershipPlugin {
+abstract class MembershipPlugin {
 
 	/** Each statement that changes a rule has one of these words in it. They are names of custom fields, options and tables. */
 	public const array RULES = array();
 
 	final public function __construct(
-		protected Database $db,
-		protected wpdb $wpdb,
+		protected readonly Database $db,
+		protected readonly wpdb $wpdb,
 	) {}
 
 	/**

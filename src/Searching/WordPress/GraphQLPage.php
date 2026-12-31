@@ -2,6 +2,9 @@
 
 namespace IkesFastSiteSearch\Searching\WordPress;
 
+use Closure;
+use Throwable;
+use WP_Post;
 use WP_Query;
 use WPGraphQL\Data\Cursor\PostObjectCursor;
 
@@ -71,5 +74,36 @@ final readonly class GraphQLPage {
 		$others = explode( $this->condition, $conditions );
 
 		return count( $others ) === 2 ? implode( ' ', $others ) : null;
+	}
+
+	/**
+	 * When WPGraphQL works out a page, it only gets to see the title of a post that only members may read.
+	 *
+	 * @param mixed                  $post Null, unless another plugin has chosen one.
+	 * @param Closure(): ?SiteSearch $site
+	 * @param Closure(): bool|null   $has_membership_protection
+	 */
+	public static function hide_text( mixed $post, int $post_id, PostObjectCursor $cursor, Closure $site, ?Closure $has_membership_protection ): mixed {
+		if ( (int) $cursor->get_query_var( 'search_terms_count' ) < 2 || WordPressFallback::can_read_members_only() ) {
+			return $post;
+		}
+
+		try {
+			$current   = $site();
+			$is_hidden = $current !== null ? $current->is_members_only( $post_id ) : ( $has_membership_protection !== null && $has_membership_protection() );
+		} catch ( Throwable ) {
+			// Fail closed when membership protection may be active and index state cannot be read.
+			$is_hidden = $has_membership_protection === null || $has_membership_protection();
+		}
+
+		$post ??= get_post( $post_id );
+
+		if ( $is_hidden && $post instanceof WP_Post ) {
+			$post               = clone $post;
+			$post->post_content = '';
+			$post->post_excerpt = '';
+		}
+
+		return $post;
 	}
 }

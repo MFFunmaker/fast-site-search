@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Domain;
 
+use InvalidArgumentException;
 use LogicException;
 
 /**
@@ -22,7 +23,19 @@ final class IndexState {
 		private ?Generation $live = null,
 		private ?Generation $next = null,
 		private bool $has_missed = false,
-	) {}
+	) {
+		if ( $live !== null && $live->stage !== Stage::COMPLETE ) {
+			throw new InvalidArgumentException( 'A live generation must be complete.' );
+		}
+
+		if ( $next !== null && $next->stage === Stage::COMPLETE ) {
+			throw new InvalidArgumentException( 'A building generation cannot already be complete.' );
+		}
+
+		if ( $live === null && $has_missed ) {
+			$this->has_missed = false;
+		}
+	}
 
 	public function live(): ?Generation {
 		return $this->live;

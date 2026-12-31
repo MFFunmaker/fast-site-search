@@ -83,4 +83,8 @@ final readonly class SiteIndex implements IndexManagement {
 	public function work( float $seconds ): void {
 		$this->worker->work( $seconds );
 	}
+
+	public function cron_url(): string {
+		return $this->worker->cron_url();
+	}
 }

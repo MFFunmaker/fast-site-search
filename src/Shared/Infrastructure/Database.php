@@ -5,6 +5,7 @@ namespace IkesFastSiteSearch\Shared\Infrastructure;
 use Closure;
 use LogicException;
 use mysqli;
+use mysqli_result;
 use mysqli_sql_exception;
 use Throwable;
 use wpdb;
@@ -22,6 +23,9 @@ final class Database {
 
 	/** The server's max_allowed_packet, once asked. */
 	private ?int $max_packet = null;
+
+	/** Whether the underlying server supports JSON_TABLE() (MySQL 8.0.4+ or MariaDB 10.6+). */
+	private ?bool $json_table = null;
 
 	public function __construct(
 		private readonly wpdb $wpdb,
@@ -56,6 +60,10 @@ final class Database {
 	 * @return list<array<string, string|null>>
 	 */
 	public function rows( string $sql, array $args = array() ): array {
+		if ( $this->can_use_native_driver() ) {
+			return $this->native_read( $sql, $args, MYSQLI_ASSOC );
+		}
+
 		return $this->ask( fn () => $this->wpdb->get_results( $this->prepared( $sql, $args ), ARRAY_A ) ) ?? array(); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- By prepared().
 	}
 
@@ -65,8 +73,49 @@ final class Database {
 	 * @return list<string|null>
 	 */
 	public function column( string $sql, array $args = array() ): array {
+		if ( $this->can_use_native_driver() ) {
+			$rows = $this->native_read( $sql, $args, MYSQLI_NUM );
+			$out  = array();
+
+			foreach ( $rows as $row ) {
+				$value = $row[0] ?? null;
+				$out[] = $value === null ? null : (string) $value;
+			}
+
+			return $out;
+		}
+
 		// WordPress's get_col() and get_var() give null for an empty text as well.
 		return array_column( $this->ask( fn () => $this->wpdb->get_results( $this->prepared( $sql, $args ), ARRAY_N ) ) ?? array(), 0 ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- By prepared().
+	}
+
+	/**
+	 * Whether the connected database server supports SQL JSON_TABLE() (MySQL 8.0.4+ or MariaDB 10.6+).
+	 */
+	public function supports_json_table(): bool {
+		if ( $this->json_table !== null ) {
+			return $this->json_table;
+		}
+
+		if ( ! ( ( $this->wpdb->dbh ?? null ) instanceof mysqli ) ) {
+			$this->json_table = false;
+
+			return false;
+		}
+
+		$info = (string) $this->wpdb->dbh->server_info;
+
+		if ( stripos( $info, 'mariadb' ) !== false ) {
+			$this->json_table = preg_match( '/(\d+\.\d+\.\d+)-MariaDB/i', $info, $match ) === 1
+				&& version_compare( $match[1], '10.6.0', '>=' );
+
+			return $this->json_table;
+		}
+
+		$this->json_table = preg_match( '/^(\d+\.\d+\.\d+)/', $info, $match ) === 1
+			&& version_compare( $match[1], '8.0.4', '>=' );
+
+		return $this->json_table;
 	}
 
 	/**
@@ -87,7 +136,7 @@ final class Database {
 	 */
 	public function transaction( Closure $work ): void {
 		if ( $this->transaction !== null ) {
-			throw new LogicException( 'Fast Site Search: a transaction is already open' );
+			throw new LogicException( "Ike's Fast Site Search: a transaction is already open" );
 		}
 
 		$this->run( 'START TRANSACTION' );
@@ -112,7 +161,7 @@ final class Database {
 		}
 
 		if ( $connection !== $this->connection() ) {
-			throw new DatabaseError( 'Fast Site Search: the database connection was lost at the end of a transaction' );
+			throw new DatabaseError( "Ike's Fast Site Search: the database connection was lost at the end of a transaction" );
 		}
 	}
 
@@ -162,8 +211,8 @@ final class Database {
 			}
 		}
 
-		if ( $cols > 0 && $this->can_use_native_insert() ) {
-			$this->insert_native( $into, $args, $row, $cols, (bool) $binary_cols, $rows, $after );
+		if ( $cols > 0 && $this->can_use_native_driver() ) {
+			$this->insert_native( $into, $args, $row, $matches[0], (bool) $binary_cols, $rows, $after );
 
 			return;
 		}
@@ -215,28 +264,77 @@ final class Database {
 	}
 
 	/**
-	 * Streams bulk inserts directly over mysqli's prepared-statement protocol (1x wire transfer for blobs, zero
-	 * bin2hex/UNHEX/wpdb regexes), quantizing mid-stream flushes to power-of-two batch sizes so server-side prepared
-	 * statements are reused even when row BLOB sizes vary widely.
+	 * Streams bulk inserts directly over mysqli: small single-flush batches use 1-RTT COM_QUERY with native escaping and
+	 * _binary'...' literals (avoiding 3-RTT prepare/execute/close), while large or repeated batches use mysqli's binary
+	 * prepared-statement protocol with power-of-two batch quantization for statement reuse.
 	 *
 	 * @param list<int|float|string>           $args
+	 * @param non-empty-list<string>           $placeholders Parsed placeholder tokens (%d, %f, %s, %b).
 	 * @param iterable<list<int|float|string>> $rows
 	 */
-	private function insert_native( string $into, array $args, string $row, int $cols, bool $has_binary, iterable $rows, string $after ): void {
+	private function insert_native( string $into, array $args, string $row, array $placeholders, bool $has_binary, iterable $rows, string $after ): void {
 		/** @var mysqli $mysqli */
-		$mysqli    = $this->wpdb->dbh;
-		$prefix    = $this->prepared( $into, $args );
-		$q_row     = (string) preg_replace( '/%[dfsb]/', '?', $row );
-		$tail      = $after === '' ? '' : " $after";
-		$limit     = 400_000;
-		$sized     = false;
-		$values    = array();
-		$row_sizes = array();
-		$count     = 0;
-		$size      = 0;
-		$stmts     = array();
+		$mysqli          = $this->wpdb->dbh;
+		$cols            = count( $placeholders );
+		$prefix          = $this->wpdb->remove_placeholder_escape( $this->prepared( $into, $args ) );
+		$q_row           = (string) preg_replace( '/%[dfsb]/', '?', $row );
+		$tail            = $after === '' ? '' : " $after";
+		$simple_row      = preg_match( '/^\((?:%[dfsb],)*%[dfsb]\)$/', str_replace( ' ', '', $row ) ) === 1;
+		$safe_binary_cmd = ! $has_binary || in_array( strtolower( (string) $mysqli->character_set_name() ), array( 'utf8mb4', 'utf8', 'utf8mb3', 'latin1', 'ascii' ), true );
+		$can_one_rtt     = $simple_row && $safe_binary_cmd;
+		$limit           = 400_000;
+		$sized           = false;
+		$values          = array();
+		$row_sizes       = array();
+		$count           = 0;
+		$size            = 0;
+		$stmts           = array();
 
-		$run_batch = function ( int $batch_rows, array $batch_values ) use ( &$stmts, $mysqli, $prefix, $q_row, $tail ): void {
+		$run_one_rtt = function ( int $batch_rows, array $batch_values ) use ( $mysqli, $prefix, $placeholders, $cols, $tail ): void {
+			$tuples = array();
+			$offset = 0;
+
+			for ( $r = 0; $r < $batch_rows; $r++ ) {
+				$parts = array();
+
+				for ( $c = 0; $c < $cols; $c++ ) {
+					$val = $batch_values[ $offset++ ];
+
+					$parts[] = match ( $placeholders[ $c ] ) {
+						'%d'    => (string) (int) $val,
+						'%f'    => (string) (float) $val,
+						'%b'    => "_binary'" . $mysqli->real_escape_string( (string) $val ) . "'",
+						default => "'" . $mysqli->real_escape_string( (string) $val ) . "'",
+					};
+				}
+
+				$tuples[] = '(' . implode( ',', $parts ) . ')';
+			}
+
+			$sql = "$prefix VALUES " . implode( ',', $tuples ) . $tail;
+
+			try {
+				$ok = $mysqli->query( $sql );
+			} catch ( mysqli_sql_exception $error ) {
+				$this->fail_native( $error->getMessage() );
+			}
+
+			if ( ! $ok ) {
+				$this->fail_native( $mysqli->error );
+			}
+
+			if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
+				throw new LostTransaction( "Ike's Fast Site Search: the database connection was lost during a transaction" );
+			}
+		};
+
+		$run_batch = function ( int $batch_rows, array $batch_values, int $batch_bytes ) use ( &$stmts, $mysqli, $prefix, $q_row, $tail, $can_one_rtt, $run_one_rtt ): void {
+			if ( $can_one_rtt && ! isset( $stmts[ $batch_rows ] ) && $batch_rows <= 64 && $batch_bytes <= 262_144 ) {
+				$run_one_rtt( $batch_rows, $batch_values );
+
+				return;
+			}
+
 			$stmt = $stmts[ $batch_rows ] ?? null;
 
 			try {
@@ -277,7 +375,7 @@ final class Database {
 			}
 
 			if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
-				throw new LostTransaction( 'Fast Site Search: the database connection was lost during a transaction' );
+				throw new LostTransaction( "Ike's Fast Site Search: the database connection was lost during a transaction" );
 			}
 		};
 
@@ -287,7 +385,7 @@ final class Database {
 			}
 
 			if ( ! $quantize || $count === 1000 ) {
-				$run_batch( $count, $values );
+				$run_batch( $count, $values, $size );
 				$values    = array();
 				$row_sizes = array();
 				$count     = 0;
@@ -304,7 +402,7 @@ final class Database {
 			}
 
 			if ( $take === $count ) {
-				$run_batch( $count, $values );
+				$run_batch( $count, $values, $size );
 				$values    = array();
 				$row_sizes = array();
 				$count     = 0;
@@ -314,7 +412,8 @@ final class Database {
 			}
 
 			$take_values = array_slice( $values, 0, $take * $cols );
-			$run_batch( $take, $take_values );
+			$take_bytes  = array_sum( array_slice( $row_sizes, 0, $take ) );
+			$run_batch( $take, $take_values, $take_bytes );
 
 			$values    = array_slice( $values, $take * $cols );
 			$row_sizes = array_slice( $row_sizes, $take );
@@ -353,16 +452,57 @@ final class Database {
 		}
 	}
 
+	/**
+	 * Executes a SELECT directly over mysqli::query() + fetch_all() without wpdb's stdClass row construction and double
+	 * array conversion, restoring WordPress placeholder escapes before executing.
+	 *
+	 * @param list<int|float|string> $args
+	 *
+	 * @return list<array<int|string, string|null>>
+	 */
+	private function native_read( string $sql, array $args, int $mode ): array {
+		/** @var mysqli $mysqli */
+		$mysqli = $this->wpdb->dbh;
+		$query  = $this->wpdb->remove_placeholder_escape( $this->prepared( $sql, $args ) );
+
+		try {
+			$result = $mysqli->query( $query );
+		} catch ( mysqli_sql_exception $error ) {
+			$this->fail_native( $error->getMessage() );
+		}
+
+		if ( $result === false ) {
+			$this->fail_native( $mysqli->error );
+		}
+
+		$rows = array();
+
+		if ( $result instanceof mysqli_result ) {
+			$rows = $result->fetch_all( $mode );
+			$result->free();
+		}
+
+		if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
+			throw new LostTransaction( "Ike's Fast Site Search: the database connection was lost during a transaction" );
+		}
+
+		return $rows;
+	}
+
 	private function fail_native( string $error ): never {
 		if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
-			throw new LostTransaction( 'Fast Site Search: the database connection was lost during a transaction' );
+			throw new LostTransaction( "Ike's Fast Site Search: the database connection was lost during a transaction" );
 		}
 
 		// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Not output: it is logged, or escaped where it is shown.
-		throw new DatabaseError( 'Fast Site Search: ' . ( $error !== '' ? $error : 'the database did not answer' ) );
+		throw new DatabaseError( "Ike's Fast Site Search: " . ( $error !== '' ? $error : 'the database did not answer' ) );
 	}
 
-	private function can_use_native_insert(): bool {
+	private function can_use_native_driver(): bool {
+		if ( get_class( $this->wpdb ) !== wpdb::class ) {
+			return false;
+		}
+
 		if ( ! ( ( $this->wpdb->dbh ?? null ) instanceof mysqli ) ) {
 			return false;
 		}
@@ -376,12 +516,20 @@ final class Database {
 		}
 
 		// Whoever listens to WordPress's statements shall see these too. WordPress itself always listens, once for every connection
-		// that a plugin has, but only to put back the percent signs that it has hidden, and here it hides none.
+		// that a plugin has, but only to put back the percent signs that it has hidden, and here it hides none. Passive query
+		// observers (such as RuleWatcher) also never need to see index table bulk inserts.
 		foreach ( $GLOBALS['wp_filter']['query']->callbacks ?? array() as $callbacks ) {
 			foreach ( $callbacks as $callback ) {
 				$listener = $callback['function'];
 
-				if ( ! is_array( $listener ) || ! $listener[0] instanceof wpdb || $listener[1] !== 'remove_placeholder_escape' ) {
+				if ( ! is_array( $listener ) ) {
+					return false;
+				}
+
+				$is_wpdb_unescape = $listener[0] instanceof wpdb && $listener[1] === 'remove_placeholder_escape';
+				$is_passive       = $listener[0] instanceof PassiveQueryFilter;
+
+				if ( ! $is_wpdb_unescape && ! $is_passive ) {
 					return false;
 				}
 			}
@@ -423,11 +571,11 @@ final class Database {
 
 		if ( $this->wpdb->last_error !== '' || $result === false ) {
 			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Not output: it is logged, or escaped where it is shown.
-			throw new DatabaseError( 'Fast Site Search: ' . ( $this->wpdb->last_error !== '' ? $this->wpdb->last_error : 'the database did not answer' ) );
+			throw new DatabaseError( "Ike's Fast Site Search: " . ( $this->wpdb->last_error !== '' ? $this->wpdb->last_error : 'the database did not answer' ) );
 		}
 
 		if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
-			throw new LostTransaction( 'Fast Site Search: the database connection was lost during a transaction' );
+			throw new LostTransaction( "Ike's Fast Site Search: the database connection was lost during a transaction" );
 		}
 
 		return $result;

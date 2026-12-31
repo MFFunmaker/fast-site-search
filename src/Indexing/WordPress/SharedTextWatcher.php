@@ -18,6 +18,9 @@ final readonly class SharedTextWatcher {
 	/** So many of them are looked for one by one. When more wait, as after an import, one look for all is less work. */
 	private const int ONE_BY_ONE = 10;
 
+	/** Explicit cron payload instructing find() to retry previously quarantined unprinted posts. */
+	private const string RETRY_UNPRINTED = 'unprinted';
+
 	/**
 	 * @param Closure(): ChangeNotes $notes For the current site.
 	 */
@@ -50,6 +53,13 @@ final readonly class SharedTextWatcher {
 	}
 
 	/**
+	 * Schedules a background retry of posts that previously crashed PHP while printing (for example after a plugin or theme update).
+	 */
+	public static function retry_unprinted_later(): void {
+		wp_schedule_single_event( time(), Worker::FIND, array( self::RETRY_UNPRINTED ) );
+	}
+
+	/**
 	 * Has the posts read again that have one of these texts.
 	 *
 	 * @param list<string> $texts
@@ -62,11 +72,49 @@ final readonly class SharedTextWatcher {
 		}
 
 		if ( $of_all && self::waiting() >= self::ONE_BY_ONE ) {
+			self::unschedule_individual_finds( $of_all );
 			$texts = $of_all;
 		}
 
 		// WordPress leaves out an event that waits already.
 		wp_schedule_single_event( time(), Worker::FIND, array( $texts ) );
+	}
+
+	/**
+	 * Removes queued individual pattern or table scans when coalescing to a single broad scan so we do not run both.
+	 *
+	 * @param list<string> $of_all
+	 */
+	private static function unschedule_individual_finds( array $of_all ): void {
+		$cron = _get_cron_array();
+
+		if ( ! is_array( $cron ) ) {
+			return;
+		}
+
+		$is_pattern = in_array( '<!-- wp:block ', $of_all, true );
+		$is_table   = in_array( '<!-- wp:tablepress/', $of_all, true );
+
+		foreach ( $cron as $time => $hooks ) {
+			if ( ! is_array( $hooks ) || empty( $hooks[ Worker::FIND ] ) ) {
+				continue;
+			}
+
+			foreach ( $hooks[ Worker::FIND ] as $event ) {
+				$args  = $event['args'] ?? array();
+				$items = $args[0] ?? null;
+
+				if ( ! is_array( $items ) || $items === array() || $items === $of_all ) {
+					continue;
+				}
+
+				$first = (string) ( $items[0] ?? '' );
+
+				if ( ( $is_pattern && str_starts_with( $first, '"ref":' ) ) || ( $is_table && str_starts_with( $first, 'id=' ) ) ) {
+					wp_unschedule_event( (int) $time, Worker::FIND, $args );
+				}
+			}
+		}
 	}
 
 	private function pattern_changed( int $post_id, ?WP_Post $post = null ): void {
@@ -87,14 +135,14 @@ final readonly class SharedTextWatcher {
 	}
 
 	/**
-	 * @param list<string> $texts None after a change of plugins or the theme. Then it is what has ended PHP when it was printed.
+	 * @param list<string>|string $texts Explicit RETRY_UNPRINTED token (or legacy empty array) after a plugin/theme change.
 	 */
-	private function find( array $texts ): void {
+	private function find( array|string $texts ): void {
 		$failure = '';
 
 		try {
 			$notes = ( $this->notes )();
-			$notes->with_text( $texts === array() ? $notes->unprinted() : $texts );
+			$notes->with_text( $texts === self::RETRY_UNPRINTED || $texts === array() ? $notes->unprinted() : $texts );
 		} catch ( DatabaseError $error ) {
 			$failure = $error->getMessage();
 		}

@@ -13,15 +13,18 @@ use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 /**
  * The current site's settings in the words of its owner: "Categories" instead of "taxonomy:category".
  */
-final readonly class SiteSettings {
+final class SiteSettings {
 
 	/** How many searches to suggest. */
 	private const int EXAMPLES = 5;
 
+	/** @var list<AddedField>|null Memoized add-on field declarations for this request. */
+	private ?array $added_fields = null;
+
 	public function __construct(
-		private IndexManagement $index,
-		private SearchTuning $tuning,
-		private FieldNames $names,
+		private readonly IndexManagement $index,
+		private readonly SearchTuning $tuning,
+		private readonly FieldNames $names,
 	) {}
 
 	/**
@@ -56,6 +59,10 @@ final readonly class SiteSettings {
 			'has_other_contents'  => $this->index->has_other_influence(),
 			'unknown_memberships' => $this->index->unknown_memberships(),
 		);
+	}
+
+	public function cron_url(): string {
+		return $this->index->cron_url();
 	}
 
 	/**
@@ -228,7 +235,7 @@ final readonly class SiteSettings {
 			Field::EXCERPT,
 			Field::CONTENT,
 			Field::AUTHOR,
-			...array_column( $this->index->added_fields(), 'name' ),
+			...array_column( $this->added_fields(), 'name' ),
 			...$others,
 			...$custom,
 		);
@@ -267,9 +274,20 @@ final readonly class SiteSettings {
 	 * What the plugin that adds a field calls it.
 	 */
 	private function label_of_added( string $name ): string {
-		$field = array_values( array_filter( $this->index->added_fields(), fn ( AddedField $field ) => $field->name === $name ) )[0] ?? null;
+		foreach ( $this->added_fields() as $field ) {
+			if ( $field->name === $name ) {
+				return $field->label();
+			}
+		}
 
-		return $field ? $field->label() : $name;
+		return $name;
+	}
+
+	/**
+	 * @return list<AddedField>
+	 */
+	private function added_fields(): array {
+		return $this->added_fields ??= $this->index->added_fields();
 	}
 
 	/**

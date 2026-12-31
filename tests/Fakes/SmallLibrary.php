@@ -5,6 +5,8 @@ namespace Tests\Fakes;
 use Closure;
 use IkesFastSiteSearch\Language\Domain\Analysis;
 use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
 use IkesFastSiteSearch\Searching\Domain\KnownTerm;
 use IkesFastSiteSearch\Searching\Domain\Occurrence;
 use IkesFastSiteSearch\Searching\Domain\Occurrences;
@@ -120,9 +122,33 @@ final class SmallLibrary implements Dictionary, Occurrences {
 					$codes[ $i + 1 ] = $code;
 				}
 
-				yield $term => array( $post_id, $steps, range( 0, count( $some ) ), $codes );
+				yield $term => array( $post_id, $steps, null, $codes );
 			}
 		}
+	}
+
+	public function evaluate_codes( array $codes, Engine $engine, Eligibility $eligibility ): array {
+		$out = array();
+
+		foreach ( $codes as $code ) {
+			$occurrence   = $this->meanings[ $code ];
+			$out[ $code ] = $eligibility->allows( $occurrence->type, $occurrence->status ) ? $engine->value( $occurrence ) : 0.0;
+		}
+
+		return $out;
+	}
+
+	public function count_posts( array $terms ): int {
+		$posts = array();
+
+		foreach ( $this->of( $terms ) as [ $post_id, $steps ] ) {
+			foreach ( $steps as $step ) {
+				$post_id          += $step;
+				$posts[ $post_id ] = true;
+			}
+		}
+
+		return count( $posts );
 	}
 
 	public function release(): void {}

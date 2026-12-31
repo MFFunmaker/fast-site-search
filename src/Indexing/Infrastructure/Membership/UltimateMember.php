@@ -2,12 +2,14 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
-final readonly class UltimateMember extends MembershipPlugin {
+final class UltimateMember extends MembershipPlugin {
 
 	public const array RULES = array( 'um_content_restriction', 'um_options' );
 
 	public function among( array $post_ids ): array {
-		if ( ! $this->is_filtered( 'um_is_restricted_post' ) ) {
+		$is_site_restricted = (int) ( \UM()->options()->get( 'accessible' ) ?? 0 ) === 2;
+
+		if ( ! $is_site_restricted && ! $this->is_filtered( 'um_is_restricted_post', 'um_custom_restriction' ) ) {
 			$post_ids = $this->with_fields( $post_ids, array( 'um_content_restriction' ) );
 		}
 

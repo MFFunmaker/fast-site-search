@@ -8,33 +8,36 @@ use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use Throwable;
 use WeakMap;
-use WP_Post;
 use WP_Query;
-use WPGraphQL\Data\Cursor\PostObjectCursor;
 
 /**
  * Lets the index answer WordPress's searches.
  *
  * WP_Query first writes its SQL as always, and all other plugins change it as they like. Only then the conditions on the
  * words are taken out and answered from the index, for the posts that meet all the other conditions. Whenever something
- * is not as expected the SQL stays as it is, and WordPress answers.
+ * is not as expected the SQL stays as it is, and WordPressFallback guards the fallback query.
  */
 final class SearchReplacement {
 
 	/** @var WeakMap<WP_Query, WordPressSearch> The searches that are being run. */
 	private WeakMap $searches;
 
+	private readonly WordPressFallback $fallback;
+
 	/**
-	 * @param Closure(): ?SiteSearch $site     The current site's index, if it has one.
+	 * @param Closure(): ?SiteSearch $site                      The current site's index, if it has one.
 	 * @param Closure(): Database    $database
-	 * @param TablePressSearch       $tables   What is missing in the searches that WordPress answers.
+	 * @param TablePressSearch       $tables                    What is missing in the searches that WordPress answers.
+	 * @param Closure(): bool|null   $has_membership_protection Whether membership protection is active on this site.
 	 */
 	public function __construct(
 		private readonly Closure $site,
 		private readonly Closure $database,
 		private readonly TablePressSearch $tables,
+		private readonly ?Closure $has_membership_protection = null,
 	) {
 		$this->searches = new WeakMap();
+		$this->fallback = new WordPressFallback( $site, $database, $has_membership_protection );
 	}
 
 	public function boot(): void {
@@ -48,8 +51,15 @@ final class SearchReplacement {
 		add_filter( 'comment_feed_where', $this->limit_comments( ... ), PHP_INT_MAX, 2 );
 
 		add_filter( 'posts_pre_query', $this->give_page( ... ), 10, 2 );
-		add_filter( 'found_posts_query', $this->give_total( ... ), 10, 2 );
-		add_filter( 'graphql_pre_post_cursor_node', $this->hide_text( ... ), PHP_INT_MAX, 3 );
+		add_filter( 'found_posts_query', $this->skip_found_posts_query( ... ), PHP_INT_MAX, 2 );
+		add_filter( 'found_posts', $this->give_total( ... ), PHP_INT_MIN, 2 );
+		// Keep GraphQLPage lazy so sites without WPGraphQL never autoload it.
+		add_filter(
+			'graphql_pre_post_cursor_node',
+			fn ( mixed $post, int $post_id, mixed $cursor ): mixed => GraphQLPage::hide_text( $post, $post_id, $cursor, $this->site, $this->has_membership_protection ),
+			PHP_INT_MAX,
+			3
+		);
 	}
 
 	private function remember_conditions( mixed $conditions, WP_Query $query ): mixed {
@@ -98,58 +108,20 @@ final class SearchReplacement {
 			$answered = $graphql?->is_lost ? array( 'where' => ' AND 1 = 0' ) + $clauses : $this->answered( $clauses, $query, $search, $graphql );
 		} catch ( Throwable $error ) {
 			// Most likely the index was made anew at this very moment. WordPress still can answer.
+			// Keep $this->searches[$query] intact (only clearing page/total) so limit_comments() stays masked.
 			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
-			unset( $this->searches[ $query ] );
-			$answered = null;
+			$search->page  = null;
+			$search->total = null;
+			$answered      = null;
 		}
 
-		return $answered ?? $this->tables->searched( $this->left_to_wordpress( $clauses, $query, $search ) );
+		return $answered ?? $this->fallback->apply( $this->tables->searched( $clauses ), $query, $search );
 	}
 
-	/**
-	 * WordPress itself finds the posts whose comments are in the feed of a search. Those of a single post it finds by the
-	 * number of the post.
-	 */
 	private function limit_comments( mixed $where, WP_Query $query ): mixed {
 		$search = $this->searches[ $query ] ?? null;
 
-		if ( ! $search || ! is_string( $where ) || $query->is_singular ) {
-			return $where;
-		}
-
-		// Here WordPress has the word WHERE in it.
-		$conditions = (string) preg_replace( '/^\s*WHERE\b/i', ' AND', $where );
-		$limited    = $this->left_to_wordpress( array( 'where' => $conditions ), $query, $search )['where'];
-
-		return $limited === $conditions ? $where : "WHERE 1 = 1 $limited";
-	}
-
-	/**
-	 * When WPGraphQL works out a page, it only gets to see the title of a post that only members may read.
-	 *
-	 * @param mixed $post Null, unless another plugin has chosen one.
-	 */
-	private function hide_text( mixed $post, int $post_id, PostObjectCursor $cursor ): mixed {
-		if ( (int) $cursor->get_query_var( 'search_terms_count' ) < 2 || self::is_for_editors() ) {
-			return $post;
-		}
-
-		try {
-			$is_hidden = ( $this->site )()?->is_members_only( $post_id );
-		} catch ( Throwable ) {
-			// Until there is an index again, nobody knows whether it is one of these.
-			return $post;
-		}
-
-		$post ??= get_post( $post_id );
-
-		if ( $is_hidden && $post instanceof WP_Post ) {
-			$post               = clone $post;
-			$post->post_content = '';
-			$post->post_excerpt = '';
-		}
-
-		return $post;
+		return $search ? $this->fallback->limit_comments( $where, $query, $search ) : $where;
 	}
 
 	/**
@@ -232,44 +204,6 @@ final class SearchReplacement {
 	}
 
 	/**
-	 * WordPress looks into every text, also of posts that only members may read. Visitors would learn what is in one from
-	 * finding the post, from not finding it when they leave a word out, and from its place in the order. So WordPress only gets
-	 * to see its title.
-	 *
-	 * It also looks at all types of posts, though the owner may have left some out of what visitors can find.
-	 *
-	 * @param array<string, string> $clauses Of a statement that WordPress answers.
-	 *
-	 * @return array<string, string>
-	 */
-	private function left_to_wordpress( array $clauses, WP_Query $query, WordPressSearch $search ): array {
-		$posts = $GLOBALS['wpdb']->posts;
-
-		try {
-			$site = self::is_for_editors() ? null : ( $this->site )();
-			$ids  = implode( ',', $site?->members_only() ?? array() );
-
-			if ( $ids !== '' ) {
-				$limited = $search->on_titles( $clauses, "$posts.ID IN ($ids)" );
-				// If these are too many for one statement, WordPress only gets to see the titles of all posts.
-				$clauses = ( $this->database )()->accepts( implode( $limited ) ) ? $limited : $search->on_titles( $clauses, '1 = 1' );
-			}
-		} catch ( Throwable ) {
-			// Until there is an index again, nobody knows which posts these are.
-			return $clauses;
-		}
-
-		// Media are never in the index, and only found by a query that asks for them.
-		$types = array_diff( $site?->left_out_types( $query ) ?? array(), array( 'attachment' ) );
-
-		if ( $types ) {
-			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_type NOT IN ('" . implode( "','", array_map( esc_sql( ... ), $types ) ) . "')";
-		}
-
-		return $clauses;
-	}
-
-	/**
 	 * @param array<string, string> $clauses
 	 * @param array{string, string} $where   Around the conditions on the words.
 	 * @param list<int>             $page    In their order.
@@ -316,7 +250,7 @@ final class SearchReplacement {
 	}
 
 	private function answers( WP_Query $query, WordPressSearch $search, SiteSearch $site, QueryEligibility $eligibility ): bool {
-		$answers = ! self::is_for_editors() && ! $search->needs_exact_text( $query ) && $site->covers( $query, $eligibility );
+		$answers = ! WordPressFallback::is_for_editors() && ! $search->needs_exact_text( $query ) && $site->covers( $query, $eligibility );
 
 		/**
 		 * Filters whether the index answers a search. Otherwise WordPress does.
@@ -327,36 +261,8 @@ final class SearchReplacement {
 		return (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
 	}
 
-	/**
-	 * Who works on the site also looks for private posts and posts with a password, for example to link to them. Such
-	 * requests come from a page of the admin. Those of visitors come from other pages, though WordPress counts their Ajax
-	 * requests as the admin too.
-	 */
-	private static function is_for_editors(): bool {
-		if ( wp_doing_ajax() || wp_is_serving_rest_request() ) {
-			if ( ! is_user_logged_in() || ! current_user_can( 'edit_posts' ) ) {
-				return false;
-			}
-
-			$referer = (string) wp_get_raw_referer();
-			$admin   = rtrim( admin_url(), '/' );
-
-			if ( $referer === $admin || str_starts_with( $referer, "$admin/" ) ) {
-				return true;
-			}
-
-			// When Referrer-Policy strips paths, the block editor still sends context=edit on REST requests.
-			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only check; capability already verified above.
-			return wp_is_serving_rest_request() && sanitize_key( wp_unslash( $_GET['context'] ?? '' ) ) === 'edit';
-		}
-
-		// Anybody can call an address of the admin, and other plugins may search there before WordPress asks who it is, or in
-		// admin-post.php, where it never does.
-		return is_admin() && current_user_can( 'edit_posts' );
-	}
-
 	private static function has_balanced_parens( string $sql ): bool {
-		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]++|\\\\.|'')*+'/", '', $sql );
+		$cleaned = (string) preg_replace( "~'(?:[^'\\\\]++|\\\\.|'')*+'|\"(?:[^\"\\\\]++|\\\\.|\"\")*+\"|/\*.*?\*/|--(?:[ \t\r]|$)[^\n]*|#[^\n]*~s", '', $sql );
 		$depth   = 0;
 
 		for ( $i = 0, $end = strlen( $cleaned ); $i < $end; $i++ ) {
@@ -424,24 +330,43 @@ final class SearchReplacement {
 		}
 
 		if ( ! $query->get( 'no_found_rows' ) && $found ) {
+			$total         = $search->total;
+			$search->total = null;
 			/** This filter is documented in wp-includes/class-wp-query.php */
-			$query->found_posts   = max( 0, (int) apply_filters_ref_array( 'found_posts', array( $search->total, &$query ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress leaves this to whoever gives the posts.
+			$query->found_posts   = max( 0, (int) apply_filters_ref_array( 'found_posts', array( $total, &$query ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress leaves this to whoever gives the posts.
 			$query->max_num_pages = $search->has_limits && $limit > 0 && ! $query->get( 'nopaging' ) ? (int) ceil( $query->found_posts / $limit ) : 0;
 		}
 
 		return $found;
 	}
 
-	private function give_total( mixed $sql, WP_Query $query ): mixed {
+	/**
+	 * Skips WordPress's SELECT FOUND_ROWS() round-trip when the index already knows the exact total, letting give_total()
+	 * supply it directly via the found_posts filter with zero SQL.
+	 */
+	private function skip_found_posts_query( mixed $sql, WP_Query $query ): mixed {
 		$search = $this->searches[ $query ] ?? null;
 
-		if ( ! $search || $search->total === null || $search->request !== $query->request || $query->get( 'suppress_filters' ) ) {
+		if ( ! $search || $search->total === null || $search->request !== $query->request || $query->get( 'suppress_filters' ) || trim( (string) $sql ) !== 'SELECT FOUND_ROWS()' ) {
 			return $sql;
 		}
 
-		$total         = $search->total;
-		$search->total = null;
+		$search->skipped_found_query = true;
 
-		return "SELECT $total";
+		return '';
+	}
+
+	private function give_total( mixed $found_posts, WP_Query $query ): mixed {
+		$search = $this->searches[ $query ] ?? null;
+
+		if ( ! $search || ! $search->skipped_found_query || $search->total === null ) {
+			return $found_posts;
+		}
+
+		$total                       = $search->total;
+		$search->total               = null;
+		$search->skipped_found_query = false;
+
+		return $total;
 	}
 }

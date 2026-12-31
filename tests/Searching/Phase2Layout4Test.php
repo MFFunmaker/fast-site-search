@@ -213,6 +213,14 @@ it( 'ranks one part of the posts after the other as if it was all at once, and l
 			return $this->inner->of( $terms, $only, $first, $last );
 		}
 
+		public function count_posts( array $terms ): int {
+			return $this->inner->count_posts( $terms );
+		}
+
+		public function evaluate_codes( array $codes, Engine $engine, Eligibility $eligibility ): array {
+			return $this->inner->evaluate_codes( $codes, $engine, $eligibility );
+		}
+
 		public function release(): void {
 			$this->inner->release();
 		}

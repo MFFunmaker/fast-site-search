@@ -17,11 +17,13 @@ final class PostFilter {
 	/** So many posts are quickly looked up one by one. For more, all posts that meet the conditions are asked for. */
 	private const int FEW = 1000;
 
-	/** Posts whose IDs follow each other are asked for as the bits of one number, which takes a fraction of the memory. */
-	private const int BITS = PHP_INT_SIZE >= 8 ? 60 : 30;
+	/** Posts whose IDs follow each other are asked for as the bits of one number using power-of-two shifts and masks. */
+	private const int SHIFT = PHP_INT_SIZE >= 8 ? 5 : 4;
+	private const int BITS  = 1 << self::SHIFT;
+	private const int MASK  = self::BITS - 1;
 
-	/** A table that is joined by nothing but the post's ID, as WP_Query writes it. */
-	private const string JOIN = '~\b(LEFT|INNER) JOIN (\w+)(?: AS (\w+))? ON \(\s*%s = (\w+)\.(\w+)\s*\)~';
+	/** A table that is joined by nothing but the post's ID, as WP_Query or WooCommerce writes it. */
+	private const string JOIN = '~\b(LEFT|INNER)\s+JOIN\s+(\w+)(?:\s+(?:AS\s+)?(?!ON\b)(\w+))?\s+ON\s+(?|\(\s*(?|%1$s\s*=\s*(\w+)\.(\w+)|(\w+)\.(\w+)\s*=\s*%1$s)\s*\)|(?|%1$s\s*=\s*(\w+)\.(\w+)|(\w+)\.(\w+)\s*=\s*%1$s))~i';
 
 	/** Posts that have one of some terms, and posts that have none of them, as WP_Tax_Query writes it. */
 	private const string WITH_TERM    = '\w+\.term_taxonomy_id IN \([\d,\s]++\)';
@@ -84,13 +86,15 @@ final class PostFilter {
 			return $sql;
 		}
 
-		$col = '(?:`?' . preg_quote( $posts, '~' ) . '`?\.)?`?post_date`?';
+		$col      = '(?:`?' . preg_quote( $posts, '~' ) . '`?\.)?`?post_date`?';
+		$skip     = self::TEXT . '|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--(?:[ \t\r]|$)[^\n]*|#[^\n]*';
+		$skip_not = $skip . '|\bNOT\s+\(?\s*YEAR\s*\(';
 
 		// YEAR + MONTH + DAYOFMONTH.
 		$sql = (string) preg_replace_callback(
-			'~' . self::TEXT . '|(?<!\bNOT\s)\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\s+AND\s+MONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\s+AND\s+DAYOFMONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\b~i',
+			'~' . $skip_not . '|\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\s+AND\s+MONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\s+AND\s+DAYOFMONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\b~is',
 			static function ( array $found ): string {
-				if ( $found[0][0] === "'" ) {
+				if ( ! isset( $found[2] ) || $found[2] === '' ) {
 					return $found[0];
 				}
 
@@ -112,9 +116,9 @@ final class PostFilter {
 
 		// YEAR + MONTH.
 		$sql = (string) preg_replace_callback(
-			'~' . self::TEXT . '|(?<!\bNOT\s)\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\s+AND\s+MONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\b~i',
+			'~' . $skip_not . '|\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\s+AND\s+MONTH\s*\(\s*\1\s*\)\s*=\s*(\d{1,2})\b~is',
 			static function ( array $found ): string {
-				if ( $found[0][0] === "'" ) {
+				if ( ! isset( $found[2] ) || $found[2] === '' ) {
 					return $found[0];
 				}
 
@@ -137,9 +141,9 @@ final class PostFilter {
 
 		// Standalone YEAR.
 		return (string) preg_replace_callback(
-			'~' . self::TEXT . '|\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\b~i',
+			'~' . $skip . '|\bYEAR\s*\(\s*(' . $col . ')\s*\)\s*=\s*(\d{4})\b~is',
 			static function ( array $found ): string {
-				if ( $found[0][0] === "'" ) {
+				if ( ! isset( $found[2] ) || $found[2] === '' ) {
 					return $found[0];
 				}
 
@@ -184,7 +188,7 @@ final class PostFilter {
 		$kept        = array();
 
 		foreach ( $posts as $post_id => $value ) {
-			if ( ( ( $this->all[ intdiv( $post_id, self::BITS ) ] ?? 0 ) >> ( $post_id % self::BITS ) ) & 1 ) {
+			if ( ( ( $this->all[ $post_id >> self::SHIFT ] ?? 0 ) >> ( $post_id & self::MASK ) ) & 1 ) {
 				$kept[ $post_id ] = $value;
 			}
 		}
@@ -206,9 +210,9 @@ final class PostFilter {
 			}
 		}
 
-		$place = "{$this->id} DIV " . self::BITS;
-		$bit   = "{$this->id} MOD " . self::BITS;
-		$rows  = $this->db->rows( "SELECT $place AS place, BIT_OR( 1 << ( $bit ) ) AS found FROM {$this->from} WHERE {$this->where} GROUP BY $place" );
+		$place = "( {$this->id} >> " . self::SHIFT . ' )';
+		$bit   = "( {$this->id} & " . self::MASK . ' )';
+		$rows  = $this->db->rows( "SELECT $place AS place, BIT_OR( 1 << $bit ) AS found FROM {$this->from} WHERE {$this->where} GROUP BY $place" );
 		$bits  = array_map( intval( ... ), array_column( $rows, 'found', 'place' ) );
 
 		if ( $cache_key !== null && function_exists( 'wp_cache_set' ) ) {
@@ -244,7 +248,7 @@ final class PostFilter {
 			return null;
 		}
 
-		$inner = array_values( array_filter( $tables, fn ( array $table ) => $table[1] === 'INNER' ) );
+		$inner = array_values( array_filter( $tables, fn ( array $table ) => strtoupper( $table[1] ) === 'INNER' ) );
 
 		[ $sql, , $table, $alias, $name, $column ] = $inner[0] ?? $tables[0];
 

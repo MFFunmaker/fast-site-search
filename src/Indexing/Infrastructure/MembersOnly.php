@@ -85,6 +85,13 @@ final readonly class MembersOnly {
 	}
 
 	/**
+	 * Whether any known membership plugin or custom members-only filter is active on this site.
+	 */
+	public static function is_active(): bool {
+		return self::known_here() !== array() || has_filter( self::FILTER );
+	}
+
+	/**
 	 * Whether anything on this site says who may read a post.
 	 */
 	public function has_anyone_to_ask(): bool {
@@ -97,7 +104,7 @@ final readonly class MembersOnly {
 	 * @return list<int> Those of them that only members may read.
 	 */
 	public function among( array $post_ids ): array {
-		if ( ! $this->has_anyone_to_ask() ) {
+		if ( ! $post_ids || ! $this->has_anyone_to_ask() ) {
 			return array();
 		}
 
@@ -112,8 +119,8 @@ final readonly class MembersOnly {
 			foreach ( array_chunk( $post_ids, self::BATCH ) as $batch ) {
 				array_push( $found, ...$this->ask( $batch ) );
 
-				if ( count( $post_ids ) > self::BATCH && wp_cache_supports( 'flush_runtime' ) ) {
-					wp_cache_flush_runtime();
+				if ( count( $post_ids ) > self::BATCH ) {
+					PostPrinter::flush_post_runtime_cache();
 				}
 			}
 		} finally {
@@ -202,6 +209,6 @@ final readonly class MembersOnly {
 	 * @return list<class-string<MembershipPlugin>>
 	 */
 	private static function known_here(): array {
-		return array_values( array_filter( self::KNOWN, fn ( string $sign ) => function_exists( $sign ) || class_exists( $sign, false ), ARRAY_FILTER_USE_KEY ) );
+		return array_values( array_unique( array_filter( self::KNOWN, fn ( string $sign ) => function_exists( $sign ) || class_exists( $sign, false ), ARRAY_FILTER_USE_KEY ) ) );
 	}
 }

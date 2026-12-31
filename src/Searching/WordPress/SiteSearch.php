@@ -117,9 +117,23 @@ final readonly class SiteSearch {
 			: null;
 		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
 
+		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all', 'id=>parent' ), true ) && $eligibility->can_prime_posts();
+
 		// Somebody may have hidden one of these posts while this plugin was not there to notice.
-		if ( is_array( $cached ) && $eligibility->among( $cached[0] ) === $cached[0] ) {
-			return $cached;
+		// On a cache hit that will hydrate WP_Post objects, verify and prime full rows in one SQL round-trip.
+		if ( is_array( $cached ) ) {
+			if ( $cached[0] && $can_prime && count( $cached[0] ) <= 100 ) {
+				$rows = $eligibility->among_with_rows( $cached[0] );
+
+				if ( array_keys( $rows ) === $cached[0] ) {
+					$objects = array_values( $rows );
+					update_post_cache( $objects );
+
+					return $cached;
+				}
+			} elseif ( $eligibility->among( $cached[0] ) === $cached[0] ) {
+				return $cached;
+			}
 		}
 
 		$is_cut  = $graphql && ! $order && ! $graphql->is_first();
@@ -134,10 +148,9 @@ final readonly class SiteSearch {
 			$ranking = $ranking->between( $graphql->after, $graphql->before );
 		}
 
-		$total     = $ranking->total();
-		$page      = array();
-		$tries     = 0;
-		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all' ), true ) && $eligibility->can_prime_posts();
+		$total = $ranking->total();
+		$page  = array();
+		$tries = 0;
 
 		// A post may have been deleted or hidden a moment ago, and the index not know it yet. Then the next ones move up.
 		do {
@@ -222,7 +235,7 @@ final readonly class SiteSearch {
 		$can_cache = $eligibility->uses_only_tables( $allowed, $order?->sql() ?? '' );
 
 		/**
-		 * Filters whether Fast Site Search caches the page of results for a search query.
+		 * Filters whether Ike's Fast Site Search caches the page of results for a search query.
 		 *
 		 * @param bool     $can_cache True by default for non-random queries touching only core posts/taxonomy tables.
 		 * @param WP_Query $query     The search query.
