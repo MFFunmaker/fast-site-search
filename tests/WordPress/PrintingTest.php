@@ -112,7 +112,7 @@ it( 'goes on after a shortcode that misbehaves, and is as before', function ( Cl
 	'it changes the language'                => array( function () { switch_to_locale( 'de_DE' ); return 'Walnut'; }, true ),
 	'it changes the time zone'               => array( function () { date_default_timezone_set( 'Asia/Tokyo' ); return 'Walnut'; }, true ),
 	'it changes how PHP reads letters'       => array( function () { mb_internal_encoding( 'ISO-8859-1' ); return 'Walnut'; }, true ),
-	'it changes the region'                  => array( function () { setlocale( LC_ALL, 'C' ); return 'Walnut'; }, true ),
+	'it changes the region'                  => array( function () { setlocale( LC_ALL, setlocale( LC_ALL, '0' ) === 'C.UTF-8' ? 'C' : 'C.UTF-8' ); return 'Walnut'; }, true ),
 	'it makes errors of all warnings, and fails' => array( function () { set_error_handler( fn () => throw new ErrorException( 'Zebrawood' ) ); return no_such_function(); } ),
 	'it leaves a buffer open'                => array( function () { ob_start(); echo 'Walnut'; }, true ),
 	'it closes all buffers'                  => array( function () { while ( ob_get_level() > 0 && ob_end_clean() ); return 'Walnut'; }, true ),
@@ -315,6 +315,8 @@ it( 'does what waits for WP-Cron when the settings page asks for it, also where 
 	$id      = a_post( 'Bench', "Oak <!-- wp:block {\"ref\":$pattern} /-->" );
 	expect( index()->waiting )->toBe( 1 )->and( SharedTextWatcher::waiting() )->toBe( 1 );
 	$raised = did_filter( 'cron_memory_limit' );
+	// Without a limit, WordPress has nothing to raise.
+	$limit = ini_set( 'memory_limit', '1G' );
 
 	// It has taken its lock, and nothing came of it. The owner's browser sends its cookies.
 	set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) ) );
@@ -340,6 +342,7 @@ it( 'does what waits for WP-Cron when the settings page asks for it, also where 
 		$_SERVER = $here;
 		delete_transient( 'doing_cron' );
 		wp_set_current_user( 0 );
+		ini_set( 'memory_limit', $limit );
 	}
 
 	expect( found( 'walnut' ) )->toBe( $is_cron ? array( $id ) : array() )
@@ -484,7 +487,8 @@ describe( 'a shortcode that ends PHP', function () {
 			. 'foreach ( array_merge( ...array_column( wp_get_ready_cron_jobs(), "ikes_fast_site_search_find" ) ) as $event ) { wp_clear_scheduled_hook( "ikes_fast_site_search_find", $event["args"] ); do_action_ref_array( "ikes_fast_site_search_find", $event["args"] ); }'
 			. 'wp_clear_scheduled_hook( "ikes_fast_site_search_work" ); do_action( "ikes_fast_site_search_work" ); echo "The end";';
 
-		exec( escapeshellarg( PHP_BINARY ) . ' -d display_errors=1 -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
+		// Without a limit, a shortcode that wants too much would get all the memory of this computer.
+		exec( escapeshellarg( PHP_BINARY ) . ' -d memory_limit=128M -d display_errors=1 -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
 		wp_cache_flush();
 
 		return str_ends_with( implode( "\n", $output ), 'The end' );
