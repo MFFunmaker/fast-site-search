@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * How a term occurs in one field of one post.

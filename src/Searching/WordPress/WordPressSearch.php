@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
-use FastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use WP_Query;
 
 /**

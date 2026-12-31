@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application\Contracts;
+namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * Lets the owner of the current site look after its index.

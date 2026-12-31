@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
 use TablePress;
 

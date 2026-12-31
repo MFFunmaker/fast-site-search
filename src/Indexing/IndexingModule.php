@@ -1,44 +1,44 @@
 <?php
 
-namespace FastSiteSearch\Indexing;
+namespace IkesFastSiteSearch\Indexing;
 
 use Closure;
-use FastSiteSearch\Indexing\Application\CheckIndex;
-use FastSiteSearch\Indexing\Application\Contracts\AddedField;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Application\IndexChanges;
-use FastSiteSearch\Indexing\Application\KeepIndex;
-use FastSiteSearch\Indexing\Application\RebuildIndex;
-use FastSiteSearch\Indexing\Application\SelectContent;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Indexing\Domain\Storage;
-use FastSiteSearch\Indexing\Infrastructure\AddedFields;
-use FastSiteSearch\Indexing\Infrastructure\ChangeNotes;
-use FastSiteSearch\Indexing\Infrastructure\MembersOnly;
-use FastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
-use FastSiteSearch\Indexing\Infrastructure\OptionSelections;
-use FastSiteSearch\Indexing\Infrastructure\PrintedNames;
-use FastSiteSearch\Indexing\Infrastructure\Tables;
-use FastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
-use FastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use FastSiteSearch\Indexing\Infrastructure\WpdbStorage;
-use FastSiteSearch\Indexing\WordPress\ChangeWatcher;
-use FastSiteSearch\Indexing\WordPress\IndexCommand;
-use FastSiteSearch\Indexing\WordPress\RuleWatcher;
-use FastSiteSearch\Indexing\WordPress\SharedTextWatcher;
-use FastSiteSearch\Indexing\WordPress\SiteIndex;
-use FastSiteSearch\Indexing\WordPress\Worker;
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Language\Domain\Tokenizer;
-use FastSiteSearch\Language\LanguageModule;
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
-use FastSiteSearch\Shared\Infrastructure\Lock;
-use FastSiteSearch\Shared\Infrastructure\RiskyWork;
+use IkesFastSiteSearch\Indexing\Application\CheckIndex;
+use IkesFastSiteSearch\Indexing\Application\Contracts\AddedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Application\IndexChanges;
+use IkesFastSiteSearch\Indexing\Application\KeepIndex;
+use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
+use IkesFastSiteSearch\Indexing\Application\SelectContent;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Indexing\Infrastructure\AddedFields;
+use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
+use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
+use IkesFastSiteSearch\Indexing\Infrastructure\OptionSelections;
+use IkesFastSiteSearch\Indexing\Infrastructure\PrintedNames;
+use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
+use IkesFastSiteSearch\Indexing\WordPress\ChangeWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\IndexCommand;
+use IkesFastSiteSearch\Indexing\WordPress\RuleWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\SharedTextWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\SiteIndex;
+use IkesFastSiteSearch\Indexing\WordPress\Worker;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Language\LanguageModule;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use WeakMap;
 use wpdb;
 
@@ -50,7 +50,7 @@ use wpdb;
  */
 final class IndexingModule {
 
-	private const string LOCK_OPTION = 'fast_site_search_lock';
+	private const string LOCK_OPTION = 'ikes_fast_site_search_lock';
 
 	/** @var array<string, Lock> By site. Whoever writes to an index has to hold the same one as the worker. */
 	private array $locks = array();
@@ -94,7 +94,7 @@ final class IndexingModule {
 		add_filter( 'wpmu_drop_tables', fn ( array $tables, int $site_id ) => array( ...$tables, ...Tables::all( $this->read_database(), $GLOBALS['wpdb']->get_blog_prefix( $site_id ) ) ), 10, 2 );
 
 		if ( $is_cli ) {
-			\WP_CLI::add_command( 'fast-site-search', new IndexCommand( $this->describe_index( ... ), $worker ) );
+			\WP_CLI::add_command( 'ikes-fast-site-search', new IndexCommand( $this->describe_index( ... ), $worker ) );
 		}
 	}
 
@@ -268,7 +268,7 @@ final class IndexingModule {
 		$this->worker()->continue_later();
 
 		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
-			\WP_CLI::error( __( 'A block or shortcode has stopped this command. Run it again: it reads that post only as it is stored. "wp fast-site-search status" says which one it is.', 'fast-site-search' ), false );
+			\WP_CLI::error( __( 'A block or shortcode has stopped this command. Run it again: it reads that post only as it is stored. "wp ikes-fast-site-search status" says which one it is.', 'ikes-fast-site-search' ), false );
 			// Whatever else happens at the end of a process comes first.
 			register_shutdown_function( fn () => exit( 1 ) );
 		}

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Shared\Infrastructure;
+namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 use Closure;
 use LogicException;

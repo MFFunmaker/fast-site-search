@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * Reduces the forms of a word to one stem, so "rifles" finds "rifle". The stem need not be a word itself.

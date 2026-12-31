@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * The posts that a search finds, with their scores.

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Shared\Infrastructure;
+namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 /**
  * The connection was lost in the middle of a transaction. WordPress connects again by itself and repeats the last

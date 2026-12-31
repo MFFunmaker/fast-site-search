@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Shared\Infrastructure;
+namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 /**
  * Coordinates WordPress object-cache groups and invalidation salts across contexts without leaking storage details.
@@ -8,10 +8,10 @@ namespace FastSiteSearch\Shared\Infrastructure;
 final readonly class Cache {
 
 	/** Index primitives (metadata, dictionary, postings): bumped only when index tables change. */
-	public const string GROUP = 'fast-site-search';
+	public const string GROUP = 'ikes-fast-site-search';
 
 	/** Search result pages and filters: bumped when searchable posts are noted or indexed, never by orders/revisions. */
-	public const string RESULTS_GROUP = 'fast-site-search-results';
+	public const string RESULTS_GROUP = 'ikes-fast-site-search-results';
 
 	/** WordPress's mark for the last change of any post, as it was when all changes up to it were taken care of. */
 	private const string FOLLOWED = 'followed';

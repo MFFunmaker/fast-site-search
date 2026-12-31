@@ -1,14 +1,14 @@
 <?php
 
-namespace FastSiteSearch\Administration\WordPress;
+namespace IkesFastSiteSearch\Administration\WordPress;
 
-use FastSiteSearch\Administration\Domain\CustomField;
-use FastSiteSearch\Indexing\Application\Contracts\AddedField;
-use FastSiteSearch\Indexing\Application\Contracts\Field;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Searching\Application\Contracts\Preview;
-use FastSiteSearch\Searching\Application\Contracts\PreviewedPost;
-use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use IkesFastSiteSearch\Administration\Domain\CustomField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\AddedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Searching\Application\Contracts\Preview;
+use IkesFastSiteSearch\Searching\Application\Contracts\PreviewedPost;
+use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 
 /**
  * The current site's settings in the words of its owner: "Categories" instead of "taxonomy:category".
@@ -252,11 +252,11 @@ final readonly class SiteSettings {
 		$name = Field::key( $field );
 
 		return match ( true ) {
-			$field === Field::TITLE   => __( 'Title', 'fast-site-search' ),
-			$field === Field::CONTENT => __( 'Text', 'fast-site-search' ),
-			$field === Field::EXCERPT => __( 'Excerpt', 'fast-site-search' ),
-			$field === Field::AUTHOR  => __( 'Author', 'fast-site-search' ),
-			$field === Field::SKU     => __( 'Product code (SKU)', 'fast-site-search' ),
+			$field === Field::TITLE   => __( 'Title', 'ikes-fast-site-search' ),
+			$field === Field::CONTENT => __( 'Text', 'ikes-fast-site-search' ),
+			$field === Field::EXCERPT => __( 'Excerpt', 'ikes-fast-site-search' ),
+			$field === Field::AUTHOR  => __( 'Author', 'ikes-fast-site-search' ),
+			$field === Field::SKU     => __( 'Product code (SKU)', 'ikes-fast-site-search' ),
 			Field::is_taxonomy( $field ) => get_taxonomy( $name )->labels->name ?? $name,
 			Field::is_meta( $field )  => $this->names->of( $name ),
 			default                   => $this->label_of_added( $field ),
@@ -332,6 +332,6 @@ final readonly class SiteSettings {
 		$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post_id ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 
 		/* translators: %d: number of a post that has no title */
-		return $title === '' ? sprintf( __( 'Post %d, without a title', 'fast-site-search' ), $post_id ) : $title;
+		return $title === '' ? sprintf( __( 'Post %d, without a title', 'ikes-fast-site-search' ), $post_id ) : $title;
 	}
 }

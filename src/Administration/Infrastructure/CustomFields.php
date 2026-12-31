@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Administration\Infrastructure;
+namespace IkesFastSiteSearch\Administration\Infrastructure;
 
-use FastSiteSearch\Administration\Domain\CustomField;
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Administration\Domain\CustomField;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * The custom fields that the site's posts have.

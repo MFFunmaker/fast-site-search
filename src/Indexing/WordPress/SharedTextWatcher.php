@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Infrastructure\ChangeNotes;
-use FastSiteSearch\Indexing\Infrastructure\PostPrinter;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostPrinter;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use WP_Post;
 
 /**

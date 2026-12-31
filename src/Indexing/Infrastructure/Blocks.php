@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * The postings of each term (keyed by integer term_id), in the order of the posts, cut into blocks. A block is small

@@ -1,13 +1,13 @@
 <?php
 
-namespace FastSiteSearch\Language;
+namespace IkesFastSiteSearch\Language;
 
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Language\Domain\EnglishStemmer;
-use FastSiteSearch\Language\Domain\NoStemmer;
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Language\Domain\Tokenizer;
-use FastSiteSearch\Language\Infrastructure\WordPressAccentFolder;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+use IkesFastSiteSearch\Language\Domain\NoStemmer;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Language\Infrastructure\WordPressAccentFolder;
 
 /**
  * Turns text into terms, the same way for posts and for searches.
@@ -42,7 +42,7 @@ final readonly class LanguageModule {
 		 * @param Stemmer $stemmer English has one. Other languages get one that leaves every word as it is.
 		 * @param string  $locale  Such as "en_US".
 		 */
-		$filtered = apply_filters( 'fast_site_search_stemmer', $stemmer, $locale );
+		$filtered = apply_filters( 'ikes_fast_site_search_stemmer', $stemmer, $locale );
 
 		return new Analysis( $locale, new Tokenizer( new WordPressAccentFolder( $locale ), $locale ), $filtered instanceof Stemmer ? $filtered : $stemmer );
 	}

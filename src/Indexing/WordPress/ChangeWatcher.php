@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Infrastructure\ChangeNotes;
-use FastSiteSearch\Indexing\Infrastructure\PostPrinter;
-use FastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostPrinter;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use Throwable;
 use WP_User;
 
@@ -75,7 +75,7 @@ final class ChangeWatcher {
 		 *
 		 * @param int|list<int> $post_ids The posts that have to be read again.
 		 */
-		$this->on( 'fast_site_search_reindex', fn ( int|array $post_ids ) => $this->note( array_map( intval( ... ), (array) $post_ids ) ) );
+		$this->on( 'ikes_fast_site_search_reindex', fn ( int|array $post_ids ) => $this->note( array_map( intval( ... ), (array) $post_ids ) ) );
 
 		$this->on( 'shutdown', $this->finish( ... ), 1000 );
 	}

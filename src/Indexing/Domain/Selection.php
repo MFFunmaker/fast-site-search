@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
 /**
  * What the owner of a site has chosen to have found. Everything else is as on any site, so a post type that a plugin adds

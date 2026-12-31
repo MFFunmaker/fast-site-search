@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Domain\Posting;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Posting;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use RuntimeException;
 
 /**

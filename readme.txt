@@ -1,4 +1,4 @@
-=== Fast Site Search ===
+=== Ike's Fast Site Search ===
 Contributors: isaacborup
 Tags: search, relevance, fuzzy search, synonyms, woocommerce search
 Requires at least: 6.5
@@ -8,7 +8,7 @@ Stable tag: 0.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Fast search with its own index. Puts the best posts first, forgives typos, and finds categories, tags, authors and SKUs.
+Fast site search that handles typos and puts the best matches first. No bloat, no yearly bill, and nothing leaves your site. You're welcome.
 
 == Description ==
 
@@ -49,38 +49,48 @@ Of a post that only members may read, visitors and members find what everybody s
 
 These filters change what is indexed. A new index is made after a change, while the old one goes on answering:
 
-* `fast_site_search_post_types`, `fast_site_search_taxonomies` and `fast_site_search_meta_keys`: which are indexed. They have the last word over the settings page.
-* `fast_site_search_stemmer`: how the forms of a word are recognized, for languages other than English. After a change of this one WordPress answers until the new index is ready.
-* `fast_site_search_added_fields`: the fields that your plugin adds, with the name and the usual weight that the settings page shows for them.
-* `fast_site_search_prints`: whether the index has what a block or a shortcode shows, by its name.
+* `ikes_fast_site_search_post_types`, `ikes_fast_site_search_taxonomies` and `ikes_fast_site_search_meta_keys`: which are indexed. They have the last word over the settings page.
+* `ikes_fast_site_search_stemmer`: how the forms of a word are recognized, for languages other than English. After a change of this one WordPress answers until the new index is ready.
+* `ikes_fast_site_search_added_fields`: the fields that your plugin adds, with the name and the usual weight that the settings page shows for them.
+* `ikes_fast_site_search_prints`: whether the index has what a block or a shortcode shows, by its name.
 
 These change what is indexed of a post, from the next time that it is read:
 
-* `fast_site_search_post_ids`: which posts are indexed.
-* `fast_site_search_fields` and `fast_site_search_batch_fields`: the text of one post or of many, with fields of your own.
-* `fast_site_search_members_only`: which posts only members may read, so that nothing of their text is in the index. When your answer changes, the posts are read again within the hour.
+* `ikes_fast_site_search_post_ids`: which posts are indexed.
+* `ikes_fast_site_search_fields` and `ikes_fast_site_search_batch_fields`: the text of one post or of many, with fields of your own.
+* `ikes_fast_site_search_members_only`: which posts only members may read, so that nothing of their text is in the index. When your answer changes, the posts are read again within the hour.
 
 These work at once:
 
-* `fast_site_search_weights`: what each field is worth.
-* `fast_site_search_synonyms`: what else to look for when a word is typed.
-* `fast_site_search_answers`: whether the index answers a search or WordPress does.
-* `fast_site_search_cache_query`: whether the results of a search are kept for a while, on a site with an object cache such as Redis.
+* `ikes_fast_site_search_weights`: what each field is worth.
+* `ikes_fast_site_search_synonyms`: what else to look for when a word is typed.
+* `ikes_fast_site_search_answers`: whether the index answers a search or WordPress does.
+* `ikes_fast_site_search_cache_query`: whether the results of a search are kept for a while, on a site with an object cache such as Redis.
 
-`do_action( 'fast_site_search_reindex', $post_ids )` has posts read again.
+`do_action( 'ikes_fast_site_search_reindex', $post_ids )` has posts read again.
 
 This makes titles count for more than the settings page says, and finds "trousers" when "pants" is typed (filters are one-directional, so add both directions if you want both):
 
-`add_filter( 'fast_site_search_weights', fn ( $weights ) => array( 'title' => 8 ) + $weights );
-add_filter( 'fast_site_search_synonyms', function ( $synonyms ) {
+`add_filter( 'ikes_fast_site_search_weights', fn ( $weights ) => array( 'title' => 8 ) + $weights );
+add_filter( 'ikes_fast_site_search_synonyms', function ( $synonyms ) {
 	$synonyms['pants'][] = 'trousers';
 	return $synonyms;
 } );`
 
 With WP-CLI:
 
-* `wp fast-site-search rebuild` makes a new index.
-* `wp fast-site-search status` shows how the index is doing, and which posts could not be indexed, or only without what their blocks and shortcodes show.
+* `wp ikes-fast-site-search rebuild` makes a new index.
+* `wp ikes-fast-site-search status` shows how the index is doing, and which posts could not be indexed, or only without what their blocks and shortcodes show.
+
+= Who is Ike? =
+
+Ike builds WordPress plugins. He looks grumpy because he has seen what slow, bloated plugins do to good websites. He's actually a nice guy, and he builds the plugins he always wanted to have himself.
+
+* **Fast.** The heavy work runs in the background, so your visitors don't have to wait for it.
+* **Secure.** Ike has spent years writing secure PHP software. He checks every release for security holes before it goes out, and if somebody finds one anyway, fixing it comes first.
+* **Private.** Ike doesn't want your data. If a plugin has to send something to another service, its page tells you what and why.
+* **Complete.** You get all the features. It isn't a trial, and nothing is locked.
+* **Easy.** Turn it on and it works. You can change the settings later if you want to.
 
 == Installation ==
 
@@ -88,7 +98,7 @@ With WP-CLI:
 2. The index is made in the background. That takes seconds on a small site and a few minutes on a very large one. Until it is ready, WordPress answers searches as before.
 3. Settings > Fast Site Search shows how far it is. There you can also try searches, and change what counts.
 
-The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post.
+The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp ikes-fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post.
 
 It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5.7 and 8.0 and with MariaDB 10.11.
 
@@ -96,7 +106,7 @@ It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5
 
 = How large is the index? =
 
-It depends on your texts. 171,332 scientific abstracts take about 260 MB. It is kept in tables of its own, whose names begin with your site's prefix and `fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
+It depends on your texts. 171,332 scientific abstracts take about 260 MB. It is kept in tables of its own, whose names begin with your site's prefix and `ikes_fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
 
 = What happens when I turn it off or delete it? =
 
@@ -114,7 +124,7 @@ Yes. Each site has its own index.
 
 Only `_sku` unless you add others under Settings > Fast Site Search, because custom fields often hold things that visitors must not see. A theme or plugin can add them too:
 
-`add_filter( 'fast_site_search_meta_keys', fn ( $keys ) => array( ...$keys, 'isbn' ) );`
+`add_filter( 'ikes_fast_site_search_meta_keys', fn ( $keys ) => array( ...$keys, 'isbn' ) );`
 
 = Is the text of synced patterns, tables and shortcodes found? =
 
@@ -122,7 +132,7 @@ Yes, in the posts that show it, as somebody reads it who is not logged in. When 
 
 When nearly all posts of a very large site show the same pattern, reading them again takes a while: more than 20 minutes for 95,000 posts on a desktop computer. A new index took 2 to 4 minutes there, so "Rebuild index" under Settings > Fast Site Search is faster. Posts that you save meanwhile are found within seconds.
 
-What is not the post's own content is left out: lists of other posts, menus, calendars, comments, forms, carts and accounts. This is decided by the name of the block or shortcode, and developers can decide otherwise with the filter `fast_site_search_prints`.
+What is not the post's own content is left out: lists of other posts, menus, calendars, comments, forms, carts and accounts. This is decided by the name of the block or shortcode, and developers can decide otherwise with the filter `ikes_fast_site_search_prints`.
 
 Some changes can't be noticed: when a shortcode takes its text from a table of its own or from another website, or when you change the settings of a plugin that hides text. Then press "Rebuild index" under Settings > Fast Site Search. WordPress asks no other website and sends no mail while it reads posts for the index, so a text that comes from another website may be missing.
 
@@ -142,14 +152,14 @@ If a shortcode or a block keeps only a part of a post for members, the index doe
 
 MemberPress, WooCommerce Memberships, s2Member and Memberful are not supported, and Restrict Content Pro has not been tried. With these, or with rules of your own, say which posts are for members. This is for all posts in a category:
 
-`add_filter( 'fast_site_search_members_only', fn ( $members_only, $post_ids ) => array(
+`add_filter( 'ikes_fast_site_search_members_only', fn ( $members_only, $post_ids ) => array(
 	...$members_only,
 	...array_filter( $post_ids, fn ( $post_id ) => has_category( 'members', $post_id ) ),
 ), 10, 2 );`
 
 = A post is not found. Why? =
 
-Settings > Fast Site Search shows whether the index is ready, which posts it could not read, and which ones it has without what their blocks and shortcodes show, and so does `wp fast-site-search status`. If you try a search there, you also see where its words are found. A post of a type that is left out of searches, a private post and one with a password are never in it. One that only members may read is found by its title, but not by its text.
+Settings > Fast Site Search shows whether the index is ready, which posts it could not read, and which ones it has without what their blocks and shortcodes show, and so does `wp ikes-fast-site-search status`. If you try a search there, you also see where its words are found. A post of a type that is left out of searches, a private post and one with a password are never in it. One that only members may read is found by its title, but not by its text.
 
 == Screenshots ==
 

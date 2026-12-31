@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application;
+namespace IkesFastSiteSearch\Indexing\Application;
 
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
 
 /**
  * Starts a new index although the present one may be fine. KeepIndex makes it.

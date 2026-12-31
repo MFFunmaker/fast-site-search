@@ -1,19 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Application\Contracts\IndexDescription;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedField;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Indexing\Application\DescribeIndex;
-use FastSiteSearch\Indexing\Application\SelectContent;
-use FastSiteSearch\Indexing\Domain\Selection;
-use FastSiteSearch\Indexing\Domain\Selections;
-use FastSiteSearch\Indexing\Infrastructure\AddedFields;
-use FastSiteSearch\Indexing\Infrastructure\MembersOnly;
-use FastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexDescription;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
+use IkesFastSiteSearch\Indexing\Application\SelectContent;
+use IkesFastSiteSearch\Indexing\Domain\Selection;
+use IkesFastSiteSearch\Indexing\Domain\Selections;
+use IkesFastSiteSearch\Indexing\Infrastructure\AddedFields;
+use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
+use IkesFastSiteSearch\Indexing\Infrastructure\WordPressCorpus;
 
 /**
  * The index of the current site, for those who look after it.
@@ -60,10 +60,10 @@ final readonly class SiteIndex implements IndexManagement {
 	}
 
 	public function has_other_influence(): bool {
-		return has_filter( 'fast_site_search_post_types' )
-			|| has_filter( 'fast_site_search_taxonomies' )
-			|| has_filter( 'fast_site_search_meta_keys' )
-			|| has_filter( 'fast_site_search_post_ids' );
+		return has_filter( 'ikes_fast_site_search_post_types' )
+			|| has_filter( 'ikes_fast_site_search_taxonomies' )
+			|| has_filter( 'ikes_fast_site_search_meta_keys' )
+			|| has_filter( 'ikes_fast_site_search_post_ids' );
 	}
 
 	public function unknown_memberships(): array {

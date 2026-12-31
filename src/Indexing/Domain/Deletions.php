@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
-use FastSiteSearch\Language\Domain\Typos;
+use IkesFastSiteSearch\Language\Domain\Typos;
 
 /**
  * Finds words that are spelled alike without comparing a word with every other one.

@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * The condition that a row of WordPress's posts table meets when it belongs to a corpus. A post with a password does not,

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure\Membership;
+namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
 use UserAccessManager\Config\WordpressConfig;
 use UserAccessManager\UserGroup\AbstractUserGroup;

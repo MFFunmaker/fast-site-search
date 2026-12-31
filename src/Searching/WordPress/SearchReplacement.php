@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
 use Closure;
-use FastSiteSearch\Searching\Infrastructure\PostOrder;
-use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use Throwable;
 use WeakMap;
 use WP_Post;
@@ -324,7 +324,7 @@ final class SearchReplacement {
 		 * @param bool     $answers Whether it does.
 		 * @param WP_Query $query   The search.
 		 */
-		return (bool) apply_filters( 'fast_site_search_answers', $answers, $query );
+		return (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
 	}
 
 	/**

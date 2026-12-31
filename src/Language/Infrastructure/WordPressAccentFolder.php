@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Language\Infrastructure;
+namespace IkesFastSiteSearch\Language\Infrastructure;
 
-use FastSiteSearch\Language\Domain\AccentFolder;
+use IkesFastSiteSearch\Language\Domain\AccentFolder;
 
 /**
  * WordPress's rules for Latin letters. They differ by language: "ü" is "ue" in German and "u" elsewhere.

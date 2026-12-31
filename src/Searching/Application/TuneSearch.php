@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
-use FastSiteSearch\Language\Domain\Tokenizer;
-use FastSiteSearch\Searching\Domain\Synonyms;
-use FastSiteSearch\Searching\Domain\Tuning;
-use FastSiteSearch\Searching\Domain\Tunings;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Domain\Tuning;
+use IkesFastSiteSearch\Searching\Domain\Tunings;
 
 /**
  * Sets the site's search as its owner wants it.

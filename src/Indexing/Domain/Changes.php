@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
 /**
  * The posts that changed since they were last indexed.

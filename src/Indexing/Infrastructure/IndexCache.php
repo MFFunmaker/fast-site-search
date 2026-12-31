@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexedField;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedKind;
-use FastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedKind;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 
 /**
  * Persistent WordPress object-cache adapter for index primitives (metadata, dictionary lookups, and bounded posting

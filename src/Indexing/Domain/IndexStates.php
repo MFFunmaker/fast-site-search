@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
 /**
  * Where a site's index state is kept.

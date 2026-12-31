@@ -1,15 +1,15 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexedField;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedKind;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedOccurrence;
-use FastSiteSearch\Indexing\Application\Contracts\IndexedTerm;
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\Posting;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedKind;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedOccurrence;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedTerm;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Posting;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final class WpdbIndexReader implements IndexReader {
 

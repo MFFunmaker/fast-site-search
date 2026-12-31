@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application\Contracts;
+namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * The names of the parts of a post that are indexed apart, so that searching and administration speak the same field

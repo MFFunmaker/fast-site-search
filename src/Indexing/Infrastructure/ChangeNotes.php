@@ -1,12 +1,12 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\RiskyWork;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use wpdb;
 
 /**

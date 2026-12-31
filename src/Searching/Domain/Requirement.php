@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
 /**
  * Which words of a search a post is asked to have.

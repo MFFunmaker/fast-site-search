@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
 
 /**
  * Finds out which of the site's terms may be meant by the words of a search.

@@ -8,18 +8,18 @@
 	const { __, _n, sprintf } = wp.i18n;
 	const { unroll, rollUp, isPressed } = app.motion;
 	const { say, show, number, plain, placesOf, mark } = app.text;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 
 	/** What a value looks like, in two letters. */
 	const LOOKS = { text: 'Aa', code: 'A1', number: '12', date: '31', switch: '0/1', link: '↗', data: '{ }' };
 
 	const reasonFor = ( kind ) => ( {
-		number: __( 'These are numbers, and few people search for those.', 'fast-site-search' ),
-		date: __( 'These are dates, and few people search for those.', 'fast-site-search' ),
-		switch: __( 'This is only yes or no, so there is nothing in it to search for.', 'fast-site-search' ),
-		link: __( 'These are addresses of pages or files, and few people search for those.', 'fast-site-search' ),
-		data: __( 'A plugin keeps its data in here, and nobody searches for that.', 'fast-site-search' ),
+		number: __( 'These are numbers, and few people search for those.', 'ikes-fast-site-search' ),
+		date: __( 'These are dates, and few people search for those.', 'ikes-fast-site-search' ),
+		switch: __( 'This is only yes or no, so there is nothing in it to search for.', 'ikes-fast-site-search' ),
+		link: __( 'These are addresses of pages or files, and few people search for those.', 'ikes-fast-site-search' ),
+		data: __( 'A plugin keeps its data in here, and nobody searches for that.', 'ikes-fast-site-search' ),
 	} )[ kind ] ?? '';
 
 	/**
@@ -72,27 +72,27 @@
 
 		const benefitOf = ( field ) => {
 			if ( field.isNew ) {
-				return __( 'Your newest posts don’t have it. Check that the name is exactly as in the database.', 'fast-site-search' );
+				return __( 'Your newest posts don’t have it. Check that the name is exactly as in the database.', 'ikes-fast-site-search' );
 			}
 
 			if ( has( field.name ) ) {
-				return __( 'Visitors can search this one already. It takes you to its slider.', 'fast-site-search' );
+				return __( 'Visitors can search this one already. It takes you to its slider.', 'ikes-fast-site-search' );
 			}
 
 			if ( field.is_private ) {
-				return __( 'This looks private. Anyone could find out what is in it by searching.', 'fast-site-search' );
+				return __( 'This looks private. Anyone could find out what is in it by searching.', 'ikes-fast-site-search' );
 			}
 
 			const [ asTyped, sample ] = field.is_useful ? sampleWith( input.value.trim(), field ) : [];
 
 			if ( sample ) {
 				/* translators: 1: what somebody types into the search, 2: what is in a custom field */
-				return sprintf( __( 'Whoever types “%1$s” would then find everything with “%2$s”.', 'fast-site-search' ), asTyped, sample );
+				return sprintf( __( 'Whoever types “%1$s” would then find everything with “%2$s”.', 'ikes-fast-site-search' ), asTyped, sample );
 			}
 
 			return field.is_useful && field.example
 				/* translators: 1: what somebody types into the search, 2: title of a post */
-				? sprintf( __( 'Whoever types “%1$s” would then find “%2$s”.', 'fast-site-search' ), field.example.search, field.example.title )
+				? sprintf( __( 'Whoever types “%1$s” would then find “%2$s”.', 'ikes-fast-site-search' ), field.example.search, field.example.title )
 				: reasonFor( field.kind );
 		};
 
@@ -106,7 +106,7 @@
 
 			if ( first ) {
 				/* translators: 1: a kind of content, such as "Products", 2: number of posts that have a custom field, 3: number of posts */
-				find( '.fss-share', option ).firstChild.textContent = sprintf( __( '%1$s: %2$s of %3$s', 'fast-site-search' ), first.type, number.format( first.with ), number.format( first.of ) );
+				find( '.fss-share', option ).firstChild.textContent = sprintf( __( '%1$s: %2$s of %3$s', 'ikes-fast-site-search' ), first.type, number.format( first.with ), number.format( first.of ) );
 				find( '.fss-line', option ).style.setProperty( '--share', first.with / first.of );
 			}
 
@@ -138,7 +138,7 @@
 			option.dataset.new = '';
 			find( '.fss-look', option ).textContent = '+';
 			/* translators: %s: name of a custom field */
-			find( '.fss-label', option ).textContent = sprintf( __( 'Add “%s”', 'fast-site-search' ), name );
+			find( '.fss-label', option ).textContent = sprintf( __( 'Add “%s”', 'ikes-fast-site-search' ), name );
 			option.setAttribute( 'aria-description', benefitOf( { name, isNew: true } ) );
 
 			return option;
@@ -154,9 +154,9 @@
 		}, 0 );
 
 		const groupsOf = ( fields ) => [
-			[ __( 'Worth searching', 'fast-site-search' ), fields.filter( ( field ) => ! field.is_private && field.is_useful ) ],
-			[ __( 'Rarely searched for', 'fast-site-search' ), fields.filter( ( field ) => ! field.is_private && ! field.is_useful ) ],
-			[ __( 'Looks private', 'fast-site-search' ), fields.filter( ( field ) => field.is_private ) ],
+			[ __( 'Worth searching', 'ikes-fast-site-search' ), fields.filter( ( field ) => ! field.is_private && field.is_useful ) ],
+			[ __( 'Rarely searched for', 'ikes-fast-site-search' ), fields.filter( ( field ) => ! field.is_private && ! field.is_useful ) ],
+			[ __( 'Looks private', 'ikes-fast-site-search' ), fields.filter( ( field ) => field.is_private ) ],
 		].filter( ( [ , its ] ) => its.length > 0 );
 
 		const drawGroup = ( [ name, fields ], i, words ) => {
@@ -209,16 +209,16 @@
 			list.setAttribute( 'aria-busy', isLoading );
 			find( '[data-bones]' ).hidden = ! isLoading;
 			show( message, isLoading || fitting.length || typed ? '' : known
-				? __( 'Your posts have no custom fields yet. If you know the name of one, type it above.', 'fast-site-search' )
-				: __( 'Your custom fields can’t be shown right now. If you know the name of one, type it above.', 'fast-site-search' ) );
+				? __( 'Your posts have no custom fields yet. If you know the name of one, type it above.', 'ikes-fast-site-search' )
+				: __( 'Your custom fields can’t be shown right now. If you know the name of one, type it above.', 'ikes-fast-site-search' ) );
 			// Enter takes the first one. A finger takes any, so none is ahead of the others.
 			activate( document.activeElement === input ? all()[ 0 ] : null );
 			list.scrollTop = 0;
 
 			tell( isLoading
-				? __( 'Looking through your posts…', 'fast-site-search' )
+				? __( 'Looking through your posts…', 'ikes-fast-site-search' )
 				/* translators: %s: number of custom fields */
-				: sprintf( _n( '%s custom field', '%s custom fields', fitting.length, 'fast-site-search' ), number.format( fitting.length ) ) );
+				: sprintf( _n( '%s custom field', '%s custom fields', fitting.length, 'ikes-fast-site-search' ), number.format( fitting.length ) ) );
 
 			if ( known && ! typed ) {
 				size();
@@ -341,4 +341,4 @@
 		panel.addEventListener( 'focusout', ( event ) => isOpen && ! isPressed() && isOutside( event.relatedTarget ) && close() );
 		document.addEventListener( 'click', ( event ) => isOpen && event.target.isConnected && isOutside( event.target ) && close() );
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application;
+namespace IkesFastSiteSearch\Indexing\Application;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexDescription;
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Domain\IndexStates;
-use FastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexDescription;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
 
 /**
  * Tells how the site's index is doing.

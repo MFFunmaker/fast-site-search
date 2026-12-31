@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure\Membership;
+namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use SwpmProtection;
 
 final readonly class SimpleMembership extends MembershipPlugin {

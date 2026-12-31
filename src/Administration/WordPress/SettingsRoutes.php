@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Administration\WordPress;
+namespace IkesFastSiteSearch\Administration\WordPress;
 
 use Closure;
-use FastSiteSearch\Administration\Infrastructure\CustomFields;
-use FastSiteSearch\Indexing\Application\Contracts\IndexManagement;
-use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use IkesFastSiteSearch\Administration\Infrastructure\CustomFields;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
+use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 use InvalidArgumentException;
 use Throwable;
 use WP_Error;
@@ -16,7 +16,7 @@ use WP_REST_Request;
  */
 final readonly class SettingsRoutes {
 
-	private const string ROUTES = 'fast-site-search/v1';
+	private const string ROUTES = 'ikes-fast-site-search/v1';
 
 	/** Seconds of work on the index in one request of the page, which then shows how far it is. */
 	private const float AT_ONCE = 2;
@@ -122,11 +122,11 @@ final readonly class SettingsRoutes {
 					try {
 						return $answer( $request );
 					} catch ( InvalidArgumentException $error ) {
-						return new WP_Error( 'fast_site_search_failed', $error->getMessage(), array( 'status' => 400 ) );
+						return new WP_Error( 'ikes_fast_site_search_failed', $error->getMessage(), array( 'status' => 400 ) );
 					} catch ( Throwable $error ) {
 						wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
 
-						return new WP_Error( 'fast_site_search_failed', __( 'Fast Site Search could not complete the request.', 'fast-site-search' ), array( 'status' => 500 ) );
+						return new WP_Error( 'ikes_fast_site_search_failed', __( "Ike's Fast Site Search could not complete the request.", 'ikes-fast-site-search' ), array( 'status' => 500 ) );
 					}
 				},
 			)
@@ -163,15 +163,15 @@ final readonly class SettingsRoutes {
 		$tuning = ( $this->tuning )();
 
 		if ( ! array_diff( array_keys( $index->types() ), $request['left_out_types'] ) ) {
-			return new WP_Error( 'fast_site_search_nothing_found', __( 'Choose at least one kind of content.', 'fast-site-search' ), array( 'status' => 400 ) );
+			return new WP_Error( 'ikes_fast_site_search_nothing_found', __( 'Choose at least one kind of content.', 'ikes-fast-site-search' ), array( 'status' => 400 ) );
 		}
 
 		$unusable = $tuning->save( $request['weights'], $request['synonyms'] );
 
 		if ( $unusable ) {
 			return new WP_Error(
-				'fast_site_search_unusable_words',
-				__( 'Some synonyms are not single words.', 'fast-site-search' ),
+				'ikes_fast_site_search_unusable_words',
+				__( 'Some synonyms are not single words.', 'ikes-fast-site-search' ),
 				array(
 					'status' => 400,
 					'words'  => $unusable,
@@ -204,6 +204,6 @@ final readonly class SettingsRoutes {
 
 		return $index->rebuild()
 			? ( $this->settings )( $index )->status()
-			: new WP_Error( 'fast_site_search_busy', __( 'Another process is working on the index right now. Try again in a minute.', 'fast-site-search' ), array( 'status' => 409 ) );
+			: new WP_Error( 'ikes_fast_site_search_busy', __( 'Another process is working on the index right now. Try again in a minute.', 'ikes-fast-site-search' ), array( 'status' => 409 ) );
 	}
 }

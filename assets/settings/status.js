@@ -5,7 +5,7 @@
 	const { __, _n, sprintf } = wp.i18n;
 	const { Spring } = app.motion;
 	const { say, number, safeUrl } = app.text;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 	const pause = ( ms ) => new Promise( ( done ) => setTimeout( done, ms ) );
 
@@ -41,41 +41,41 @@
 			}
 
 			return minutes < 1
-				? __( 'Less than a minute left.', 'fast-site-search' )
+				? __( 'Less than a minute left.', 'ikes-fast-site-search' )
 				/* translators: %s: number of minutes */
-				: sprintf( _n( 'About %s minute left.', 'About %s minutes left.', Math.round( minutes ), 'fast-site-search' ), number.format( Math.round( minutes ) ) );
+				: sprintf( _n( 'About %s minute left.', 'About %s minutes left.', Math.round( minutes ), 'ikes-fast-site-search' ), number.format( Math.round( minutes ) ) );
 		};
 
 		/** What is read out when it changes, and what is only there to be seen because it changes all the time. */
 		const textsFor = ( now ) => {
 			if ( now.held_up ) {
-				return [ __( 'The new index has to wait, because too many items could not be read.', 'fast-site-search' ) ];
+				return [ __( 'The new index has to wait, because too many items could not be read.', 'ikes-fast-site-search' ) ];
 			}
 
 			if ( now.stage === 'reading' ) {
 				return [
-					__( 'Building the index.', 'fast-site-search' ),
+					__( 'Building the index.', 'ikes-fast-site-search' ),
 					/* translators: 1: number of posts, pages and so on, 2: how many there are */
-					sprintf( __( '%1$s of %2$s items read.', 'fast-site-search' ), number.format( now.read ), number.format( Math.max( now.read, now.expected ) ) ),
+					sprintf( __( '%1$s of %2$s items read.', 'ikes-fast-site-search' ), number.format( now.read ), number.format( Math.max( now.read, now.expected ) ) ),
 					timeLeft( now ),
 				];
 			}
 
 			if ( now.stage ) {
-				return [ __( 'Building the index: sorting the words.', 'fast-site-search' ) ];
+				return [ __( 'Building the index: sorting the words.', 'ikes-fast-site-search' ) ];
 			}
 
 			if ( ! now.searchable ) {
-				return [ __( 'The first index is about to be built.', 'fast-site-search' ) ];
+				return [ __( 'The first index is about to be built.', 'ikes-fast-site-search' ) ];
 			}
 
 			return [
 				now.waiting
 					/* translators: %s: number of posts, pages and so on that have changed */
-					? sprintf( _n( '%s change is waiting.', '%s changes are waiting.', now.waiting, 'fast-site-search' ), number.format( now.waiting ) )
-					: __( 'The index is up to date.', 'fast-site-search' ),
+					? sprintf( _n( '%s change is waiting.', '%s changes are waiting.', now.waiting, 'ikes-fast-site-search' ), number.format( now.waiting ) )
+					: __( 'The index is up to date.', 'ikes-fast-site-search' ),
 				/* translators: %s: number of posts, pages and so on */
-				sprintf( _n( '%s item in it.', '%s items in it.', now.posts, 'fast-site-search' ), number.format( now.posts ) ),
+				sprintf( _n( '%s item in it.', '%s items in it.', now.posts, 'ikes-fast-site-search' ), number.format( now.posts ) ),
 			];
 		};
 
@@ -117,8 +117,8 @@
 
 			if ( now.stage || ! now.searchable ) {
 				seen.push( now.searchable
-					? __( 'Visitors search the previous one until then.', 'fast-site-search' )
-					: __( 'WordPress answers searches until then.', 'fast-site-search' ) );
+					? __( 'Visitors search the previous one until then.', 'ikes-fast-site-search' )
+					: __( 'WordPress answers searches until then.', 'ikes-fast-site-search' ) );
 			}
 
 			status = now;
@@ -139,8 +139,8 @@
 			}
 
 			failures.open ||= now.held_up;
-			drawItems( failures, __( 'Some items could not be read. They are tried again within the hour.', 'fast-site-search' ), now.failures );
-			drawItems( unprinted, __( 'Some items can’t be found by what their blocks and shortcodes show, because that ends with an error. They are tried again when you save them.', 'fast-site-search' ), now.unprinted );
+			drawItems( failures, __( 'Some items could not be read. They are tried again within the hour.', 'ikes-fast-site-search' ), now.failures );
+			drawItems( unprinted, __( 'Some items can’t be found by what their blocks and shortcodes show, because that ends with an error. They are tried again when you save them.', 'ikes-fast-site-search' ), now.unprinted );
 			isNew && isReady();
 		};
 
@@ -217,4 +217,4 @@
 
 		return { draw, follow, now: () => status };
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

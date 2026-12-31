@@ -1,12 +1,12 @@
 <?php
 
-namespace FastSiteSearch;
+namespace IkesFastSiteSearch;
 
 use Closure;
-use FastSiteSearch\Administration\AdministrationModule;
-use FastSiteSearch\Indexing\IndexingModule;
-use FastSiteSearch\Language\LanguageModule;
-use FastSiteSearch\Searching\SearchingModule;
+use IkesFastSiteSearch\Administration\AdministrationModule;
+use IkesFastSiteSearch\Indexing\IndexingModule;
+use IkesFastSiteSearch\Language\LanguageModule;
+use IkesFastSiteSearch\Searching\SearchingModule;
 
 /**
  * Builds each bounded context's module and boots it. This is the only place that knows every context.

@@ -2,10 +2,10 @@
 /**
  * Finds the plugin's classes by their namespace. The plugin and its uninstaller both need them.
  *
- * @package FastSiteSearch
+ * @package IkesFastSiteSearch
  */
 
-namespace FastSiteSearch;
+namespace IkesFastSiteSearch;
 
 defined( 'ABSPATH' ) || exit;
 

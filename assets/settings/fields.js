@@ -5,7 +5,7 @@
 	const { __, sprintf } = wp.i18n;
 	const { open, close, glide, reveal, isOn, isLeaving } = app.motion;
 	const { say } = app.text;
-	const page = document.getElementById( 'fast-site-search' );
+	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 
 	/**
@@ -42,7 +42,7 @@
 
 		const prepare = ( field ) => {
 			/* translators: %s: name of a custom field */
-			find( '[data-remove-field]', field )?.setAttribute( 'aria-label', sprintf( __( 'Stop searching %s', 'fast-site-search' ), labelOf( field ) ) );
+			find( '[data-remove-field]', field )?.setAttribute( 'aria-label', sprintf( __( 'Stop searching %s', 'ikes-fast-site-search' ), labelOf( field ) ) );
 			sliders.set( field, app.slider( find( '.fss-slider', field ) ) );
 			draw( field );
 		};
@@ -75,7 +75,7 @@
 		const check = () => {
 			const hasOne = all().some( ( field ) => weightOf( field ) > 0 );
 
-			reveal( find( '[data-fields-error]' ), hasOne ? '' : __( 'Turn at least one up, or nobody finds anything.', 'fast-site-search' ) );
+			reveal( find( '[data-fields-error]' ), hasOne ? '' : __( 'Turn at least one up, or nobody finds anything.', 'ikes-fast-site-search' ) );
 
 			return hasOne ? null : inputOf( list );
 		};
@@ -208,4 +208,4 @@
 			showOnly: ( names ) => all().forEach( ( field ) => field.toggleAttribute( 'data-quiet', Boolean( names ) && ! names.includes( field.dataset.field ) ) ),
 		};
 	};
-}( window.fastSiteSearch ??= {} ) );
+}( window.ikesFastSiteSearch ??= {} ) );

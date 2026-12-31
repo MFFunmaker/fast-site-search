@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 use Closure;
 use Error;
-use FastSiteSearch\Shared\Infrastructure\RiskyWork;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use Throwable;
 use WP_Block_Patterns_Registry;
 use WP_Block_Type;
@@ -180,7 +180,7 @@ final class PostPrinter {
 	 */
 	public static function reasons( array $given_up ): array {
 		$dangerous = self::dangerous( $given_up );
-		$further   = __( 'It did this in three posts, so it is left out of all others too. When it is repaired, save these three and rebuild the index.', 'fast-site-search' );
+		$further   = __( 'It did this in three posts, so it is left out of all others too. When it is repaired, save these three and rebuild the index.', 'ikes-fast-site-search' );
 
 		return array_map( fn ( array $one ) => $one['reason'] . ( in_array( $one['cause'], $dangerous, true ) ? " $further" : '' ), $given_up );
 	}
@@ -194,7 +194,7 @@ final class PostPrinter {
 		$interrupted = $this->work->interrupted();
 
 		if ( count( $interrupted ) === 1 ) {
-			$this->work->give_up( $interrupted[0], __( 'WordPress got stuck or was stopped while it read this post.', 'fast-site-search' ) );
+			$this->work->give_up( $interrupted[0], __( 'WordPress got stuck or was stopped while it read this post.', 'ikes-fast-site-search' ) );
 		} elseif ( $interrupted ) {
 			self::$suspects = $interrupted;
 		}
@@ -591,7 +591,7 @@ final class PostPrinter {
 	private function ended(): void {
 		$post_id = (int) self::$post?->ID;
 		$name    = (string) end( $this->running );
-		$reason  = rtrim( strtok( self::fatal_error() ?? __( 'It stopped WordPress.', 'fast-site-search' ), "\n" ), '.' ) . '.';
+		$reason  = rtrim( strtok( self::fatal_error() ?? __( 'It stopped WordPress.', 'ikes-fast-site-search' ), "\n" ), '.' ) . '.';
 		( $this->leave )();
 
 		$this->work->give_up( $post_id, $name === '' ? $reason : self::shown( $name ) . ": $reason", $name );

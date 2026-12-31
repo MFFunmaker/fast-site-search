@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Administration\WordPress;
+namespace IkesFastSiteSearch\Administration\WordPress;
 
 use Closure;
 
@@ -9,7 +9,7 @@ use Closure;
  */
 final readonly class SettingsPage {
 
-	private const string SLUG = 'fast-site-search';
+	private const string SLUG = 'ikes-fast-site-search';
 
 	/** Each one is about one part of the page, and only needs those before it. The last one starts the page. */
 	private const array SCRIPTS = array( 'text', 'motion', 'ranking', 'slider', 'fields', 'picker', 'words', 'status', 'preview', 'page' );
@@ -29,7 +29,7 @@ final readonly class SettingsPage {
 	}
 
 	private function add_to_menu(): void {
-		$page = add_options_page( __( 'Fast Site Search', 'fast-site-search' ), __( 'Fast Site Search', 'fast-site-search' ), 'manage_options', self::SLUG, $this->show( ... ) );
+		$page = add_options_page( __( "Ike's Fast Site Search", 'ikes-fast-site-search' ), __( 'Fast Site Search', 'ikes-fast-site-search' ), 'manage_options', self::SLUG, $this->show( ... ) );
 
 		if ( $page ) {
 			add_action( "admin_print_styles-$page", $this->add_assets( ... ) );
@@ -43,7 +43,7 @@ final readonly class SettingsPage {
 	 */
 	private function add_link( array $links ): array {
 		return current_user_can( 'manage_options' )
-			? array( 'settings' => sprintf( '<a href="%s">%s</a>', esc_url( admin_url( 'options-general.php?page=' . self::SLUG ) ), esc_html__( 'Settings', 'fast-site-search' ) ) ) + $links
+			? array( 'settings' => sprintf( '<a href="%s">%s</a>', esc_url( admin_url( 'options-general.php?page=' . self::SLUG ) ), esc_html__( 'Settings', 'ikes-fast-site-search' ) ) ) + $links
 			: $links;
 	}
 
@@ -58,16 +58,16 @@ final readonly class SettingsPage {
 			$handle = self::SLUG . "-$script";
 
 			wp_enqueue_script( $handle, "$url/$script.js", $last, (string) filemtime( "$path/$script.js" ), array( 'in_footer' => true ) );
-			wp_set_script_translations( $handle, 'fast-site-search' );
+			wp_set_script_translations( $handle, 'ikes-fast-site-search' );
 			$last = array( $handle );
 		}
 	}
 
 	private function show(): void {
 		$settings = ( $this->settings )()->all();
-		$encoded  = wp_json_encode( $settings + array( 'cron' => site_url( 'wp-cron.php?fast_site_search_work=1' ) ), JSON_HEX_TAG | JSON_HEX_AMP );
+		$encoded  = wp_json_encode( $settings + array( 'cron' => site_url( 'wp-cron.php?ikes_fast_site_search_work=1' ) ), JSON_HEX_TAG | JSON_HEX_AMP );
 
-		wp_add_inline_script( self::SLUG . '-page', 'window.fastSiteSearch.start = ' . ( is_string( $encoded ) ? $encoded : 'null' ) . ';', 'before' );
+		wp_add_inline_script( self::SLUG . '-page', 'window.ikesFastSiteSearch.start = ' . ( is_string( $encoded ) ? $encoded : 'null' ) . ';', 'before' );
 
 		require __DIR__ . '/settings-page.php';
 	}

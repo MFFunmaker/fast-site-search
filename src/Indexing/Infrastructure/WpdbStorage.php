@@ -1,18 +1,18 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 use Closure;
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Indexing\Domain\Documents;
-use FastSiteSearch\Indexing\Domain\Draft;
-use FastSiteSearch\Indexing\Domain\Generation;
-use FastSiteSearch\Indexing\Domain\Index;
-use FastSiteSearch\Indexing\Domain\Storage;
-use FastSiteSearch\Language\Domain\Stemmer;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\Lock;
-use FastSiteSearch\Shared\Infrastructure\RiskyWork;
+use IkesFastSiteSearch\Indexing\Domain\Changes;
+use IkesFastSiteSearch\Indexing\Domain\Documents;
+use IkesFastSiteSearch\Indexing\Domain\Draft;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
+use IkesFastSiteSearch\Indexing\Domain\Index;
+use IkesFastSiteSearch\Indexing\Domain\Storage;
+use IkesFastSiteSearch\Language\Domain\Stemmer;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use wpdb;
 
 /**
@@ -37,7 +37,7 @@ final readonly class WpdbStorage implements Storage {
 	 * Notes which posts are being printed, and which ones have ended PHP.
 	 */
 	public static function printing( Database $db, wpdb $wpdb ): RiskyWork {
-		return new RiskyWork( $db, $wpdb->options, 'fast_site_search_printing' );
+		return new RiskyWork( $db, $wpdb->options, 'ikes_fast_site_search_printing' );
 	}
 
 	public function create( Generation $generation ): void {

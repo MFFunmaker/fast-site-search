@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure\Membership;
+namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
 use Groups_Cache;
 use Groups_Post_Access;

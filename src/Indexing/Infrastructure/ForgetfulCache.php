@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 /**
  * Takes the place of an object cache that outlives the process, such as one in Redis, while posts are printed. What a block

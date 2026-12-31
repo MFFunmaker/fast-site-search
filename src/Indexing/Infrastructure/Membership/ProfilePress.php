@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure\Membership;
+namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
 use ProfilePress\Core\Classes\PROFILEPRESS_sql;
 use ProfilePress\Core\ContentProtection\Frontend\PostContent;

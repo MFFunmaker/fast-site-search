@@ -1,19 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
-use FastSiteSearch\Indexing\Application\CheckIndex;
-use FastSiteSearch\Indexing\Application\IndexChanges;
-use FastSiteSearch\Indexing\Application\KeepIndex;
-use FastSiteSearch\Indexing\Application\RebuildIndex;
-use FastSiteSearch\Indexing\Domain\Blueprint;
-use FastSiteSearch\Indexing\Domain\DamagedIndex;
-use FastSiteSearch\Indexing\Domain\TakenOver;
-use FastSiteSearch\Indexing\Infrastructure\PostPrinter;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
-use FastSiteSearch\Shared\Infrastructure\Lock;
-use FastSiteSearch\Shared\Infrastructure\LostLock;
+use IkesFastSiteSearch\Indexing\Application\CheckIndex;
+use IkesFastSiteSearch\Indexing\Application\IndexChanges;
+use IkesFastSiteSearch\Indexing\Application\KeepIndex;
+use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
+use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
+use IkesFastSiteSearch\Indexing\Domain\TakenOver;
+use IkesFastSiteSearch\Indexing\Infrastructure\PostPrinter;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
+use IkesFastSiteSearch\Shared\Infrastructure\LostLock;
 use Throwable;
 
 /**
@@ -22,19 +22,19 @@ use Throwable;
 final readonly class Worker {
 
 	/** The event for work that is known to be there. */
-	public const string WORK = 'fast_site_search_work';
+	public const string WORK = 'ikes_fast_site_search_work';
 
 	/** The hourly event that looks for work. */
-	public const string CHECK = 'fast_site_search_check';
+	public const string CHECK = 'ikes_fast_site_search_check';
 
 	/** The event that finds the posts that others may read than before. It is given the last post that was looked at. */
-	public const string COMPARE = 'fast_site_search_compare';
+	public const string COMPARE = 'ikes_fast_site_search_compare';
 
 	/** The event that finds the posts with some text. */
-	public const string FIND = 'fast_site_search_find';
+	public const string FIND = 'ikes_fast_site_search_find';
 
 	/** When every post was last compared with the index. */
-	public const string CHECKED_OPTION = 'fast_site_search_checked';
+	public const string CHECKED_OPTION = 'ikes_fast_site_search_checked';
 
 	/** Seconds after a response, when a process of the web server is kept busy. */
 	private const float AFTER_RESPONSE = 2;

@@ -1,16 +1,16 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Application\SearchPosts;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Ranking;
-use FastSiteSearch\Searching\Infrastructure\PostOrder;
-use FastSiteSearch\Searching\Infrastructure\QueryEligibility;
-use FastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Application\SearchPosts;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use WP_Query;
 
 /**
@@ -227,7 +227,7 @@ final readonly class SiteSearch {
 		 * @param bool     $can_cache True by default for non-random queries touching only core posts/taxonomy tables.
 		 * @param WP_Query $query     The search query.
 		 */
-		return (bool) apply_filters( 'fast_site_search_cache_query', $can_cache, $query );
+		return (bool) apply_filters( 'ikes_fast_site_search_cache_query', $can_cache, $query );
 	}
 
 	/**

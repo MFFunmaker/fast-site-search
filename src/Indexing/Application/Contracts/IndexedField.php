@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application\Contracts;
+namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * A part of posts that is indexed on its own.

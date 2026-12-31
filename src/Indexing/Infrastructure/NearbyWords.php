@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Deletions;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Domain\Deletions;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use RuntimeException;
 
 /**

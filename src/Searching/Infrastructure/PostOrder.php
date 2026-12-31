@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Puts posts in the order that a query of WordPress asks for, such as the newest first.

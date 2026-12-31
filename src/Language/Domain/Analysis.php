@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Language\Domain;
+namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * How text of one language becomes terms and stems. A post and a search can only meet when both went through the same

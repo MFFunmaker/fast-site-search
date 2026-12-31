@@ -1,15 +1,15 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
-use FastSiteSearch\Searching\Application\Contracts\Preview;
-use FastSiteSearch\Searching\Application\Contracts\PreviewedPost;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Findings;
-use FastSiteSearch\Searching\Domain\Occurrences;
-use FastSiteSearch\Searching\Domain\Relevance;
+use IkesFastSiteSearch\Searching\Application\Contracts\Preview;
+use IkesFastSiteSearch\Searching\Application\Contracts\PreviewedPost;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Findings;
+use IkesFastSiteSearch\Searching\Domain\Occurrences;
+use IkesFastSiteSearch\Searching\Domain\Relevance;
 
 /**
  * Tries a search with other settings, and tells what that changes and why each post is found.

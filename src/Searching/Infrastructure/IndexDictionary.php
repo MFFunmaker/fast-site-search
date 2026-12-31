@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Indexing\Application\Contracts\IndexedTerm;
-use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
-use FastSiteSearch\Searching\Domain\Dictionary;
-use FastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedTerm;
+use IkesFastSiteSearch\Indexing\Application\Contracts\IndexReader;
+use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\KnownTerm;
 
 /**
  * The dictionary, as the index has it.

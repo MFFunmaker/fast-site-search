@@ -1,14 +1,14 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Application\Contracts\Field;
-use FastSiteSearch\Indexing\Domain\Corpus;
-use FastSiteSearch\Indexing\Domain\Document;
-use FastSiteSearch\Indexing\Domain\Documents;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
-use FastSiteSearch\Shared\Infrastructure\RiskyWork;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Domain\Corpus;
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Documents;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use Throwable;
 use wpdb;
 
@@ -129,11 +129,11 @@ final class WpdbDocuments implements Documents {
 		 * Filters which of some posts are indexed. Leave out those that no search should find.
 		 *
 		 * A post is only looked at again when it changes. If something else decides this, do_action(
-		 * 'fast_site_search_reindex', $post_ids ) has the posts looked at.
+		 * 'ikes_fast_site_search_reindex', $post_ids ) has the posts looked at.
 		 *
 		 * @param list<int> $post_ids Posts that every visitor may read, of the types that are indexed.
 		 */
-		$wanted = (array) apply_filters( 'fast_site_search_post_ids', array_keys( $rows ) );
+		$wanted = (array) apply_filters( 'ikes_fast_site_search_post_ids', array_keys( $rows ) );
 
 		return array_diff_key( $rows, array_flip( array_map( intval( ... ), $wanted ) ) );
 	}
@@ -295,7 +295,7 @@ final class WpdbDocuments implements Documents {
 		 * @param array<int, array<string, string>> $fields   HTML or plain text by post ID and field name.
 		 * @param list<int>                         $post_ids The posts.
 		 */
-		$fields = $asks_others && $wanted ? (array) apply_filters( 'fast_site_search_batch_fields', $fields, $wanted ) : $fields;
+		$fields = $asks_others && $wanted ? (array) apply_filters( 'ikes_fast_site_search_batch_fields', $fields, $wanted ) : $fields;
 		$texts  = array();
 
 		foreach ( $posts as $id => $post ) {
@@ -324,7 +324,7 @@ final class WpdbDocuments implements Documents {
 			 *     meta:<key> and taxonomy:<name>.
 			 * @param int                   $post_id The post.
 			 */
-			$text = $asks_others ? array_filter( (array) apply_filters( 'fast_site_search_fields', $text, $id ), is_scalar( ... ) ) : $text;
+			$text = $asks_others ? array_filter( (array) apply_filters( 'ikes_fast_site_search_fields', $text, $id ), is_scalar( ... ) ) : $text;
 
 			// Of a post for members only what everybody sees, so its blocks and shortcodes are not printed either.
 			$texts[ $id ] = isset( $members_only[ $id ] ) ? array_filter( $text, fn ( int|string $field ) => Field::is_open( (string) $field ), ARRAY_FILTER_USE_KEY ) : $text;

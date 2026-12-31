@@ -1,19 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
 use Closure;
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Application\Contracts\Preview;
-use FastSiteSearch\Searching\Application\Contracts\SearchTuning;
-use FastSiteSearch\Searching\Application\CountPosts;
-use FastSiteSearch\Searching\Application\PreviewSearch;
-use FastSiteSearch\Searching\Application\TuneSearch;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\PostsOfTypes;
-use FastSiteSearch\Searching\Domain\Synonyms;
-use FastSiteSearch\Searching\Domain\Tuning;
-use FastSiteSearch\Searching\Domain\Tunings;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Application\Contracts\Preview;
+use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use IkesFastSiteSearch\Searching\Application\CountPosts;
+use IkesFastSiteSearch\Searching\Application\PreviewSearch;
+use IkesFastSiteSearch\Searching\Application\TuneSearch;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\PostsOfTypes;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Domain\Tuning;
+use IkesFastSiteSearch\Searching\Domain\Tunings;
 use WP_Query;
 
 /**
@@ -57,7 +57,7 @@ final readonly class SiteTuning implements SearchTuning {
 	}
 
 	public function has_other_influence(): bool {
-		return has_filter( 'fast_site_search_weights' ) || has_filter( 'fast_site_search_synonyms' );
+		return has_filter( 'ikes_fast_site_search_weights' ) || has_filter( 'ikes_fast_site_search_synonyms' );
 	}
 
 	public function save( array $weights, array $synonyms ): array {

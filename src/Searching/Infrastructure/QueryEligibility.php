@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Lets a search find the posts that a query of WordPress would, apart from the words: whatever it asks about types,

@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Indexing\Domain\Changes;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use wpdb;
 
 final readonly class WpdbChanges implements Changes {

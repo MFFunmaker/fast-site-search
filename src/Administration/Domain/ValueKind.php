@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Administration\Domain;
+namespace IkesFastSiteSearch\Administration\Domain;
 
 /**
  * What the values of a custom field are like.

@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application\Contracts;
+namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 
 /**
  * All that other contexts may know about the index. How it is stored is not part of it, and may change.

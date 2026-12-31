@@ -1,8 +1,8 @@
 <?php
 
-namespace FastSiteSearch\Searching\Domain;
+namespace IkesFastSiteSearch\Searching\Domain;
 
-use FastSiteSearch\Language\Domain\Typos;
+use IkesFastSiteSearch\Language\Domain\Typos;
 
 /**
  * Finds the word that was meant by a misspelled one.

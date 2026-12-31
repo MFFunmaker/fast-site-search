@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
 use WP_Query;
 use WPGraphQL\Data\Cursor\PostObjectCursor;

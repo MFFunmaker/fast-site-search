@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Administration\WordPress;
+namespace IkesFastSiteSearch\Administration\WordPress;
 
 /**
  * What people call a custom field.

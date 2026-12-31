@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
-use FastSiteSearch\Searching\Domain\Tuning;
-use FastSiteSearch\Searching\Domain\Tunings;
+use IkesFastSiteSearch\Searching\Domain\Tuning;
+use IkesFastSiteSearch\Searching\Domain\Tunings;
 use Throwable;
 
 /**
@@ -11,7 +11,7 @@ use Throwable;
  */
 final readonly class OptionTunings implements Tunings {
 
-	public const string OPTION = 'fast_site_search_tuning';
+	public const string OPTION = 'ikes_fast_site_search_tuning';
 
 	/**
 	 * @param array<string, float> $usual What the fields are worth that other plugins add, as long as the owner hasn't

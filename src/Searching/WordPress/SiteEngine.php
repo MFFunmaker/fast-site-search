@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Searching\WordPress;
+namespace IkesFastSiteSearch\Searching\WordPress;
 
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Synonyms;
-use FastSiteSearch\Searching\Domain\Tuning;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Synonyms;
+use IkesFastSiteSearch\Searching\Domain\Tuning;
 use WP_Query;
 
 /**
@@ -26,7 +26,7 @@ final readonly class SiteEngine {
 		 *     plugins add. 0 leaves a field out.
 		 * @param WP_Query             $query   The search.
 		 */
-		$weights = (array) apply_filters( 'fast_site_search_weights', $this->tuning->weights(), $query );
+		$weights = (array) apply_filters( 'ikes_fast_site_search_weights', $this->tuning->weights(), $query );
 		$weights = array_filter( $weights, fn ( mixed $weight ) => is_numeric( $weight ) && is_finite( (float) $weight ) && $weight >= 0 );
 
 		/**
@@ -36,7 +36,7 @@ final readonly class SiteEngine {
 		 *     spaces in them are left out.
 		 * @param WP_Query                $query    The search.
 		 */
-		$synonyms = (array) apply_filters( 'fast_site_search_synonyms', $this->tuning->others(), $query );
+		$synonyms = (array) apply_filters( 'ikes_fast_site_search_synonyms', $this->tuning->others(), $query );
 		$synonyms = array_map( fn ( mixed $others ) => array_filter( (array) $others, is_string( ... ) ), $synonyms );
 
 		return new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ) );

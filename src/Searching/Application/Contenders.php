@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
 /**
  * The posts that could get to the top of a search if its fields were worth something else.

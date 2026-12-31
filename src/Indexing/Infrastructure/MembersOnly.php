@@ -1,21 +1,21 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Indexing\Infrastructure\Membership\ContentControl;
-use FastSiteSearch\Indexing\Infrastructure\Membership\Groups;
-use FastSiteSearch\Indexing\Infrastructure\Membership\Members;
-use FastSiteSearch\Indexing\Infrastructure\Membership\MembershipPlugin;
-use FastSiteSearch\Indexing\Infrastructure\Membership\PaidMemberSubscriptions;
-use FastSiteSearch\Indexing\Infrastructure\Membership\PaidMembershipsPro;
-use FastSiteSearch\Indexing\Infrastructure\Membership\ProfilePress;
-use FastSiteSearch\Indexing\Infrastructure\Membership\RestrictContent;
-use FastSiteSearch\Indexing\Infrastructure\Membership\SimpleMembership;
-use FastSiteSearch\Indexing\Infrastructure\Membership\UltimateMember;
-use FastSiteSearch\Indexing\Infrastructure\Membership\UserAccessManager;
-use FastSiteSearch\Indexing\Infrastructure\Membership\WpMembers;
-use FastSiteSearch\Shared\Infrastructure\Database;
-use FastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\ContentControl;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\Groups;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\Members;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\MembershipPlugin;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\PaidMemberSubscriptions;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\PaidMembershipsPro;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\ProfilePress;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\RestrictContent;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\SimpleMembership;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\UltimateMember;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\UserAccessManager;
+use IkesFastSiteSearch\Indexing\Infrastructure\Membership\WpMembers;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use Throwable;
 use WP_Query;
 use wpdb;
@@ -26,7 +26,7 @@ use wpdb;
  */
 final readonly class MembersOnly {
 
-	private const string FILTER = 'fast_site_search_members_only';
+	private const string FILTER = 'ikes_fast_site_search_members_only';
 
 	/** So many posts are asked about at once. A membership plugin may load everything that WordPress has of them. */
 	private const int BATCH = 50;
@@ -167,13 +167,13 @@ final readonly class MembersOnly {
 		 * asked and no page is shown, whoever saves a post and wherever.
 		 *
 		 * Answer in every request, because any of them may work on the index. When your answer changes, do_action(
-		 * 'fast_site_search_reindex', $post_ids ) has the posts read again soon. Without it that takes up to an hour.
+		 * 'ikes_fast_site_search_reindex', $post_ids ) has the posts read again soon. Without it that takes up to an hour.
 		 *
 		 * @param list<int> $members_only The posts that a membership plugin keeps for its members, if it is one that this
 		 *     plugin knows.
 		 * @param list<int> $post_ids     All posts that are asked about.
 		 */
-		$answer = apply_filters( 'fast_site_search_members_only', $found, $post_ids );
+		$answer = apply_filters( 'ikes_fast_site_search_members_only', $found, $post_ids );
 
 		return array_values( array_intersect( $post_ids, array_filter( is_array( $answer ) ? $answer : $found, is_numeric( ... ) ) ) );
 	}

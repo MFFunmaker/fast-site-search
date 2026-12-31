@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 use Closure;
 use ReflectionFunction;
@@ -165,7 +165,7 @@ final class PrintedNames {
 		 *     once more, with false.
 		 * @param string $name   "acme/box" for a block, "box" for a shortcode.
 		 */
-		return (bool) apply_filters( 'fast_site_search_prints', $prints, $name );
+		return (bool) apply_filters( 'ikes_fast_site_search_prints', $prints, $name );
 	}
 
 	private static function is_of_the_post( string $name ): bool {

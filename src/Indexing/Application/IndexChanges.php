@@ -1,14 +1,14 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Application;
+namespace IkesFastSiteSearch\Indexing\Application;
 
-use FastSiteSearch\Indexing\Domain\Changes;
-use FastSiteSearch\Indexing\Domain\DamagedIndex;
-use FastSiteSearch\Indexing\Domain\Documents;
-use FastSiteSearch\Indexing\Domain\Entry;
-use FastSiteSearch\Indexing\Domain\Index;
-use FastSiteSearch\Indexing\Domain\TakenOver;
-use FastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Indexing\Domain\Changes;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
+use IkesFastSiteSearch\Indexing\Domain\Documents;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Domain\Index;
+use IkesFastSiteSearch\Indexing\Domain\TakenOver;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
 use Throwable;
 
 /**

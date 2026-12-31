@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Shared\Infrastructure;
+namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 /**
  * Work that can end PHP, because it runs other people's code or reads other people's files. Each piece of it is noted

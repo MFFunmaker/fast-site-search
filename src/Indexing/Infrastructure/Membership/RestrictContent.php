@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure\Membership;
+namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
 /**
  * Restrict Content, which is called Kadence Memberships now. It still has its old version in it, and a site that used that

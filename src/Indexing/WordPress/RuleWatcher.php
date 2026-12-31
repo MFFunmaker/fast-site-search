@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Indexing\WordPress;
+namespace IkesFastSiteSearch\Indexing\WordPress;
 
 /**
  * Notices when somebody changes who may read posts, and has all posts compared with the index. One rule can be about a

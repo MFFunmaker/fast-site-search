@@ -1,10 +1,10 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
 use Closure;
-use FastSiteSearch\Indexing\Application\Contracts\AddedField;
-use FastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Indexing\Application\Contracts\AddedField;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 
 /**
  * The fields that other plugins add to posts, as they announce them.
@@ -18,7 +18,7 @@ final readonly class AddedFields {
 	 */
 	public static function all(): array {
 		/**
-		 * Filters the fields that plugins add to posts with fast_site_search_batch_fields or fast_site_search_fields. Those
+		 * Filters the fields that plugins add to posts with ikes_fast_site_search_batch_fields or ikes_fast_site_search_fields. Those
 		 * work without this too, but here they get a name and a slider on the settings page, and a usual weight. A new
 		 * index is made when this list changes. So it has the fields soon after a plugin is turned on, and nothing of them
 		 * soon after it is turned off.
@@ -31,7 +31,7 @@ final readonly class AddedFields {
 		 *     0 to 10, and 1 if you give none. Count the version up when your plugin starts to put something else into the
 		 *     field, and all posts are read again.
 		 */
-		$announced = (array) apply_filters( 'fast_site_search_added_fields', array() );
+		$announced = (array) apply_filters( 'ikes_fast_site_search_added_fields', array() );
 		$fields    = array();
 
 		foreach ( $announced as $name => $field ) {

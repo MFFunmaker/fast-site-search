@@ -1,11 +1,11 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Domain\Dictionary;
-use FastSiteSearch\Searching\Domain\KnownTerm;
-use FastSiteSearch\Searching\Domain\Occurrences;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Searching\Domain\Occurrences;
 
 /**
  * Counts the posts that have a word, in any of its forms.

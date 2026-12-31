@@ -1,19 +1,19 @@
 <?php
 
-namespace FastSiteSearch\Searching\Application;
+namespace IkesFastSiteSearch\Searching\Application;
 
-use FastSiteSearch\Language\Domain\Analysis;
-use FastSiteSearch\Searching\Domain\Breadth;
-use FastSiteSearch\Searching\Domain\Dictionary;
-use FastSiteSearch\Searching\Domain\Eligibility;
-use FastSiteSearch\Searching\Domain\Engine;
-use FastSiteSearch\Searching\Domain\Interpreter;
-use FastSiteSearch\Searching\Domain\Occurrences;
-use FastSiteSearch\Searching\Domain\Ranking;
-use FastSiteSearch\Searching\Domain\Relevance;
-use FastSiteSearch\Searching\Domain\Requirement;
-use FastSiteSearch\Searching\Domain\SearchPhrase;
-use FastSiteSearch\Searching\Domain\Spelling;
+use IkesFastSiteSearch\Language\Domain\Analysis;
+use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\Eligibility;
+use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Interpreter;
+use IkesFastSiteSearch\Searching\Domain\Occurrences;
+use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Domain\Relevance;
+use IkesFastSiteSearch\Searching\Domain\Requirement;
+use IkesFastSiteSearch\Searching\Domain\SearchPhrase;
+use IkesFastSiteSearch\Searching\Domain\Spelling;
 
 /**
  * Finds the posts for what a visitor typed.

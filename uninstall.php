@@ -2,10 +2,10 @@
 /**
  * Removes the index and the settings when the plugin is deleted.
  *
- * @package FastSiteSearch
+ * @package IkesFastSiteSearch
  */
 
-namespace FastSiteSearch;
+namespace IkesFastSiteSearch;
 
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 

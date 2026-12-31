@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Infrastructure;
+namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use FastSiteSearch\Shared\Infrastructure\Cache;
-use FastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Cache;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * The tables of one index.
@@ -14,7 +14,7 @@ final readonly class Tables {
 	public const string LAYOUT = '8';
 
 	/** Every table of this plugin has this in its name, after the site's prefix. */
-	private const string PREFIX = 'fast_site_search_';
+	private const string PREFIX = 'ikes_fast_site_search_';
 
 	/** Every term, with its stem and in how many posts it is. */
 	public string $terms;

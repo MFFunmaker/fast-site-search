@@ -1,9 +1,9 @@
 <?php
 
-namespace FastSiteSearch\Indexing\Domain;
+namespace IkesFastSiteSearch\Indexing\Domain;
 
-use FastSiteSearch\Language\Domain\TermCounts;
-use FastSiteSearch\Language\Domain\Tokenizer;
+use IkesFastSiteSearch\Language\Domain\TermCounts;
+use IkesFastSiteSearch\Language\Domain\Tokenizer;
 
 /**
  * What the index keeps of a document: how often each term is in each field.

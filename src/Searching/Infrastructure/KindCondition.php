@@ -1,6 +1,6 @@
 <?php
 
-namespace FastSiteSearch\Searching\Infrastructure;
+namespace IkesFastSiteSearch\Searching\Infrastructure;
 
 /**
  * What an SQL condition says about post types and statuses. Most searches ask for nothing else, and then nobody has to
