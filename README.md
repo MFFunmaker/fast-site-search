@@ -2,176 +2,107 @@
 
 Fast site search that handles typos and puts the best matches first. No bloat, no yearly bill, and nothing leaves your site. You're welcome.
 
-`readme.txt` is the wordpress.org listing. This file is for GitHub only.
+![The settings page. On the left are sliders for how much a word counts in each place, on the right a search on the same site with its results.](.wordpress-org/screenshot-1.png)
 
-## Develop
+## The problem
 
-```bash
-composer install   # coding standards and tests
-composer lint      # WordPress standards, and compatibility with PHP 8.3 and up
-composer fix       # fix what can be fixed automatically
-composer test      # unit tests, without WordPress
-node --test tests/scripts/*.test.js   # the ranking in the browser; needs only Node.js
-bin/build          # dist/ikes-fast-site-search.zip, holding exactly what wordpress.org gets
-```
+WordPress's own search looks for the exact letters somebody typed. Misspell a word and it usually finds nothing. Spell it right and you get the posts with that word in the title, then everything else by date. A post that mentions it once last week comes before an older one that's all about it. And on a large site, each of these searches can take a second.
 
-`bin/build` copies an explicit allowlist (`ikes-fast-site-search.php`, `uninstall.php`, `readme.txt`, `LICENSE`, `src/`,
-`assets/`) into the release archive so stray local files never ship.
+This plugin makes an index of your site, like the one at the back of a book, and answers searches from that. You keep your theme's search form and results page. Turn it on and it works.
 
-The settings page ranks results in the browser too, and both rankings have to agree. After a change to the formula in
-`Relevance.php`, run `WRITE_RANKINGS=1 composer test` to write what it says to `tests/scripts/rankings.json`, then change
-`assets/settings/ranking.js` until its tests pass.
+## What you get
 
-### Tests in a real WordPress
+- **Typos are fine.** "remingtno" finds "remington", as long as that word is somewhere on your site.
+- **The best match comes first.** A word counts for more in a title than in the text, and a rare word counts for more than a common one.
+- **People don't have to finish the word.** "remi" already finds "remington". In English, "hunting" finds "hunt" too.
+- **More of your site is searched.** That includes categories, tags, excerpts, author names and SKUs, plus any custom fields you pick.
+- **It reads what your visitors read.** Text in synced patterns, in TablePress tables and in most shortcodes and blocks is found as well.
+- **You can add synonyms.** Somebody who types "sofa" finds "couch".
+- **You decide what counts.** Move a slider and see how the results on your own site change. Your visitors don't see any of it until you save.
+- **It minds its own business.** You don't need an account, it adds no scripts or styles to your pages, and it sends nothing anywhere. The index is in your own database.
 
-They need WP-CLI and an empty database with "test" in its name, because they empty it:
+If something ever goes wrong with the index, WordPress answers the searches like it did before.
 
-```bash
-export DB_HOST=127.0.0.1 DB_USER=root DB_PASSWORD=root DB_NAME=wp_test
-bin/test-site ../test-site          # makes the site; add a version for an older WordPress, or NETWORK=1 for a network
-WP_TESTS_PATH=../test-site composer test:wordpress
-```
+## How fast is it?
 
-CI runs them on MySQL 5.7 and 8.0 and MariaDB 10.11, on WordPress 6.5 and the latest, and on a network. The tests for WPGraphQL
-and TablePress are skipped without these plugins. `wp plugin install wp-graphql tablepress --activate --path=../test-site` adds
-them.
+These are searches on a site with 171,332 posts, measured on a desktop computer:
 
-`wp eval-file tests/plugins/members-only.php` protects posts with the membership plugins that a throwaway site has, and looks at
-the page and the search as a visitor. The site has to be open at its own address.
-
-### Benchmark
-
-`bin/benchmark ../test-site nfcorpus` fills such a site with documents that people have judged searches for, and measures how
-good and how fast the results are, next to WordPress's own. A change to the ranking has to make them better. See
-[the measurements](docs/DESIGN.md#measurements).
-
-## Architecture
-
-The code is domain-driven. Each bounded context has its own directory in `src/`:
-
-```text
-src/
-  Plugin.php             builds every context's module and boots it
-  <Context>/
-    <Context>Module.php  connects the context's classes
-    Domain/              rules and the interfaces they need; pure PHP
-    Application/         use cases, one invokable class each; pure PHP
-    Infrastructure/      implementations of those interfaces: tables, WordPress data
-    WordPress/           hooks, screens, routes and commands that call the use cases
-```
-
-A context uses another one only through `Application/Contracts/` there, and only from its `Infrastructure` or `WordPress`.
-`Language/Domain` is open to all, and `Shared` to the outer layers.
-
-`tests/ArchitectureTest.php` fails when Domain or Application uses WordPress or an outer layer, and when a context
-reaches into another. [docs/DESIGN.md](docs/DESIGN.md) has the context map, and explains the index, the search and the
-settings page.
-
-`assets/` has that page's style and scripts. The browser gets them as they are written, so there is nothing to build.
-
-## Hooks
-
-Other plugins may rely on these and on nothing else. Each is documented where it is applied.
-
-| Filter | What it changes | From when |
+| Somebody types | This plugin | WordPress by itself |
 |---|---|---|
-| `ikes_fast_site_search_post_types` | Which post types are indexed (overrides the settings page) | the next index, started on the hourly check or a manual rebuild |
-| `ikes_fast_site_search_taxonomies` | Which taxonomies are indexed | the same |
-| `ikes_fast_site_search_meta_keys` | Which custom fields are indexed (overrides the settings page) | the same |
-| `ikes_fast_site_search_stemmer` | How the forms of a word are recognized | the same |
-| `ikes_fast_site_search_added_fields` | The fields that a plugin adds with the next two: their names on the settings page, their usual weights and their versions | a new index, soon after a plugin is turned on or off, else on the hourly check |
-| `ikes_fast_site_search_prints` | Whether the index has what a block or a shortcode shows, by its name | the same |
-| `ikes_fast_site_search_post_ids` | Which posts are indexed | when a post is read next |
-| `ikes_fast_site_search_batch_fields` | The fields of many posts at once, for a plugin that loads its own data | when a post is read next |
-| `ikes_fast_site_search_fields` | The fields of one post | when a post is read next |
-| `ikes_fast_site_search_members_only` | Which posts only members may read. Of these the index has only the title, the terms and the author | within an hour, or soon after the action below |
-| `ikes_fast_site_search_weights` | What each field is worth | at once |
-| `ikes_fast_site_search_synonyms` | What else to look for when a word is typed (one-directional) | at once |
-| `ikes_fast_site_search_answers` | Whether the index or WordPress answers a search | at once |
-| `ikes_fast_site_search_cache_query` | Whether the results of a search are kept in the object cache | at once |
+| A fairly common word | 3 ms | 1,050 ms |
+| Two very common words | 13 ms | 1,102 ms |
+| Eight words | 32 ms | 1,078 ms |
+| A misspelled word | 4.5 ms | 1,043 ms, and it finds nothing |
 
-`do_action( 'ikes_fast_site_search_reindex', $post_ids )` has posts read again, for data that WordPress doesn't know of, such as what
-a shortcode takes from a table of its own.
+The slowest search in the tests took 137 ms. Making the index for all of those posts took 38 seconds, and it needs 260 MB. For a site with 3,633 posts it took 2 seconds.
 
-Once an hour the action `ikes_fast_site_search_check` runs, and the index is compared with the site. A plugin that hides posts can use
-it to look for what nobody told it of.
+[All the measurements](docs/DESIGN.md#measurements) are in the docs. They also show how good the results are.
 
-The index gives its answer in WordPress's filter `posts_clauses_request`, with the priority `PHP_INT_MAX`. It is added as soon as
-this plugin is loaded. So a filter with the same priority that is added on `plugins_loaded` sees what became of the search.
+## Can it replace the search plugin you have now?
 
-The index has what blocks and shortcodes show to somebody who isn't logged in, unless a word in the name tells of something
-other than the post's own content, such as "posts" or "login". This is how a site decides otherwise. A block has a slash in its
-name:
+Maybe. It depends on what you use yours for.
 
-```php
-add_filter( 'ikes_fast_site_search_prints', fn ( $prints, $name ) => match ( $name ) {
-	'our_events'  => true,
-	'acme/ticker' => false,
-	default       => $prints,
-}, 10, 2 );
-```
+**SearchWP.** If you have it for better results, for custom fields and to choose what counts most, this plugin does those things too. Keep SearchWP if you want to search inside PDFs, see what people search for, show results while they type, highlight their words in the results, or have several different searches on one site. This plugin does none of that.
 
-A plugin that adds a field announces it as well. Then the owner can set what it is worth, and it is in the index soon after the
-plugin is turned on:
+**Relevanssi.** It also puts the best matches first and searches custom fields. Even its free version can do things that this plugin can't: it highlights words, logs searches, searches comments and looks for "quoted phrases" itself. If you don't need those, try this one, especially if you have a lot of posts or your visitors make a lot of typos.
 
-```php
-add_filter( 'ikes_fast_site_search_added_fields', fn ( $fields ) => $fields + array(
-	'barcodes' => array( 'label' => fn () => __( 'Barcodes', 'my-plugin' ), 'weight' => 5 ),
-) );
-add_filter( 'ikes_fast_site_search_batch_fields', function ( $fields, $post_ids ) {
-	foreach ( my_barcodes_of( $post_ids ) as $post_id => $barcode ) {
-		$fields[ $post_id ]['barcodes'] = $barcode;
-	}
-	return $fields;
-}, 10, 2 );
-```
+Both are good plugins, and there's no speed test against them here. Try this one on a copy of your site, with only one search plugin on at a time.
 
-A plugin that keeps posts for its members says which they are. It is asked about some posts at a time, while nobody is logged in
-and no page is shown. [`Membership/`](src/Indexing/Infrastructure/Membership) has the plugins that need not do this. MemberPress,
-WooCommerce Memberships, s2Member and Memberful are not among them.
+## What it doesn't do
 
-```php
-add_filter( 'ikes_fast_site_search_members_only', fn ( $members_only, $post_ids ) => array(
-	...$members_only,
-	...my_posts_for_members( $post_ids ),
-), 10, 2 );
-```
+- WordPress still answers searches for a "quoted phrase" or with an -excluded word, and the searches in your admin.
+- It doesn't search PDFs or comments.
+- It has no search statistics, no highlighting, and no results that show up while somebody types.
+- It works in every language, but it only knows the other forms of a word in English.
 
-There is no search function of its own, because WordPress has one. This gives the IDs of all posts, the best first:
+## If you have posts for members only
 
-```php
-$ids = ( new WP_Query( array( 's' => 'oak cabinet', 'fields' => 'ids', 'posts_per_page' => -1 ) ) )->posts;
-```
+Private posts, drafts and posts with a password are never in the index. Of a post that only members may read, the index has the title, the categories and tags, and the author. It doesn't have the text, so nobody can use the search to find out what's in it.
 
-`get_posts()` needs `'suppress_filters' => false` for that. Without it WordPress searches on its own, also in the texts that only
-members may read.
+**That only works if this plugin knows your membership plugin.** It knows Members, Ultimate Member, Paid Memberships Pro, Simple Membership, WP-Members, Restrict Content (now Kadence Memberships), Groups, Paid Member Subscriptions, ProfilePress, Content Control and User Access Manager.
 
-## Release
+It does **not** know MemberPress, WooCommerce Memberships, s2Member or Memberful, and nobody has tried it with Restrict Content Pro. With those, anybody could find a members-only post by the words in its text. Either [say which posts are protected](docs/HOOKS.md) with a few lines of code, or don't use this plugin there.
 
-1. Set the new version in `ikes-fast-site-search.php` (the header and `VERSION`) and in the `Stable tag` of `readme.txt`, and add
-   the version to the changelog there.
-2. Commit, then tag the commit with the bare version and push both:
+There are also a few cases where WordPress itself goes on searching the full text. You'll find them under "Can a search give away what only members may read?" in [readme.txt](readme.txt).
 
-   ```bash
-   git tag 1.0.0 && git push origin main 1.0.0
-   ```
+## Install
 
-The release workflow builds the zip, runs Plugin Check, and attaches the zip to a GitHub release. Once the
-`WPORG_APPROVED` variable is `true`, it also commits the release to the wordpress.org SVN repository.
+You need WordPress 6.5 or newer and PHP 8.3 or newer with the mbstring extension. The plugin isn't on WordPress.org yet, so for now you install it by hand:
 
-## Publish on wordpress.org
+1. [Download the ZIP](https://github.com/MFFunmaker/ikes-fast-site-search/archive/refs/heads/main.zip) and unzip it.
+2. Rename the folder from `ikes-fast-site-search-main` to `ikes-fast-site-search`. The add-ons look for that name.
+3. Put the folder in `wp-content/plugins` and activate the plugin in WordPress.
+4. Go to Settings > Fast Site Search and try a search.
 
-1. Submit the zip from a release at <https://wordpress.org/plugins/developers/add/>. The account needs two-factor
-   authentication, and the plugin directory reviews one new plugin per author at a time.
-2. After approval, create an SVN password in the wordpress.org account settings and store the credentials here:
+The index is made in the background while people visit your site. If it's a test site without visitors, keep the settings page open until it's done.
 
-   ```bash
-   gh secret set SVN_USERNAME
-   gh secret set SVN_PASSWORD
-   gh variable set WPORG_APPROVED --body true
-   ```
+This is version 0.1.0. It's new, so try it on a copy of your site first. WordPress can't update it by itself yet either, so for a newer version you download it again.
 
-3. Run the release workflow again for the approved tag, or push the next one.
+If you don't like it, turn it off and you have WordPress's own search back. If you delete it, its tables and settings are deleted too.
 
-Put the listing's images in `.wordpress-org/`: `icon-256x256.png`, `banner-1544x500.png`, `screenshot-1.png`. They go
-to the SVN `assets` directory with the next release, not into the plugin.
+## Add-ons
+
+Both are free, and you only need them if you use these plugins:
+
+- [Ike's Fast Site Search for WooCommerce](https://github.com/MFFunmaker/ikes-fast-site-search-for-woocommerce) also searches barcodes, variation SKUs, attributes and reviews, and gets the shop's filters to count the right products.
+- [Ike's Fast Site Search for SEO](https://github.com/MFFunmaker/ikes-fast-site-search-for-seo) leaves out the pages that you've hidden from search engines, and searches your keyphrases. It works with Yoast SEO, Rank Math, All in One SEO, SEOPress and The SEO Framework.
+
+## For developers
+
+- [HOOKS.md](docs/HOOKS.md) has the filters and actions, with examples.
+- [DEVELOPING.md](docs/DEVELOPING.md) tells how to run the tests and where things are in the code.
+- [DESIGN.md](docs/DESIGN.md) explains how the index and the ranking work.
+
+## Questions and bugs
+
+[Open an issue](https://github.com/MFFunmaker/ikes-fast-site-search/issues). It helps to know what you typed, what you expected to find, and your versions of WordPress and PHP.
+
+## Who is Ike?
+
+Ike builds WordPress plugins. He looks grumpy because he has seen what slow, bloated plugins do to good websites. He's actually a nice guy, and he builds the plugins he always wanted to have himself.
+
+## License
+
+[GPL 2.0 or later](LICENSE), like WordPress.
+
+SearchWP, Relevanssi and the other plugins named here belong to their owners. This plugin isn't connected to them or endorsed by them.

@@ -506,7 +506,7 @@ shows the results of their own site next to the controls, and a control changes 
 What another plugin needs is in an add-on of its own, such as Fast Site Search for WooCommerce. So nobody loads code for a plugin
 that they don't have, and an add-on can change without a new version of this plugin. The rules for one:
 
-- **It uses only this plugin's public interface,** which is its [filters and actions](../README.md#hooks). Whatever it needs
+- **It uses only this plugin's public interface,** which is its [filters and actions](HOOKS.md). Whatever it needs
   from the core becomes a documented filter that anyone can use.
 - **On a page without a search it loads one small file and one class, and runs no query.** It has a test for that.
 - **It never makes a visitor wait for an outside service,** and never adds to the index what a visitor who isn't logged in
