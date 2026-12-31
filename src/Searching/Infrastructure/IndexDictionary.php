@@ -23,6 +23,10 @@ final readonly class IndexDictionary implements Dictionary {
 		return $this->index->posts();
 	}
 
+	public function prefetch( array $stems, array $beginnings ): void {
+		$this->index->prefetch_terms( $stems, $beginnings, self::MOST_BEGINNINGS );
+	}
+
 	public function with_stems( array $stems ): array {
 		return self::known( $this->index->terms_with_stems( $stems ) );
 	}

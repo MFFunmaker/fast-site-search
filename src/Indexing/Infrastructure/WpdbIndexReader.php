@@ -154,6 +154,101 @@ final class WpdbIndexReader implements IndexReader {
 		return $this->kinds;
 	}
 
+	public function prefetch_terms( array $stems, array $beginnings, int $limit ): void {
+		$stems      = array_values( array_unique( $stems ) );
+		$beginnings = array_values( array_unique( $beginnings ) );
+
+		$missing_stems = array_values( array_filter( $stems, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
+
+		if ( $missing_stems ) {
+			foreach ( $this->cache->get_stems( $missing_stems ) as $stem => $tuples ) {
+				$this->by_stem[ $stem ] = $this->hydrate_cached_terms( $tuples );
+			}
+
+			$missing_stems = array_values( array_filter( $missing_stems, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
+		}
+
+		$missing_beginnings = array();
+
+		foreach ( $beginnings as $beginning ) {
+			$key = "$beginning\0$limit";
+
+			if ( isset( $this->by_beginning[ $key ] ) ) {
+				continue;
+			}
+
+			$cached = $this->cache->get_beginning( $beginning, $limit );
+
+			if ( $cached !== null ) {
+				$this->by_beginning[ $key ] = $this->hydrate_cached_terms( $cached );
+				continue;
+			}
+
+			$missing_beginnings[] = $beginning;
+		}
+
+		if ( ! $missing_beginnings || count( $missing_stems ) > 500 || ( ! $missing_stems && count( $missing_beginnings ) < 2 ) ) {
+			return;
+		}
+
+		$branches = array();
+		$args     = array();
+
+		if ( $missing_stems ) {
+			// Branch 0 has no LIMIT so omitting outer parens keeps UNION ALL portable across MariaDB and SQLite.
+			$branches[] = 'SELECT 0 AS grp, id, term, stem, posts FROM %i WHERE stem IN (' . Database::marks( $missing_stems, '%s' ) . ')';
+			array_push( $args, $this->tables->terms, ...$missing_stems );
+		}
+
+		foreach ( $missing_beginnings as $index => $beginning ) {
+			$grp = $index + 1;
+
+			if ( mb_strlen( $beginning ) === 2 ) {
+				$branches[] = "(SELECT %d AS grp, id, term, '' AS stem, posts FROM %i WHERE prefix = %s ORDER BY posts DESC, term DESC LIMIT %d)";
+				array_push( $args, $grp, $this->tables->terms, $beginning, $limit );
+			} else {
+				$branches[] = '(SELECT %d AS grp, id, term, stem, posts FROM %i WHERE term LIKE %s ORDER BY posts DESC, term LIMIT %d)';
+				array_push( $args, $grp, $this->tables->terms, addcslashes( $beginning, '%_\\' ) . '%', $limit );
+			}
+		}
+
+		$found_stems      = array_fill_keys( $missing_stems, array() );
+		$save_stems       = array_fill_keys( $missing_stems, array() );
+		$found_beginnings = array_fill( 0, count( $missing_beginnings ), array() );
+		$save_beginnings  = array_fill( 0, count( $missing_beginnings ), array() );
+
+		foreach ( $this->db->rows( implode( ' UNION ALL ', $branches ), $args ) as $row ) {
+			$grp                       = (int) $row['grp'];
+			$id                        = (int) $row['id'];
+			$text                      = (string) $row['term'];
+			$stem                      = (string) $row['stem'];
+			$posts                     = (int) $row['posts'];
+			$this->term_ids[ $text ]   = $id;
+			$this->term_posts[ $text ] = $posts;
+			$term                      = new IndexedTerm( $text, $stem, $posts );
+			$tuple                     = array( $id, $text, $stem, $posts );
+
+			if ( $grp === 0 ) {
+				$found_stems[ $stem ][] = $term;
+				$save_stems[ $stem ][]  = $tuple;
+			} else {
+				$index                        = $grp - 1;
+				$found_beginnings[ $index ][] = $term;
+				$save_beginnings[ $index ][]  = $tuple;
+			}
+		}
+
+		if ( $missing_stems ) {
+			$this->by_stem += $found_stems;
+			$this->cache->set_stems( $save_stems );
+		}
+
+		foreach ( $missing_beginnings as $index => $beginning ) {
+			$this->by_beginning[ "$beginning\0$limit" ] = $found_beginnings[ $index ];
+			$this->cache->set_beginning( $beginning, $limit, $save_beginnings[ $index ] );
+		}
+	}
+
 	public function terms_with_stems( array $stems ): array {
 		if ( ! $stems ) {
 			return array();
@@ -529,6 +624,26 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function occurrences_in_range( string $term, int $min_post, int $max_post ): iterable {
+		if ( $min_post === 0 && $max_post === PHP_INT_MAX ) {
+			if ( ! $this->has_loaded_up_to( $term, null, require_bodies: true ) ) {
+				$this->load_blocks_range( array( $term ), null );
+			}
+
+			foreach ( $this->loaded[ $term ] as $i => $block ) {
+				if ( isset( $this->last_soa[ $term ] ) && $this->last_soa[ $term ][0] === $i ) {
+					yield $this->last_soa[ $term ][1];
+					continue;
+				}
+
+				$decoded                 = PostingBlock::decode_soa_tuple( $block[1], $block[2] );
+				$this->last_soa[ $term ] = array( $i, $decoded );
+
+				yield $decoded;
+			}
+
+			return;
+		}
+
 		if ( ! $this->has_loaded_up_to( $term, null, require_bodies: false ) ) {
 			$this->load_summaries( array( $term ) );
 		}
@@ -598,12 +713,12 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function occurrence( int $code ): IndexedOccurrence {
-		if ( ! isset( $this->occurrences[ $code ] ) ) {
-			$posting                    = Posting::from( $code );
-			$this->occurrences[ $code ] = new IndexedOccurrence( $posting->kind, $posting->field, $posting->frequency, $posting->length );
-		}
-
-		return $this->occurrences[ $code ];
+		return $this->occurrences[ $code ] ??= new IndexedOccurrence(
+			( $code >> 26 ) & Posting::MOST_KINDS,
+			( $code >> 16 ) & Posting::MOST_FIELDS,
+			( $code >> 8 ) & 255,
+			Posting::length( $code & 255 )
+		);
 	}
 
 	private function load_metadata(): void {
@@ -791,41 +906,71 @@ final class WpdbIndexReader implements IndexReader {
 
 		if ( $fresh ) {
 			$this->resolve_term_ids( $fresh );
-			$found   = array_fill_keys( $fresh, array() );
-			$by_id   = array();
-			$to_save = array();
+			$found       = array_fill_keys( $fresh, array() );
+			$by_id       = array();
+			$full_ids    = array();
+			$bounded_ids = array();
+			$is_complete = array();
+			$to_save     = array();
 
 			foreach ( $fresh as $term ) {
 				$id = $this->term_ids[ $term ] ?? 0;
 
-				if ( $id > 0 ) {
-					$by_id[ $id ] = $term;
+				if ( $id === 0 ) {
+					$is_complete[ $term ] = true;
+					continue;
+				}
+
+				$by_id[ $id ] = $term;
+
+				if ( $max_post === null || ( isset( $this->term_posts[ $term ] ) && $this->term_posts[ $term ] <= self::SINGLE_BLOCK_POSTS ) ) {
+					$full_ids[]           = $id;
+					$is_complete[ $term ] = true;
+				} else {
+					$bounded_ids[] = $id;
 				}
 			}
 
-			foreach ( array_chunk( array_keys( $by_id ), 500 ) as $chunk ) {
-				$sql  = 'SELECT term_id, first_post, summary, postings FROM %i WHERE term_id IN (' . Database::marks( $chunk, '%d' ) . ')';
-				$args = array( $this->tables->postings, ...$chunk );
-
-				if ( $max_post !== null ) {
-					$sql   .= ' AND first_post <= %d';
-					$args[] = $max_post;
-				}
-
-				$sql .= ' ORDER BY term_id, first_post';
+			if ( $full_ids && $bounded_ids && count( $full_ids ) + count( $bounded_ids ) <= 500 ) {
+				$sql  = 'SELECT term_id, first_post, summary, postings FROM %i WHERE term_id IN (' . Database::marks( $full_ids, '%d' ) . ')'
+					. ' UNION ALL '
+					. 'SELECT term_id, first_post, summary, postings FROM %i WHERE term_id IN (' . Database::marks( $bounded_ids, '%d' ) . ') AND first_post <= %d'
+					. ' ORDER BY term_id, first_post';
+				$args = array( $this->tables->postings, ...$full_ids, $this->tables->postings, ...$bounded_ids, $max_post );
 
 				foreach ( $this->db->rows( $sql, $args ) as $row ) {
 					$term             = $by_id[ (int) $row['term_id'] ];
 					$found[ $term ][] = array( (int) $row['first_post'], (string) $row['summary'], (string) $row['postings'] );
 				}
+			} else {
+				foreach ( array_chunk( $full_ids, 500 ) as $chunk ) {
+					$sql  = 'SELECT term_id, first_post, summary, postings FROM %i WHERE term_id IN (' . Database::marks( $chunk, '%d' ) . ') ORDER BY term_id, first_post';
+					$args = array( $this->tables->postings, ...$chunk );
+
+					foreach ( $this->db->rows( $sql, $args ) as $row ) {
+						$term             = $by_id[ (int) $row['term_id'] ];
+						$found[ $term ][] = array( (int) $row['first_post'], (string) $row['summary'], (string) $row['postings'] );
+					}
+				}
+
+				foreach ( array_chunk( $bounded_ids, 500 ) as $chunk ) {
+					$sql  = 'SELECT term_id, first_post, summary, postings FROM %i WHERE term_id IN (' . Database::marks( $chunk, '%d' ) . ') AND first_post <= %d ORDER BY term_id, first_post';
+					$args = array( $this->tables->postings, ...$chunk, $max_post );
+
+					foreach ( $this->db->rows( $sql, $args ) as $row ) {
+						$term             = $by_id[ (int) $row['term_id'] ];
+						$found[ $term ][] = array( (int) $row['first_post'], (string) $row['summary'], (string) $row['postings'] );
+					}
+				}
 			}
 
 			foreach ( $found as $term => $blocks ) {
+				$complete                    = isset( $is_complete[ $term ] );
 				$this->loaded[ $term ]       = $blocks;
-				$this->loaded_until[ $term ] = $max_post;
+				$this->loaded_until[ $term ] = $complete ? null : $max_post;
 				unset( $this->point_blocks[ $term ], $this->point_ids[ $term ], $this->summaries[ $term ], $this->last_soa[ $term ] );
 
-				if ( $max_post === null ) {
+				if ( $complete ) {
 					$to_save[ $term ] = $blocks;
 				}
 			}

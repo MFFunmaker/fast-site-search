@@ -50,9 +50,21 @@ final readonly class SiteSearch {
 			array_push( $statuses, ...array_values( get_post_stati( array( 'private' => true ) ) ) );
 		}
 
+		$type_set   = array_fill_keys( array_map( strtolower( ... ), $types ), true );
+		$status_set = array_fill_keys( array_map( strtolower( ... ), $statuses ), true );
+
+		// O(|AST|) fast path: avoids calling get_post_types()/get_post_stati() and evaluating 200+ pairs on normal searches.
+		if ( $eligibility->allows_only( $type_set, $status_set ) ) {
+			return true;
+		}
+
+		$all_stati = get_post_stati();
+
 		foreach ( get_post_types() as $type ) {
-			foreach ( get_post_stati() as $status ) {
-				if ( ( ! in_array( $type, $types, true ) || ! in_array( $status, $statuses, true ) ) && $eligibility->allows( $type, $status ) ) {
+			$type_ok = isset( $type_set[ strtolower( $type ) ] );
+
+			foreach ( $all_stati as $status ) {
+				if ( ( ! $type_ok || ! isset( $status_set[ strtolower( $status ) ] ) ) && $eligibility->allows( $type, $status ) ) {
 					return false;
 				}
 			}
@@ -99,7 +111,7 @@ final readonly class SiteSearch {
 		$total     = $ranking->total();
 		$page      = array();
 		$tries     = 0;
-		$can_prime = $query->get( 'fields' ) === '' && $eligibility->can_prime_posts();
+		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all' ), true ) && $eligibility->can_prime_posts();
 
 		// A post may have been deleted or hidden a moment ago, and the index not know it yet. Then the next ones move up.
 		do {

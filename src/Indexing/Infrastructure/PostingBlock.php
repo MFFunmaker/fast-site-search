@@ -253,12 +253,14 @@ final readonly class PostingBlock {
 			throw new RuntimeException( 'Posting block header is damaged.' );
 		}
 
-		$meta = unpack( 'Cflags/vcount/Vfirst/Vlast/Cfields', $header );
-
 		if ( $body === null ) {
+			$meta        = unpack( 'Cflags/vcount/Vfirst/Vlast/Cfields', $header );
 			$field_count = $meta['fields'] <= self::MAX_HEADER_FIELDS ? $meta['fields'] : 0;
 			$offset      = self::HEADER_BASE + $field_count * self::FIELD_ENTRY_BYTES;
 			$body        = substr( $header, $offset );
+		} else {
+			// Layout 5 split columns: only flags, count, and first_post (7 bytes) are needed to decode the body.
+			$meta = unpack( 'Cflags/vcount/Vfirst', $header );
 		}
 
 		if ( ( $meta['flags'] & self::FLAG_COMPRESSED ) !== 0 ) {

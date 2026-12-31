@@ -38,6 +38,14 @@ interface IndexReader {
 	public function kinds(): array;
 
 	/**
+	 * Prefetches stems and prefix beginnings together in a single storage round-trip when both are needed.
+	 *
+	 * @param list<string> $stems
+	 * @param list<string> $beginnings
+	 */
+	public function prefetch_terms( array $stems, array $beginnings, int $limit ): void;
+
+	/**
 	 * @param list<string> $stems
 	 *
 	 * @return list<IndexedTerm> All forms of these words.

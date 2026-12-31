@@ -29,6 +29,9 @@ final class Relevance {
 	/** Post-ID width of one cache-resident scoring window (~256 KB max HashTable, stays inside CPU L2 cache). */
 	private const int WINDOW = 8192;
 
+	/** Minimum posts for a leading term before Block-Max WAND windowing can outperform a direct SoA scan. */
+	private const int WINDOW_MIN_POSTS = 500;
+
 	/** Relative slack factor guarding IEEE 754 float32 header rounding in Block-Max WAND upper bounds. */
 	private const float BOUND_SLACK = 1.00001;
 
@@ -119,6 +122,27 @@ final class Relevance {
 	 * @return Ranking|null Null when block summaries are unavailable or too few blocks exist to benefit from windowing.
 	 */
 	private function rank_windowed( array $needed, array $extras, array $rarities, int $leading, int $top_k, bool $need_total ): ?Ranking {
+		if ( $this->posts < self::WINDOW_MIN_POSTS ) {
+			return null;
+		}
+
+		$has_large = false;
+
+		for ( $i = 0; $i < $leading && ! $has_large; $i++ ) {
+			foreach ( $needed[ $i ]->readings as $reading ) {
+				foreach ( $reading->terms() as $known ) {
+					if ( $known->posts >= self::WINDOW_MIN_POSTS ) {
+						$has_large = true;
+						break 2;
+					}
+				}
+			}
+		}
+
+		if ( ! $has_large ) {
+			return null;
+		}
+
 		$all_clauses = array( ...$needed, ...$extras );
 		$all_terms   = array_values( array_unique( array_merge( ...array_map( fn ( Clause $clause ) => $clause->terms(), $all_clauses ) ) ) );
 
@@ -997,19 +1021,23 @@ final class Relevance {
 			if ( min( $weights ) === max( $weights ) ) {
 				$sums = array();
 
-				foreach ( array_keys( $weights ) as $term ) {
-					foreach ( $this->occurrences->of( (string) $term, $only ) as $list ) {
-						if ( $only === null ) {
-							for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-								$code  = $list[ $i + 1 ];
-								$value = $values[ $code ] ??= $this->value( $code );
+				if ( $only === null ) {
+					foreach ( array_keys( $weights ) as $term ) {
+						foreach ( $this->occurrences->of_range( (string) $term, 0, PHP_INT_MAX ) as [ $post_id, $count, $ints ] ) {
+							for ( $i = 1; $i <= $count; $i++ ) {
+								$post_id += $ints[ $i ];
+								$code     = $ints[ $i + $count ];
+								$value    = $values[ $code ] ??= $this->value( $code );
 
 								if ( $value > 0 ) {
-									$post_id          = $list[ $i ];
 									$sums[ $post_id ] = ( $sums[ $post_id ] ?? 0.0 ) + $value;
 								}
 							}
-						} else {
+						}
+					}
+				} else {
+					foreach ( array_keys( $weights ) as $term ) {
+						foreach ( $this->occurrences->of( (string) $term, $only ) as $list ) {
 							for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
 								$post_id = $list[ $i ];
 
@@ -1048,23 +1076,43 @@ final class Relevance {
 			$sums    = array();
 			$nearest = array();
 
-			foreach ( $weights as $term => $weight ) {
-				foreach ( $this->occurrences->of( (string) $term, $only ) as $list ) {
-					for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
-						$post_id = $list[ $i ];
+			if ( $only === null ) {
+				foreach ( $weights as $term => $weight ) {
+					foreach ( $this->occurrences->of_range( (string) $term, 0, PHP_INT_MAX ) as [ $post_id, $count, $ints ] ) {
+						for ( $i = 1; $i <= $count; $i++ ) {
+							$post_id += $ints[ $i ];
+							$code     = $ints[ $i + $count ];
+							$value    = $values[ $code ] ??= $this->value( $code );
 
-						if ( $only !== null && ! isset( $only[ $post_id ] ) ) {
-							continue;
+							if ( $value > 0 ) {
+								$sums[ $post_id ] = ( $sums[ $post_id ] ?? 0.0 ) + $value;
+
+								if ( ! $is_even && $weight > ( $nearest[ $post_id ] ?? 0.0 ) ) {
+									$nearest[ $post_id ] = $weight;
+								}
+							}
 						}
+					}
+				}
+			} else {
+				foreach ( $weights as $term => $weight ) {
+					foreach ( $this->occurrences->of( (string) $term, $only ) as $list ) {
+						for ( $i = 1, $end = count( $list ); $i < $end; $i += 2 ) {
+							$post_id = $list[ $i ];
 
-						$code  = $list[ $i + 1 ];
-						$value = $values[ $code ] ??= $this->value( $code );
+							if ( ! isset( $only[ $post_id ] ) ) {
+								continue;
+							}
 
-						if ( $value > 0 ) {
-							$sums[ $post_id ] = ( $sums[ $post_id ] ?? 0.0 ) + $value;
+							$code  = $list[ $i + 1 ];
+							$value = $values[ $code ] ??= $this->value( $code );
 
-							if ( ! $is_even && $weight > ( $nearest[ $post_id ] ?? 0.0 ) ) {
-								$nearest[ $post_id ] = $weight;
+							if ( $value > 0 ) {
+								$sums[ $post_id ] = ( $sums[ $post_id ] ?? 0.0 ) + $value;
+
+								if ( ! $is_even && $weight > ( $nearest[ $post_id ] ?? 0.0 ) ) {
+									$nearest[ $post_id ] = $weight;
+								}
 							}
 						}
 					}

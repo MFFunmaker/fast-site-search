@@ -2,6 +2,8 @@
 
 namespace FastSiteSearch\Searching\Infrastructure;
 
+use FastSiteSearch\Indexing\Application\Contracts\IndexedField;
+use FastSiteSearch\Indexing\Application\Contracts\IndexedKind;
 use FastSiteSearch\Indexing\Application\Contracts\IndexReader;
 use FastSiteSearch\Searching\Domain\Occurrence;
 use FastSiteSearch\Searching\Domain\OccurrenceBlock;
@@ -10,10 +12,19 @@ use FastSiteSearch\Searching\Domain\Occurrences;
 /**
  * The occurrences, as the index has them.
  */
-final readonly class IndexOccurrences implements Occurrences {
+final class IndexOccurrences implements Occurrences {
+
+	/** @var array<int, IndexedKind>|null */
+	private ?array $kinds = null;
+
+	/** @var array<int, IndexedField>|null */
+	private ?array $fields = null;
+
+	/** @var array<int, Occurrence> */
+	private array $meanings = array();
 
 	public function __construct(
-		private IndexReader $index,
+		private readonly IndexReader $index,
 	) {}
 
 	public function load( array $terms, ?array $only = null ): void {
@@ -37,7 +48,7 @@ final readonly class IndexOccurrences implements Occurrences {
 	}
 
 	public function blocks( string $term ): array {
-		$fields = $this->index->fields();
+		$fields = $this->fields ??= $this->index->fields();
 		$blocks = array();
 
 		foreach ( $this->index->block_summaries( $term ) as $summary ) {
@@ -62,14 +73,24 @@ final readonly class IndexOccurrences implements Occurrences {
 	}
 
 	public function meaning( int $code ): Occurrence {
-		$occurrence = $this->index->occurrence( $code );
-		$kind       = $this->index->kinds()[ $occurrence->kind ] ?? null;
-		$field      = $this->index->fields()[ $occurrence->field ] ?? null;
-
-		if ( ! $kind || ! $field ) {
-			return new Occurrence( '', '', '', 0, 1, 1 );
+		if ( isset( $this->meanings[ $code ] ) ) {
+			return $this->meanings[ $code ];
 		}
 
-		return new Occurrence( $kind->type, $kind->status, $field->name, $occurrence->frequency, $occurrence->length, $field->average_length );
+		$this->kinds  ??= $this->index->kinds();
+		$this->fields ??= $this->index->fields();
+		$occurrence     = $this->index->occurrence( $code );
+		$kind           = $this->kinds[ $occurrence->kind ] ?? null;
+		$field          = $this->fields[ $occurrence->field ] ?? null;
+
+		if ( ! $kind || ! $field ) {
+			$meaning = new Occurrence( '', '', '', 0, 1, 1 );
+		} else {
+			$meaning = new Occurrence( $kind->type, $kind->status, $field->name, $occurrence->frequency, $occurrence->length, $field->average_length );
+		}
+
+		$this->meanings[ $code ] = $meaning;
+
+		return $meaning;
 	}
 }

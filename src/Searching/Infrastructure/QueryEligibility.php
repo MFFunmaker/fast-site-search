@@ -64,6 +64,16 @@ final class QueryEligibility implements Eligibility {
 		return $this->kinds->allows( $type, $status ) !== false;
 	}
 
+	/**
+	 * Fast O(|AST|) sound check for whether the query can only ever match the given post types and statuses.
+	 *
+	 * @param array<string, true> $allowed_types    Lowercase type names as keys.
+	 * @param array<string, true> $allowed_statuses Lowercase status names as keys.
+	 */
+	public function allows_only( array $allowed_types, array $allowed_statuses ): bool {
+		return $this->kinds->allows_only( $allowed_types, $allowed_statuses );
+	}
+
 	public function filter( array $scores ): array {
 		foreach ( $this->lists as [ $is_left_out, $post_ids ] ) {
 			$scores = $is_left_out ? array_diff_key( $scores, $post_ids ) : array_intersect_key( $scores, $post_ids );
