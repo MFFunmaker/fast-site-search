@@ -6,6 +6,7 @@
 
 use IkesFastSiteSearch\Administration\WordPress\FieldNames;
 use IkesFastSiteSearch\Indexing\WordPress\Worker;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( function () {
@@ -25,7 +26,10 @@ afterEach( function () {
  */
 function ask( string $method, string $path, ?array $data = null ): WP_REST_Response {
 	$GLOBALS['wp_rest_server'] = null;
-	$request                   = new WP_REST_Request( $method, "/ikes-fast-site-search/v1/$path" );
+	[ $route, $query ]         = array( ...explode( '?', $path ), '' );
+	$request                   = new WP_REST_Request( $method, "/ikes-fast-site-search/v1/$route" );
+	wp_parse_str( $query, $params );
+	$request->set_query_params( $params );
 
 	if ( $data !== null ) {
 		$request->set_header( 'Content-Type', 'application/json' );
@@ -124,6 +128,9 @@ it( 'answers only who may change the settings of the site', function ( string $m
 	'rebuild'       => array( 'POST', 'index/rebuild', null ),
 	'custom fields' => array( 'GET', 'custom-fields', null ),
 	'words'         => array( 'POST', 'words', array( 'words' => array( 'oak' ) ) ),
+	'a rule'        => array( 'GET', 'left-out?rule=term:1', null ),
+	'choices'       => array( 'GET', 'left-out/choices?about=pages', null ),
+	'single items'  => array( 'GET', 'left-out/single', null ),
 ) );
 
 it( 'changes at once what visitors find first', function () {
@@ -172,6 +179,8 @@ it( 'keeps everything as it was when some of it makes no sense', function ( arra
 	'a weight above the most'    => array( array( 'weights' => array( 'title' => 11 ) ), 'ikes_fast_site_search_failed' ),
 	'a weight in words'          => array( array( 'weights' => array( 'title' => 'much' ) ), 'rest_invalid_param' ),
 	'synonyms without sets'      => array( array( 'synonyms' => array( 5 => array( array( 'sofa' ) ) ) ), 'rest_invalid_param' ),
+	'a rule that is none'        => array( array( 'rules' => array( 'term:1', "older:2:post' OR 1=1" ) ), 'ikes_fast_site_search_failed' ),
+	'rules that are no texts'    => array( array( 'rules' => array( array( 'term:1' ) ) ), 'rest_invalid_param' ),
 ) );
 
 it( 'keeps what a field is worth whose plugin is off', function () {
@@ -292,8 +301,162 @@ it( 'does not find a kind of content that is left out, not even when WordPress h
 		->and( found( '"solid oak"', array( 'post_type' => 'any' ) ) )->toBe( array( $post ) )
 		// Another plugin may look for the words elsewhere too.
 		->and( with_filter( 'posts_where', fn ( string $where ) => "$where OR 1 = 0", fn () => found( '"solid oak"' ) ) )->toBe( array( $post ) )
+		->and( array_column( page_of_results( array( 's' => '' ) )->posts, 'ID' ) )->toBe( array( $post ) )
 		// Code that names it gets it.
 		->and( found( '"solid oak"', array( 'post_type' => 'page' ) ) )->toBe( array( $page ) );
+} );
+
+it( 'shows what a rule would change before anybody saves it, and what taking one away would', function () {
+	$category = wp_insert_term( 'Reports', 'category' )['term_id'];
+	$report   = a_post( 'Oak report', '', array( 'post_category' => array( $category ) ) );
+	$old      = a_post( 'Oak table', '', array( 'post_type' => 'page', 'post_date' => '2001-01-01 00:00:00' ) );
+	$single   = a_post( 'Oak bench' );
+	$other    = a_post( 'Oak chest' );
+	update_post_meta( $single, PostsLeftOut::SINGLE, '1' );
+	save_settings( array( 'rules' => array( 'older:2:page' ) ) );
+	expect( found( 'oak' ) )->toEqualCanonicalizing( array( $report, $other ) );
+
+	$tried = tried( 'oak', array( 'rules' => array( "term:$category" ) ) );
+	expect( array_column( $tried['posts'], 'before', 'id' ) )->toEqualCanonicalizing( array( $other => 1, $old => null ) )
+		->and( $tried['total'] )->toBe( 2 )
+		->and( array_column( tried( 'oak', array( 'rules' => array( "term:$category" ), 'thorough' => true ) )['posts'], 'id' ) )->toEqualCanonicalizing( array( $other, $old ) )
+		->and( found( 'oak' ) )->toEqualCanonicalizing( array( $report, $other ) );
+
+	// A page that was open while the plugin was updated sends no rules. Then they stay.
+	expect( array_column( tried( 'oak' )['posts'], 'id' ) )->toEqualCanonicalizing( array( $report, $other ) );
+	save_settings( array( 'weights' => array( 'title' => 9 ) ) );
+	expect( get_option( 'ikes_fast_site_search_tuning' ) )->toBe( array( 'weights' => array( 'title' => 9.0 ), 'synonyms' => array(), 'rules' => array( 'older:2:page' ) ) );
+
+	save_settings( array( 'rules' => array() ) );
+	expect( found( 'oak' ) )->toEqualCanonicalizing( array( $report, $other, $old ) )
+		// The index stays as it is.
+		->and( index()->stage )->toBeNull();
+} );
+
+it( 'says in words what each rule leaves out, and how much', function () {
+	$above   = wp_insert_term( 'News & Reports', 'category' )['term_id'];
+	$below   = wp_insert_term( 'Alps', 'category', array( 'parent' => $above ) )['term_id'];
+	$tag     = wp_insert_term( 'Alps', 'post_tag' )['term_id'];
+	$help    = a_post( 'Help', '', array( 'post_type' => 'page' ) );
+	$returns = a_post( 'Returns <em>& more</em>', '', array( 'post_type' => 'page', 'post_parent' => $help ) );
+	a_post( 'Oak', '', array( 'post_category' => array( $below ) ) );
+	a_post( 'Pine', '', array( 'post_category' => array( $above ), 'post_password' => 'secret' ) );
+	a_post( 'Elm', '', array( 'post_category' => array( $above ), 'post_status' => 'draft' ) );
+	a_post( 'Ash', '', array( 'post_category' => array( $above ), 'post_date' => current_time( 'mysql' ) ) );
+	$gone = wp_insert_term( 'Gone', 'category' )['term_id'];
+	wp_delete_term( $gone, 'category' );
+
+	$rules = array(
+		"term:$above"    => array( 'Everything in News & Reports', 2 ),
+		"term:$below"    => array( 'Everything in News & Reports › Alps', 1 ),
+		"term:$tag"      => array( 'Everything in Tags › Alps', 0 ),
+		"term:$gone"     => array( 'Everything in a category that no longer exists', 0 ),
+		'older:1:page'   => array( 'Pages older than a year', 2 ),
+		'older:2:post'   => array( 'Posts older than 2 years', 1 ),
+		'older:2:recipe' => array( 'recipe older than 2 years', 0 ),
+		"below:$help"    => array( 'Help, and all pages below it', 2 ),
+		"below:$returns" => array( 'Help › Returns & more, and all pages below it', 1 ),
+		'below:99999999' => array( 'A page that no longer exists, and all pages below it', 0 ),
+	);
+
+	foreach ( $rules as $rule => [ $label, $posts ] ) {
+		expect( ask( 'GET', "left-out?rule=$rule" )->get_data() )->toEqual( array( 'rule' => $rule, 'label' => $label, 'posts' => $posts ) );
+	}
+
+	expect( ask( 'GET', 'left-out?rule=nonsense' )->get_status() )->toBe( 400 );
+
+	// The same is on the page.
+	save_settings( array( 'rules' => array_keys( $rules ) ) );
+	$page = settings_page();
+	expect( array_column( $page['data']['rules'], 'posts', 'label' ) )->toBe( array_column( $rules, 1, 0 ) )
+		->and( $page['html'] )->toContain( 'Everything in News &amp; Reports › Alps', 'aria-label="Don’t leave out any more: Pages older than a year"' )
+		->and( substr_count( $page['html'], 'data-rule="' ) )->toBe( count( $rules ) + 1 );
+} );
+
+it( 'suggests only searches that find something for visitors', function () {
+	$reports = wp_insert_term( 'Reports', 'category' )['term_id'];
+	a_post( 'Walnut table' );
+	$single = a_post( 'Lonely chest', '', array( 'post_date' => '2021-01-01 00:00:00' ) );
+	update_post_meta( $single, PostsLeftOut::SINGLE, '1' );
+
+	// More than the page looks at, and all of them newer.
+	foreach ( range( 1, 21 ) as $number ) {
+		a_post( 'Alpine report', '', array( 'post_category' => array( $reports ), 'post_date' => '2022-01-01 00:00:00' ) );
+	}
+
+	expect( settings_page()['data']['searches'] )->toContain( 'alpine' );
+
+	save_settings( array( 'rules' => array( "term:$reports" ) ) );
+	$kept = a_post( 'Secret drawer', '', array( 'post_date' => '2023-01-01 00:00:00' ) );
+	$page = with_filter(
+		'ikes_fast_site_search_post_ids',
+		fn ( array $ids ) => array_diff( $ids, array( $kept ) ),
+		function () use ( $kept ) {
+			do_action( 'ikes_fast_site_search_reindex', array( $kept ) );
+			end_request();
+
+			return settings_page()['data'];
+		}
+	);
+	expect( $page['searches'] )->toEqualCanonicalizing( array( 'walnut', 'table' ) )
+		->and( array_column( $page['preview']['posts'], 'title' ) )->toBe( array( 'Walnut table' ) );
+} );
+
+it( 'names what can be left out, each with what is above it', function () {
+	$above = wp_insert_term( 'Reports', 'category' )['term_id'];
+	$below = wp_insert_term( 'Alps', 'category', array( 'parent' => $above ) )['term_id'];
+	$other = wp_insert_term( 'Reports A', 'category' )['term_id'];
+	$tag   = wp_insert_term( 'étape', 'post_tag' )['term_id'];
+	$help  = a_post( 'Help', '', array( 'post_type' => 'page' ) );
+	$ships = a_post( 'Shipping', '', array( 'post_type' => 'page', 'post_parent' => $help, 'post_status' => 'private' ) );
+	$isles = a_post( 'Islands', '', array( 'post_type' => 'page', 'post_parent' => $ships ) );
+	a_post( 'Help with drafts', '', array( 'post_type' => 'page', 'post_status' => 'draft' ) );
+	a_post( 'Help', 'This one is a post.' );
+
+	$named = fn ( string $about, string $search = '' ) => array_map( fn ( array $group ) => array_column( $group['choices'], 'label', 'rule' ), array_column( ask( 'GET', "left-out/choices?about=$about&search=$search" )->get_data()['groups'], null, 'label' ) );
+
+	expect( $named( 'terms' ) )->toBe( array(
+		'Categories' => array( "term:$above" => 'Reports', "term:$below" => 'Reports › Alps', "term:$other" => 'Reports A', 'term:1' => 'Uncategorized' ),
+		'Tags'       => array( "term:$tag" => 'étape' ),
+	) )
+		->and( $named( 'terms', 'ALP' ) )->toBe( array( 'Categories' => array( "term:$below" => 'Reports › Alps' ) ) )
+		->and( $named( 'terms', '%25' ) )->toBe( array() )
+		->and( $named( 'pages' ) )->toBe( array( 'Pages' => array( "below:$help" => 'Help', "below:$ships" => 'Help › Shipping', "below:$isles" => 'Help › Shipping › Islands' ) ) )
+		->and( $named( 'pages', 'isl' ) )->toBe( array( 'Pages' => array( "below:$isles" => 'Help › Shipping › Islands' ) ) )
+		->and( ask( 'GET', 'left-out/choices?about=posts' )->get_status() )->toBe( 400 );
+} );
+
+it( 'asks for a part of the name where there is too much for one list', function () {
+	global $wpdb;
+	$wpdb->query( "INSERT INTO $wpdb->posts ( post_title, post_type, post_status, post_content, post_excerpt, to_ping, pinged, post_content_filtered ) VALUES " . implode( ',', array_map( fn ( int $number ) => "( 'Page $number', 'page', 'publish', '', '', '', '', '' )", range( 1000, 1500 ) ) ) );
+
+	$all  = ask( 'GET', 'left-out/choices?about=pages' )->get_data();
+	$some = ask( 'GET', 'left-out/choices?about=pages&search=99' )->get_data();
+
+	expect( $all['groups'][0]['choices'] )->toHaveCount( 500 )
+		->and( $all['has_more'] )->toBeTrue()
+		->and( array_column( $some['groups'][0]['choices'], 'label' ) )->toBe( array( 'Page 1099', 'Page 1199', 'Page 1299', 'Page 1399', 'Page 1499' ) )
+		->and( $some['has_more'] )->toBeFalse();
+} );
+
+it( 'names the posts that were left out one by one', function () {
+	a_post( 'Oak table' );
+	expect( settings_page() )
+		->data->single->toBe( 0 )
+		->html->toContain( 'Each one has a checkbox for it where you edit it.' )->not->toContain( 'data-show-single' );
+
+	$old = a_post( 'Oak <b>bench</b>', '', array( 'post_date' => '2001-01-01 00:00:00' ) );
+	$new = a_post( 'Oak chest', '', array( 'post_type' => 'page' ) );
+	array_map( fn ( int $id ) => update_post_meta( $id, PostsLeftOut::SINGLE, '1' ), array( $old, $new ) );
+	end_request();
+
+	expect( settings_page() )
+		->data->single->toBe( 2 )
+		->html->toContain( 'data-show-single' )
+		->and( ask( 'GET', 'left-out/single' )->get_data() )->toBe( array(
+			array( 'title' => 'Oak chest', 'url' => admin_url( "post.php?post=$new&action=edit" ) ),
+			array( 'title' => 'Oak bench', 'url' => admin_url( "post.php?post=$old&action=edit" ) ),
+		) );
 } );
 
 it( 'finds a kind of content that a plugin brings later', function () {
@@ -617,5 +780,11 @@ it( 'leaves all other pages alone', function () {
 
 	// Every REST request of any plugin gets there.
 	$GLOBALS['wp_rest_server'] = null;
+	wp_cache_flush();
 	expect( own_statements( fn () => rest_get_server() ) )->toBe( array() );
+
+	// And a page of the site has nothing of it.
+	$code = '$_SERVER["HTTP_HOST"] = "example.test"; define( "DISABLE_WP_CRON", true ); require getenv( "WP_TESTS_PATH" ) . "/wp-load.php"; echo implode( " ", preg_grep( "/^IkesFastSiteSearch.Administration/", get_declared_classes() ) );';
+	exec( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
+	expect( end( $output ) )->toBe( 'IkesFastSiteSearch\\Administration\\AdministrationModule' );
 } );
