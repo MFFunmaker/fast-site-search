@@ -83,6 +83,33 @@ it( 'finds a post also when PHP ends right after it was indexed', function () {
 		->and( found( 'walnut' ) )->toBe( array( (int) $said ) );
 } )->skip( ! function_exists( 'posix_kill' ), 'Needs the PHP extension posix.' );
 
+it( 'keeps nothing right after a change when a copy of the database may be behind', function () {
+	$id   = a_post( 'Oak bench' );
+	$wpdb = $GLOBALS['wpdb'];
+	// What HyperDB and LudicrousDB have.
+	$GLOBALS['wpdb'] = new class( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST ) extends wpdb {
+		public function send_reads_to_masters(): void {}
+	};
+	$GLOBALS['wpdb']->set_prefix( $wpdb->prefix );
+	$was  = wp_using_ext_object_cache( true );
+	$read = fn () => count( own_statements( fn () => expect( found( 'bench' ) )->toBe( array( $id ) ) ) );
+
+	try {
+		expect( $read() )->toBeGreaterThan( 1 )->and( $read() )->toBeGreaterThan( 1 );
+
+		// Eleven seconds later.
+		foreach ( array( 'posts', 'terms', Cache::GROUP ) as $group ) {
+			wp_cache_set( 'last_changed', '0.5 ' . ( time() - 11 ), $group );
+		}
+
+		wp_cache_set( 'followed', wp_cache_get( 'last_changed', 'posts' ), Cache::GROUP );
+		expect( $read() )->toBeGreaterThan( 1 )->and( $read() )->toBe( 1 );
+	} finally {
+		$GLOBALS['wpdb'] = $wpdb;
+		wp_using_ext_object_cache( (bool) $was );
+	}
+} );
+
 it( 'changes no option that WordPress reads on every page when a post is saved', function () {
 	a_post( 'Oak bench' );
 	$options = fn () => $GLOBALS['wpdb']->get_results( "SELECT option_name, option_value FROM {$GLOBALS['wpdb']->options} WHERE option_name NOT IN ( 'cron' ) AND option_name NOT LIKE '%transient%' ORDER BY option_name", ARRAY_N );

@@ -15,6 +15,9 @@ final readonly class Cache {
 	/** WordPress's mark for the last change of any post, as it was when all changes up to it were taken care of. */
 	private const string FOLLOWED = 'followed';
 
+	/** Seconds after a change in which a copy of the database may not have it yet. */
+	private const int SETTLES = 10;
+
 	/** Notes that searches may find something else from now on. */
 	public static function bump_results(): void {
 		if ( function_exists( 'wp_cache_set_last_changed' ) ) {
@@ -74,6 +77,25 @@ final readonly class Cache {
 	/** Changes with every term that a post gets or loses, but also whenever WordPress saves any post, even a draft. */
 	public static function terms_version(): string {
 		return function_exists( 'wp_cache_get_last_changed' ) ? (string) wp_cache_get_last_changed( 'terms' ) : '';
+	}
+
+	/**
+	 * Whether what was just read may be kept under this version.
+	 *
+	 * Where WordPress reads from copies of the database, one may be a moment behind, and then something old would be kept as if it
+	 * was new.
+	 *
+	 * @param string $version With WordPress's marks for the last changes in it, as results_version() and terms_version() give them.
+	 */
+	public static function may_keep( string $version ): bool {
+		// HyperDB and LudicrousDB. See Database::for_writing().
+		if ( ! method_exists( $GLOBALS['wpdb'], 'send_reads_to_masters' ) ) {
+			return true;
+		}
+
+		preg_match_all( '/0\.\d+ (\d+)/', $version, $marks );
+
+		return ! $marks[1] || time() - max( array_map( intval( ... ), $marks[1] ) ) > self::SETTLES;
 	}
 
 	/** Whether what is kept is still there for the next request, as with Redis or Memcached. */

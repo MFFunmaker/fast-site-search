@@ -114,11 +114,12 @@ final readonly class SiteSearch {
 	 *     has to answer.
 	 */
 	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null, ?GraphQLPage $graphql = null ): ?array {
-		$engine = $this->engine( $query, $search );
-		$key    = $this->can_cache( $query, $eligibility, $order )
-			? $this->cache_key( $query, $eligibility->version( $order?->sql() ?? '' ), array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
+		$engine  = $this->engine( $query, $search );
+		$version = $eligibility->version( $order?->sql() ?? '' );
+		$key     = $this->can_cache( $query, $eligibility, $order )
+			? $this->cache_key( $query, $version, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
 			: null;
-		$cached = $key === null ? false : wp_cache_get( $key, Cache::GROUP );
+		$cached  = $key === null ? false : wp_cache_get( $key, Cache::GROUP );
 
 		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all', 'id=>parent' ), true ) && $eligibility->can_prime_posts();
 
@@ -209,7 +210,7 @@ final readonly class SiteSearch {
 
 		$found = array( $count === null ? $page : array_slice( $page, 0, $count ), $total );
 
-		if ( $key !== null && count( $found[0] ) <= self::MOST_KEPT ) {
+		if ( $key !== null && count( $found[0] ) <= self::MOST_KEPT && Cache::may_keep( $version ) ) {
 			wp_cache_set( $key, $found, Cache::GROUP, HOUR_IN_SECONDS );
 		}
 

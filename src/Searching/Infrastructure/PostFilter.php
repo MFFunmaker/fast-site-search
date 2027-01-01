@@ -223,7 +223,7 @@ final class PostFilter {
 
 		$places = $bits ? 1 + max( array_keys( $bits ) ) : 0;
 
-		if ( $key !== null && $places * self::BITS <= self::HIGHEST ) {
+		if ( $key !== null && $places * self::BITS <= self::HIGHEST && Cache::may_keep( (string) $this->version ) ) {
 			$list = array(
 				'for'   => $is_for,
 				'posts' => $places ? pack( 'V*', ...array_replace( array_fill( 0, $places, 0 ), $bits ) ) : '',
