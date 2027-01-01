@@ -204,7 +204,7 @@ final readonly class WpdbIndex implements Index {
 		$by_id     = array();
 		$max_id    = null;
 
-		foreach ( array_chunk( $all_terms, 1000 ) as $terms ) {
+		foreach ( Database::portions( $all_terms ) as $terms ) {
 			$before = array_column(
 				$this->db->rows( 'SELECT id, term, posts FROM %i WHERE term IN (' . Database::marks( $terms, '%s' ) . ')', array( $this->tables->terms, ...$terms ) ),
 				null,

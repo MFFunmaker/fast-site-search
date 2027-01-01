@@ -142,7 +142,12 @@ final readonly class NearbyWords {
 	 * @return list<array<string, string>>
 	 */
 	private function rows( array $places ): array {
-		return $this->db->rows( 'SELECT place, entries FROM %i WHERE place IN (' . Database::marks( $places, '%d' ) . ')', array( $this->table, ...$places ) );
+		return array_merge(
+			...array_map(
+				fn ( array $portion ) => $this->db->rows( 'SELECT place, entries FROM %i WHERE place IN (' . Database::marks( $portion, '%d' ) . ')', array( $this->table, ...$portion ) ),
+				Database::portions( $places )
+			)
+		);
 	}
 
 	/**

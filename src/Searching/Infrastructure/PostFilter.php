@@ -184,13 +184,14 @@ final class PostFilter {
 		}
 
 		if ( $this->all === null && count( $posts ) <= self::FEW ) {
-			$ids  = implode( ',', array_keys( $posts ) );
-			$rows = array_filter(
-				$this->db->column( "SELECT DISTINCT {$this->id} FROM {$this->from} WHERE ( {$this->where} ) AND {$this->id} IN ($ids)" ),
-				is_string( ... )
-			);
+			$found = array();
 
-			return array_intersect_key( $posts, array_flip( $rows ) );
+			foreach ( Database::portions( array_keys( $posts ) ) as $portion ) {
+				$ids    = implode( ',', $portion );
+				$found += array_flip( array_filter( $this->db->column( "SELECT DISTINCT {$this->id} FROM {$this->from} WHERE ( {$this->where} ) AND {$this->id} IN ($ids)" ), is_string( ... ) ) );
+			}
+
+			return array_intersect_key( $posts, $found );
 		}
 
 		$this->all ??= $this->all();

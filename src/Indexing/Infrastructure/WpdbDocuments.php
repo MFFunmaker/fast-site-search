@@ -430,12 +430,19 @@ final class WpdbDocuments implements Documents {
 			return array();
 		}
 
-		$rows = $this->db->rows(
-			'SELECT post_id, meta_key AS name, meta_value AS text FROM %i
-			WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $keys, '%s' ) . ')
-			ORDER BY meta_id',
-			array( $this->wpdb->postmeta, ...$post_ids, ...$keys )
-		);
+		$rows = array();
+
+		foreach ( Database::portions( $keys ) as $portion ) {
+			array_push(
+				$rows,
+				...$this->db->rows(
+					'SELECT post_id, meta_key AS name, meta_value AS text FROM %i
+					WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $portion, '%s' ) . ')
+					ORDER BY meta_id',
+					array( $this->wpdb->postmeta, ...$post_ids, ...$portion )
+				)
+			);
+		}
 
 		// A serialized value is data for a program. The plugin that wrote it can add its text with a filter.
 		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'] ) ), Field::meta( ... ) );
@@ -451,11 +458,11 @@ final class WpdbDocuments implements Documents {
 		if ( $this->present_meta_keys === null ) {
 			$found = array();
 
-			foreach ( array_chunk( $this->corpus->meta_keys, 50 ) as $chunk ) {
+			foreach ( Database::portions( array_map( fn ( string $key ) => array( $key, $key ), $this->corpus->meta_keys ), 75 + strlen( $this->wpdb->postmeta ) ) as $chunk ) {
 				$branches = array();
 				$args     = array();
 
-				foreach ( $chunk as $key ) {
+				foreach ( $chunk as [ $key ] ) {
 					$branches[] = '(SELECT %s AS meta_key FROM %i WHERE meta_key = %s LIMIT 1)';
 					array_push( $args, $key, $this->wpdb->postmeta, $key );
 				}

@@ -96,6 +96,36 @@ it( 'finds the newer posts when all the oldest with a word are gone', function (
 	'by date'      => array( array( 'orderby' => 'date' ) ),
 ) );
 
+it( 'has the same pages where long statements are thrown away', function ( array $query, string $remark ) {
+	global $wpdb;
+	$ids = a_lot_of_posts( 3200 );
+	// Not in the order of their numbers, and with dates and titles of their own.
+	$wpdb->query( "UPDATE $wpdb->posts SET post_date = '2020-01-01' + INTERVAL ( ID * 7919 ) % 3001 HOUR, post_title = CONCAT( post_title, ' ', ( ID * 7907 ) % 997 ) WHERE ID >= $ids[0]" );
+	check_everything();
+
+	$pages = function () use ( $query ): array {
+		wp_cache_flush();
+		$found = array();
+
+		foreach ( array( 1, 2, 9 ) as $page ) {
+			$search  = new WP_Query( array( 's' => 'timber', 'posts_per_page' => 10, 'paged' => $page, 'fields' => 'ids' ) + $query );
+			$found[] = array( $search->posts, $search->found_posts );
+		}
+
+		return $found;
+	};
+
+	$usual                  = $pages();
+	[ $same, $thrown_away ] = without_long_selects( $pages, $remark );
+
+	expect( $thrown_away )->toBe( array() )->and( $same )->toBe( $usual )->and( $usual[2][0] )->toHaveCount( 10 )->and( $usual[2][1] )->toBeGreaterThan( 2500 );
+} )->with( array(
+	'by relevance'  => array( array() ),
+	'by date'       => array( array( 'orderby' => 'date' ) ),
+	'by title'      => array( array( 'orderby' => 'title', 'order' => 'ASC' ) ),
+	'since one day' => array( array( 'orderby' => 'title', 'date_query' => array( 'column' => 'post_date', 'after' => '2020-01-20' ) ) ),
+) )->with( array( 'on the web' => '/* From somewhere */', 'on the command line' => '' ) );
+
 it( 'gives all results at once, to code that wants to do more with them', function () {
 	$ids   = many_posts( 25 );
 	$query = new WP_Query( array( 's' => 'cabinte', 'fields' => 'ids', 'posts_per_page' => -1 ) );

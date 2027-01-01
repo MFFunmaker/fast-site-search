@@ -84,8 +84,8 @@ final class PostingReader {
 				}
 			}
 
-			if ( $query_ids ) {
-				$rows = $this->db->rows( 'SELECT term_id, first_post FROM %i WHERE term_id IN (' . Database::marks( $query_ids, '%d' ) . ') ORDER BY first_post', array( $this->table, ...$query_ids ) );
+			foreach ( Database::portions( $query_ids ) as $portion ) {
+				$rows = $this->db->rows( 'SELECT term_id, first_post FROM %i WHERE term_id IN (' . Database::marks( $portion, '%d' ) . ') ORDER BY first_post', array( $this->table, ...$portion ) );
 
 				foreach ( $rows as $row ) {
 					$entries[] = array( (int) $row['first_post'], (int) $row['term_id'] );
@@ -233,19 +233,21 @@ final class PostingReader {
 		}
 
 		foreach ( $groups as $until => $group ) {
-			$rows = $this->db->rows(
-				'SELECT term_id, first_post, postings FROM %i WHERE term_id IN (' . Database::marks( $group, '%d' ) . ')'
-					. ( $until < 0 ? '' : ' AND first_post > %d' ) . ( $last === PHP_INT_MAX ? '' : ' AND first_post <= %d' ) . ' ORDER BY term_id, first_post',
-				array( $this->table, ...$group, ...( $until < 0 ? array() : array( $until ) ), ...( $last === PHP_INT_MAX ? array() : array( $last ) ) )
-			);
+			foreach ( Database::portions( $group ) as $portion ) {
+				$rows = $this->db->rows(
+					'SELECT term_id, first_post, postings FROM %i WHERE term_id IN (' . Database::marks( $portion, '%d' ) . ')'
+						. ( $until < 0 ? '' : ' AND first_post > %d' ) . ( $last === PHP_INT_MAX ? '' : ' AND first_post <= %d' ) . ' ORDER BY term_id, first_post',
+					array( $this->table, ...$portion, ...( $until < 0 ? array() : array( $until ) ), ...( $last === PHP_INT_MAX ? array() : array( $last ) ) )
+				);
 
-			foreach ( $rows as $row ) {
-				$this->blocks[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
-			}
+				foreach ( $rows as $row ) {
+					$this->blocks[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
+				}
 
-			// Not before, because the statement may have failed.
-			foreach ( $group as $id ) {
-				$this->range[ $id ][1] = $last;
+				// Not before, because the statement may have failed.
+				foreach ( $portion as $id ) {
+					$this->range[ $id ][1] = $last;
+				}
 			}
 		}
 	}
@@ -277,19 +279,25 @@ final class PostingReader {
 	 * @param non-empty-array<int, mixed> $only
 	 */
 	private function look_up( array $ids, array $only ): void {
-		$statements = array();
-		$args       = array();
-		$found      = array_fill_keys( $ids, array() );
+		$pairs = array();
+		$found = array_fill_keys( $ids, array() );
+		$one   = '(SELECT term_id, first_post, postings FROM %i WHERE term_id = %d AND first_post <= %d ORDER BY first_post DESC LIMIT 1)';
 
 		foreach ( $ids as $id ) {
 			foreach ( array_keys( $only ) as $post_id ) {
-				$statements[] = '(SELECT term_id, first_post, postings FROM %i WHERE term_id = %d AND first_post <= %d ORDER BY first_post DESC LIMIT 1)';
-				array_push( $args, $this->table, $id, $post_id );
+				$pairs[] = array( $id, $post_id );
 			}
 		}
 
-		foreach ( $this->db->rows( implode( ' UNION ALL ', $statements ), $args ) as $row ) {
-			$found[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
+		foreach ( Database::portions( $pairs, strlen( " UNION ALL $one$this->table" ) ) as $portion ) {
+			$rows = $this->db->rows(
+				implode( ' UNION ALL ', array_fill( 0, count( $portion ), $one ) ),
+				array_merge( ...array_map( fn ( array $pair ) => array( $this->table, ...$pair ), $portion ) )
+			);
+
+			foreach ( $rows as $row ) {
+				$found[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
+			}
 		}
 
 		foreach ( $found as $id => $blocks ) {

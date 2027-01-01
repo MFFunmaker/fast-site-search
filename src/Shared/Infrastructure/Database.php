@@ -7,6 +7,7 @@ use LogicException;
 use mysqli;
 use mysqli_result;
 use mysqli_sql_exception;
+use stdClass;
 use Throwable;
 use wpdb;
 
@@ -18,11 +19,32 @@ use wpdb;
  */
 final class Database {
 
+	/**
+	 * So many bytes a SELECT may have everywhere. WP Engine throws away those with more than 16,384, and WordPress or another
+	 * plugin may add something.
+	 */
+	private const int SHORT = 14_000;
+
+	/** So many of them may be a list of values, because the rest of the statement needs room too. */
+	private const int LONGEST_LIST = 12_000;
+
+	/** What the server says when it has ended a connection, as some do after 20 seconds without a statement. */
+	private const array IS_GONE = array( 2006, 2013 );
+
+	/** After so many seconds without a statement the connection may be gone. */
+	private const int IDLE = 5;
+
+	/** When the native driver was last used. */
+	private static float $last_used = 0.0;
+
 	/** The connection that the transaction started on; null outside a transaction. */
 	private ?int $transaction = null;
 
 	/** The server's max_allowed_packet, once asked. */
 	private ?int $max_packet = null;
+
+	/** Whether longer SELECTs get to the database, once tried. */
+	private ?bool $takes_long_ones = null;
 
 	/** Whether the underlying server supports JSON_TABLE() (MySQL 8.0.4+ or MariaDB 10.6+). */
 	private ?bool $json_table = null;
@@ -64,7 +86,7 @@ final class Database {
 			return $this->native_read( $sql, $args, MYSQLI_ASSOC );
 		}
 
-		return $this->ask( fn () => $this->wpdb->get_results( $this->prepared( $sql, $args ), ARRAY_A ) ) ?? array(); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- By prepared().
+		return $this->select( $sql, $args, ARRAY_A );
 	}
 
 	/**
@@ -86,7 +108,7 @@ final class Database {
 		}
 
 		// WordPress's get_col() and get_var() give null for an empty text as well.
-		return array_column( $this->ask( fn () => $this->wpdb->get_results( $this->prepared( $sql, $args ), ARRAY_N ) ) ?? array(), 0 ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- By prepared().
+		return array_column( $this->select( $sql, $args, ARRAY_N ), 0 );
 	}
 
 	/**
@@ -166,9 +188,18 @@ final class Database {
 	}
 
 	/**
-	 * Whether a statement is short enough for the server. The usual limits are 4 MB and more.
+	 * Whether a SELECT is short enough. The usual limits of servers are 4 MB and more, but some hosts throw away what is much
+	 * shorter.
 	 */
 	public function accepts( string $sql ): bool {
+		if ( strlen( $sql ) <= self::SHORT ) {
+			return true;
+		}
+
+		if ( ! $this->takes_long_ones() ) {
+			return false;
+		}
+
 		if ( strlen( $sql ) < 500_000 ) {
 			return true;
 		}
@@ -176,6 +207,42 @@ final class Database {
 		$this->max_packet ??= (int) $this->value( 'SELECT @@max_allowed_packet' );
 
 		return strlen( $sql ) < 0.9 * $this->max_packet;
+	}
+
+	/**
+	 * Cuts a list of values, so that a SELECT with one part of it is short enough everywhere.
+	 *
+	 * @template T of int|string|list<int|string>
+	 *
+	 * @param array<T> $values
+	 * @param int      $around How many bytes the statement needs for each of them beside the value itself and two quotes.
+	 *
+	 * @return list<non-empty-list<T>>
+	 */
+	public static function portions( array $values, int $around = 0 ): array {
+		$portions = array();
+		$portion  = array();
+		$size     = 0;
+
+		foreach ( $values as $value ) {
+			// A quote or a backslash gets another one in front of it.
+			$bytes = $around + 3 + strlen( is_int( $value ) ? (string) $value : addslashes( is_array( $value ) ? implode( ',', $value ) : $value ) );
+
+			if ( $portion && ( $size + $bytes > self::LONGEST_LIST || count( $portion ) >= 1000 ) ) {
+				$portions[] = $portion;
+				$portion    = array();
+				$size       = 0;
+			}
+
+			$portion[] = $value;
+			$size     += $bytes;
+		}
+
+		if ( $portion ) {
+			$portions[] = $portion;
+		}
+
+		return $portions;
 	}
 
 	/**
@@ -273,6 +340,11 @@ final class Database {
 	 * @param iterable<list<int|float|string>> $rows
 	 */
 	private function insert_native( string $into, array $args, string $row, array $placeholders, bool $has_binary, iterable $rows, string $after ): void {
+		// What is read is asked for again, but a statement that writes may have been done.
+		if ( $this->transaction === null && microtime( true ) - self::$last_used > self::IDLE ) {
+			$this->value( 'SELECT 1' );
+		}
+
 		/** @var mysqli $mysqli */
 		$mysqli          = $this->wpdb->dbh;
 		$cols            = count( $placeholders );
@@ -446,6 +518,8 @@ final class Database {
 
 			$flush( false );
 		} finally {
+			self::$last_used = microtime( true );
+
 			foreach ( $stmts as $stmt ) {
 				$stmt->close();
 			}
@@ -467,15 +541,22 @@ final class Database {
 
 		try {
 			$result = $mysqli->query( $query );
-		} catch ( mysqli_sql_exception $error ) {
-			$this->fail_native( $error->getMessage() );
+		} catch ( mysqli_sql_exception ) {
+			$result = false;
+		}
+
+		if ( $result === false && $this->transaction === null && in_array( $mysqli->errno, self::IS_GONE, true ) && $this->wpdb->check_connection( false ) ) {
+			// WordPress has made a new connection, as it does for its own statements.
+			$mysqli = $this->wpdb->dbh;
+			$result = $mysqli instanceof mysqli ? $mysqli->query( $query ) : false;
 		}
 
 		if ( $result === false ) {
-			$this->fail_native( $mysqli->error );
+			$this->fail_native( $mysqli instanceof mysqli ? $mysqli->error : '' );
 		}
 
-		$rows = array();
+		self::$last_used = microtime( true );
+		$rows            = array();
 
 		if ( $result instanceof mysqli_result ) {
 			$rows = $result->fetch_all( $mode );
@@ -484,6 +565,33 @@ final class Database {
 
 		if ( $this->transaction !== null && $this->transaction !== $this->connection() ) {
 			throw new LostTransaction( "Ike's Fast Site Search: the database connection was lost during a transaction" );
+		}
+
+		return $rows;
+	}
+
+	/**
+	 * Reads through WordPress.
+	 *
+	 * @param list<int|float|string> $args
+	 *
+	 * @return list<array<int|string, string|null>>
+	 */
+	private function select( string $sql, array $args, string $output ): array {
+		$rows = $this->ask(
+			function () use ( $sql, $args, $output ) {
+				$prepared = $this->prepared( $sql, $args );
+
+				// When somebody throws a statement away, WordPress gives the rows of the one before. This row is from no table.
+				$this->wpdb->last_result = array( new stdClass() );
+
+				return $this->wpdb->get_results( $prepared, $output ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- By prepared().
+			}
+		) ?? array();
+
+		// Of a statement that was thrown away, a remark that another plugin has added may be left. MariaDB finds nothing for that.
+		if ( $rows === array( array() ) || ( ! $rows && preg_match( '~^(?:\s|/\*.*?\*/)+$~s', (string) $this->wpdb->last_query ) ) ) {
+			throw new DatabaseError( "Ike's Fast Site Search: another plugin or the host has kept a statement from the database" );
 		}
 
 		return $rows;
@@ -515,27 +623,52 @@ final class Database {
 			return false;
 		}
 
-		// Whoever listens to WordPress's statements shall see these too. WordPress itself always listens, once for every connection
-		// that a plugin has, but only to put back the percent signs that it has hidden, and here it hides none. Passive query
-		// observers (such as RuleWatcher) also never need to see index table bulk inserts.
+		// Whoever listens to WordPress's statements shall see these too.
+		return ! self::is_listened_to();
+	}
+
+	/**
+	 * Whether another plugin or the host sees every statement before the database does, and may change it.
+	 *
+	 * WordPress itself always listens, once for every connection that a plugin has, but only to put back the percent signs that
+	 * it has hidden, and here it hides none. Passive query observers (such as RuleWatcher) also never need to see index table
+	 * bulk inserts.
+	 */
+	private static function is_listened_to(): bool {
 		foreach ( $GLOBALS['wp_filter']['query']->callbacks ?? array() as $callbacks ) {
 			foreach ( $callbacks as $callback ) {
 				$listener = $callback['function'];
 
 				if ( ! is_array( $listener ) ) {
-					return false;
+					return true;
 				}
 
 				$is_wpdb_unescape = $listener[0] instanceof wpdb && $listener[1] === 'remove_placeholder_escape';
 				$is_passive       = $listener[0] instanceof PassiveQueryFilter;
 
 				if ( ! $is_wpdb_unescape && ! $is_passive ) {
-					return false;
+					return true;
 				}
 			}
 		}
 
-		return true;
+		return false;
+	}
+
+	private function takes_long_ones(): bool {
+		if ( ! self::is_listened_to() ) {
+			return true;
+		}
+
+		if ( $this->takes_long_ones === null ) {
+			try {
+				$this->takes_long_ones = $this->value( 'SELECT 1 /*' . str_repeat( ' ', 17_000 ) . '*/' ) === '1';
+			} catch ( DatabaseError ) {
+				$this->takes_long_ones = false;
+			}
+		}
+
+		return $this->takes_long_ones;
 	}
 
 	private function insert_byte_limit( bool $is_binary ): int {

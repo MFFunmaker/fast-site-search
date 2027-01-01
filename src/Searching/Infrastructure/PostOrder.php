@@ -71,7 +71,39 @@ final readonly class PostOrder {
 			$sql = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 $where ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
 		}
 
-		return $this->db->accepts( $sql ) ? array_map( intval( ... ), $this->db->column( $sql ) ) : null;
+		if ( $this->db->accepts( $sql ) ) {
+			return array_map( intval( ... ), $this->db->column( $sql ) );
+		}
+
+		return $count === null ? null : $this->slice_of_parts( $post_ids, $skipped, $count );
+	}
+
+	/**
+	 * With short statements. The first posts of all are among the first ones of each part.
+	 *
+	 * @param list<int> $post_ids
+	 *
+	 * @return list<int>|null Null when that is not possible, or not worth it.
+	 */
+	private function slice_of_parts( array $post_ids, int $skipped, int $count ): ?array {
+		$parts = Database::portions( $post_ids );
+		$first = array();
+
+		if ( count( $parts ) === 1 || 2 * ( $skipped + $count ) * count( $parts ) > count( $post_ids ) ) {
+			return null;
+		}
+
+		foreach ( $parts as $part ) {
+			$of_part = $this->slice( $part, 0, $skipped + $count );
+
+			if ( $of_part === null ) {
+				return null;
+			}
+
+			array_push( $first, ...$of_part );
+		}
+
+		return $this->slice( $first, $skipped, $count );
 	}
 
 	/**

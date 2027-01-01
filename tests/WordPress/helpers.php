@@ -188,6 +188,32 @@ function with_filter( string $hook, callable $filter, Closure $work, int $priori
 }
 
 /**
+ * Does something while long SELECTs don't get to the database, as on WP Engine. There WordPress gives the rows of the statement
+ * before, or an error when a remark was added to what is left.
+ *
+ * @return array{mixed, list<string>} What the work gives, and the statements that were thrown away.
+ */
+function without_long_selects( Closure $work, string $remark = '' ): array {
+	$thrown_away = array();
+	$throw_away  = function ( string $sql ) use ( &$thrown_away, $remark ): string {
+		if ( strlen( $sql ) > 16384 && preg_match( '/^\s*SELECT/i', $sql ) ) {
+			// The plugin tries one of its own, which reads nothing.
+			if ( ! str_starts_with( $sql, 'SELECT 1 /*' ) ) {
+				$thrown_away[] = substr( $sql, 0, 300 );
+			}
+
+			return $remark;
+		}
+
+		return "$sql $remark";
+	};
+
+	$result = with_filter( 'query', $throw_away, $work );
+
+	return array( $result, $thrown_away );
+}
+
+/**
  * Does something while the statements that match fail, as those on a damaged table would.
  */
 function while_failing( string $pattern, Closure $work ): void {

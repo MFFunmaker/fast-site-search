@@ -431,3 +431,79 @@ it( 'writes rows past WordPress, unless somebody listens to its statements', fun
 	with_filter( 'query', $listen, fn () => $write( 11 ) );
 	expect( preg_grep( '/^INSERT INTO `some_rows`/', $heard ) )->toHaveCount( 1 );
 } );
+
+it( 'makes the same index where long statements are thrown away', function ( string $remark ) {
+	mt_srand( 11 );
+	$texts = array();
+
+	foreach ( range( 1, 1300 ) as $id ) {
+		$texts[ $id ] = array( 'title' => "oak $id", 'content' => some_text( 40 ) . ( $id % 100 ? '' : ' ' . implode( ' ', array_map( fn ( int $i ) => "столярный$i", range( 1, 900 ) ) ) ) );
+	}
+
+	$old  = entries_of( $texts );
+	$work = function ( int $number ) use ( $old ): array {
+		$generation = test_generation( $number );
+		$this->storage->create( $generation );
+		$index = $this->storage->index( $generation );
+
+		foreach ( array_chunk( $old, 400 ) as $entries ) {
+			$index->apply( array_fill_keys( array_column( $entries, 'post_id' ), 1 ), $entries );
+		}
+
+		// Old posts change, in the middle of the words that are in many.
+		mt_srand( 12 );
+		$ids = range( 3, 1300, 4 );
+		$index->apply( array_fill_keys( $ids, 1 ), entries_of( array_combine( $ids, array_map( fn ( int $id ) => array( 'title' => "elm $id", 'content' => some_text( 50 ) ), $ids ) ) ) );
+		$index->apply( array( 8 => 1, 12 => 1, 700 => 1 ), array() );
+
+		return contents( $this->db, $number );
+	};
+
+	$usual                  = $work( 9001 );
+	[ $same, $thrown_away ] = without_long_selects( fn () => $work( 9002 ), $remark );
+
+	expect( $thrown_away )->toBe( array() )->and( $same === $usual )->toBeTrue();
+} )->with( array( 'on the web' => '/* From somewhere */', 'on the command line' => '' ) );
+
+it( 'never takes the rows of another statement', function ( string $remark ) {
+	$long = 'SELECT 2 /*' . str_repeat( 'x', 17_000 ) . '*/';
+
+	without_long_selects(
+		function () use ( $long ) {
+			expect( $this->db->value( 'SELECT 1' ) )->toBe( '1' )
+				->and( fn () => $this->db->rows( $long ) )->toThrow( DatabaseError::class )
+				->and( $this->db->value( 'SELECT 1' ) )->toBe( '1' )
+				->and( fn () => $this->db->column( $long ) )->toThrow( DatabaseError::class )
+				->and( $this->db->column( 'SELECT 1 FROM DUAL WHERE 1 = 0' ) )->toBe( array() )
+				->and( $this->db->accepts( $long ) )->toBeFalse();
+		},
+		$remark
+	);
+
+	expect( $this->db->value( $long ) )->toBe( '2' )->and( $this->db->accepts( $long ) )->toBeTrue();
+} )->with( array( 'on the web' => '/* From somewhere */', 'on the command line' => '' ) );
+
+it( 'goes on after the server has ended the connection', function () {
+	$this->storage->create( test_generation( 9001 ) );
+	$table = ( new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ) )->changes;
+	$other = new Database( another_connection() );
+	$posts = fn () => $this->db->column( 'SELECT post_id FROM %i ORDER BY post_id', array( $table ) );
+	$idle  = function () use ( $other ): void {
+		$other->run( 'KILL %d', array( (int) $this->db->value( 'SELECT CONNECTION_ID()' ) ) );
+		( new ReflectionProperty( Database::class, 'last_used' ) )->setValue( null, 0.0 );
+	};
+
+	$idle();
+	expect( $this->db->value( 'SELECT 7' ) )->toBe( '7' );
+	$idle();
+	$this->db->insert( 'INSERT INTO %i (post_id, revision)', array( $table ), '(%d,%d)', array( array( 1, 1 ), array( 2, 1 ) ) );
+	expect( $posts() )->toBe( array( '1', '2' ) );
+
+	// What was done in a transaction is lost with the connection, so nothing may go on as if it weren't.
+	$work = function () use ( $idle, $table ) {
+		$this->db->run( 'DELETE FROM %i WHERE post_id = 1', array( $table ) );
+		$idle();
+		$this->db->value( 'SELECT 7' );
+	};
+	expect( fn () => $this->db->transaction( $work ) )->toThrow( DatabaseError::class )->and( $posts() )->toBe( array( '1', '2' ) );
+} );

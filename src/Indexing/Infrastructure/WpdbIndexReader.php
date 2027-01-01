@@ -120,7 +120,7 @@ final class WpdbIndexReader implements IndexReader {
 		$missing_stems      = array_values( array_filter( $stems, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
 		$missing_beginnings = array_values( array_filter( $beginnings, fn ( string $beginning ) => ! isset( $this->by_beginning[ "$beginning\0$limit" ] ) ) );
 
-		if ( ( ! $missing_stems && ! $missing_beginnings ) || count( $missing_stems ) > 500 ) {
+		if ( ( ! $missing_stems && ! $missing_beginnings ) || count( $missing_beginnings ) > 10 || count( Database::portions( $missing_stems ) ) > 1 ) {
 			return;
 		}
 
@@ -229,7 +229,7 @@ final class WpdbIndexReader implements IndexReader {
 		if ( $missing ) {
 			$found = array_fill_keys( $missing, array() );
 
-			foreach ( array_chunk( $missing, 500 ) as $chunk ) {
+			foreach ( Database::portions( $missing ) as $chunk ) {
 				// Hits covering KEY stem (stem, posts, id) with zero clustered PK lookups.
 				foreach ( $this->terms_where( 'stem IN (' . Database::marks( $chunk, '%s' ) . ')', $chunk ) as $term ) {
 					$found[ $term->stem ][] = $term;
@@ -411,7 +411,7 @@ final class WpdbIndexReader implements IndexReader {
 	private function known( array $terms ): array {
 		$unknown = array_values( array_filter( $terms, fn ( string $term ) => ! isset( $this->term_ids[ $term ] ) ) );
 
-		foreach ( array_chunk( $unknown, 500 ) as $chunk ) {
+		foreach ( Database::portions( $unknown ) as $chunk ) {
 			$this->terms_where( 'term IN (' . Database::marks( $chunk, '%s' ) . ')', $chunk );
 			$this->term_ids   += array_fill_keys( $chunk, 0 );
 			$this->term_posts += array_fill_keys( $chunk, 0 );

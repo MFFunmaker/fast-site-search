@@ -132,7 +132,7 @@ final readonly class Blocks {
 			}
 		}
 
-		foreach ( array_chunk( $earlier, 200 ) as $chunk ) {
+		foreach ( Database::portions( $earlier, 105 + strlen( $this->table ) ) as $chunk ) {
 			$blocks = $this->db->rows(
 				implode( ' UNION ALL ', array_fill( 0, count( $chunk ), 'SELECT %d AS number, MAX( first_post ) AS block FROM %i WHERE term_id = %d AND first_post <= %d' ) ),
 				array_merge( ...array_map( fn ( int $number, array $pair ) => array( $number, $this->table, ...$pair ), array_keys( $chunk ), $chunk ) )

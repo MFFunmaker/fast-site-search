@@ -134,16 +134,17 @@ final class QueryEligibility implements Eligibility {
 			return array();
 		}
 
-		$ids  = implode( ',', array_map( intval( ... ), $post_ids ) );
-		$sql  = trim( $this->join ) === ''
-			? "SELECT {$this->posts}.* FROM {$this->posts} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids)"
-			: "SELECT fss_p.* FROM {$this->posts} fss_p WHERE fss_p.ID IN ( SELECT {$this->posts}.ID FROM {$this->posts} {$this->join} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids) )";
-		$rows = $this->db->rows( $sql );
-
 		$by_id = array();
 
-		foreach ( $rows as $row ) {
-			$by_id[ (int) $row['ID'] ] = (object) $row;
+		foreach ( Database::portions( $post_ids ) as $portion ) {
+			$ids = implode( ',', array_map( intval( ... ), $portion ) );
+			$sql = trim( $this->join ) === ''
+				? "SELECT {$this->posts}.* FROM {$this->posts} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids)"
+				: "SELECT fss_p.* FROM {$this->posts} fss_p WHERE fss_p.ID IN ( SELECT {$this->posts}.ID FROM {$this->posts} {$this->join} WHERE ( 1 = 1 {$this->where} ) AND {$this->posts}.post_password = '' AND {$this->posts}.ID IN ($ids) )";
+
+			foreach ( $this->db->rows( $sql ) as $row ) {
+				$by_id[ (int) $row['ID'] ] = (object) $row;
+			}
 		}
 
 		$ordered = array();

@@ -105,17 +105,25 @@ final class RiskyWork {
 	 * @param list<int> $ids What has changed, so that nobody knows any more whether it ends PHP.
 	 */
 	public function try_again( array $ids ): void {
-		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
-			$names = array_map( fn ( int $id ) => "$this->name:$id", $chunk );
-			$notes = $this->db->column(
-				'SELECT option_name FROM %i WHERE option_name IN (' . Database::marks( $names, '%s' ) . ') OR ( option_name = %s AND option_value IN (' . Database::marks( $chunk, '%s' ) . ') )',
-				array( $this->options, ...$names, $this->name, ...$chunk )
-			);
+		if ( ! $ids ) {
+			return;
+		}
 
-			// Nearly always there are none. A DELETE of rows that don't exist would keep others from adding some next to them.
-			if ( $notes ) {
-				$this->db->run( 'DELETE FROM %i WHERE option_name IN (' . Database::marks( $notes, '%s' ) . ')', array( $this->options, ...$notes ) );
+		// Nearly always there are none, so nobody has to ask for each of the posts.
+		$notes = array();
+
+		foreach ( $this->db->rows( 'SELECT option_name, option_value FROM %i WHERE option_name = %s OR option_name LIKE %s', array( $this->options, $this->name, $this->all() ) ) as $row ) {
+			$name = (string) $row['option_name'];
+			$id   = $name === $this->name ? (string) $row['option_value'] : substr( $name, strlen( "$this->name:" ) );
+
+			if ( ctype_digit( $id ) && in_array( (int) $id, $ids, true ) ) {
+				$notes[] = $name;
 			}
+		}
+
+		// A DELETE of rows that don't exist would keep others from adding some next to them.
+		foreach ( array_chunk( $notes, 1000 ) as $chunk ) {
+			$this->db->run( 'DELETE FROM %i WHERE option_name IN (' . Database::marks( $chunk, '%s' ) . ')', array( $this->options, ...$chunk ) );
 		}
 	}
 
