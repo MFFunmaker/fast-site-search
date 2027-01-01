@@ -116,6 +116,12 @@ When you turn it off, WordPress answers searches again. When you turn it on agai
 
 All. Accents may be left out. Words are only reduced to their stems in English, unless you add a stemmer. In languages without spaces between words, such as Japanese and Chinese, characters are looked for.
 
+= Does it work with page caches and object caches? =
+
+Yes. It was tried with Redis, Memcached, LiteSpeed Cache, W3 Total Cache, WP Super Cache, Cache Enabler and Breeze. It is fast without any of them. Where a site has an object cache such as Redis, finished pages of results are kept there for up to an hour, and a change to a post ends that at once.
+
+Most page caches leave pages of search results alone. WP Super Cache keeps them for up to an hour, and some hosts do for about ten minutes, whichever plugin searches. So a new post may show up in a search that late. In WP Super Cache, tick "Search Pages" under Advanced > Accepted Filenames & Rejected URIs, and it is found right away.
+
 = Does it work with a network of sites? =
 
 Yes. Each site has its own index.
