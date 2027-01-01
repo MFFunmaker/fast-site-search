@@ -85,7 +85,7 @@ final class OptionIndexStates implements IndexStates {
 				'next'   => self::encoded_generation( $state->next() ),
 				'missed' => $state->has_missed_changes(),
 			),
-			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+			JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
 		);
 	}
 

@@ -62,7 +62,7 @@ final readonly class Tables {
 		$tables  = array(
 			$this->terms    => "first $word, terms MEDIUMBLOB NOT NULL, PRIMARY KEY (first)",
 			$this->postings => "term_id INT UNSIGNED NOT NULL, first_post $post_id, postings BLOB NOT NULL, PRIMARY KEY (term_id, first_post)",
-			$this->words    => "length TINYINT UNSIGNED NOT NULL, first $word, words BLOB NOT NULL, PRIMARY KEY (length, first)",
+			$this->words    => "length TINYINT UNSIGNED NOT NULL, first $word, words MEDIUMBLOB NOT NULL, PRIMARY KEY (length, first)",
 			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(8) NOT NULL, entry MEDIUMBLOB NOT NULL, members_only TINYINT UNSIGNED NOT NULL, PRIMARY KEY (post_id), KEY members_only (members_only)",
 			$this->fields   => 'id SMALLINT UNSIGNED NOT NULL, name VARBINARY(1200) NOT NULL, posts INT UNSIGNED NOT NULL, length BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id)',
 			$this->kinds    => 'id TINYINT UNSIGNED NOT NULL, post_type VARCHAR(20) NOT NULL, post_status VARCHAR(20) NOT NULL, posts INT UNSIGNED NOT NULL, PRIMARY KEY (id)',

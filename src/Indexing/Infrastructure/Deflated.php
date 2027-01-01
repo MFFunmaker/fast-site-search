@@ -19,7 +19,7 @@ final readonly class Deflated {
 		return $stored . pack( 'V', crc32( $stored ) );
 	}
 
-	public static function unpack( string $packed ): string {
+	public static function unpack( string $packed, int $max_length = 0 ): string {
 		$length = strlen( $packed ) - self::CHECKSUM;
 		$stored = substr( $packed, 0, max( 0, $length ) );
 
@@ -28,16 +28,24 @@ final readonly class Deflated {
 		}
 
 		if ( $stored[0] === '0' ) {
+			if ( $max_length > 0 && $length - 1 > $max_length ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
 			return substr( $stored, 1 );
+		}
+
+		if ( $stored[0] !== '1' ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
 		}
 
 		if ( ! function_exists( 'gzinflate' ) ) {
 			throw new RuntimeException( 'The index was made on a server with the PHP extension "zlib", and this one needs it too.' );
 		}
 
-		$content = gzinflate( substr( $stored, 1 ) );
+		$content = @gzinflate( substr( $stored, 1 ), $max_length ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Checked immediately below.
 
-		if ( $content === false ) {
+		if ( $content === false || ( $max_length > 0 && strlen( $content ) > $max_length ) ) {
 			throw new RuntimeException( 'A part of the index is damaged.' );
 		}
 

@@ -173,12 +173,25 @@ final readonly class PackedEntry {
 			return array( array(), array() );
 		}
 
-		$content = Deflated::unpack( $packed );
+		if ( $kind < 0 || $kind > Posting::MOST_KINDS ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
+		$content = Deflated::unpack( $packed, 8_000_000 );
+		$end     = strlen( $content );
 		$at      = 0;
-		$next    = static function () use ( $content, &$at ): int {
+		$next    = static function () use ( $content, $end, &$at ): int {
+			if ( $at >= $end ) {
+				throw new RuntimeException( 'What the index has of the post is damaged.' );
+			}
+
 			$number = ord( $content[ $at++ ] );
 
 			if ( $number === self::LARGE ) {
+				if ( $at + 4 > $end ) {
+					throw new RuntimeException( 'What the index has of the post is damaged.' );
+				}
+
 				$number = unpack( 'V', $content, $at )[1];
 				$at    += 4;
 			}
@@ -189,16 +202,31 @@ final readonly class PackedEntry {
 		$lengths = array();
 		$terms   = array();
 		$ways    = array();
+		$fields  = $next();
 
-		for ( $fields = $next(); $fields > 0; $fields-- ) {
-			$field             = $next();
+		if ( $fields > $end ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
+		for ( ; $fields > 0; $fields-- ) {
+			$field = $next();
+
+			if ( $field > Posting::MOST_FIELDS ) {
+				throw new RuntimeException( 'What the index has of the post is damaged.' );
+			}
+
 			$lengths[ $field ] = $next();
 		}
 
 		$common_ones = $next();
 		$others      = $next();
 		$ways_there  = $next();
-		$number      = 0;
+
+		if ( $common_ones > $end || $others > $end || $ways_there > $end ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
+		$number = 0;
 
 		for ( $i = 0; $i < $common_ones; $i++ ) {
 			$number += $next();
@@ -206,22 +234,44 @@ final readonly class PackedEntry {
 		}
 
 		for ( $i = 0; $i < $ways_there; $i++ ) {
-			$way = '';
+			$way   = '';
+			$parts = $next();
 
-			for ( $parts = $next(); $parts > 0; $parts-- ) {
+			if ( $parts < 1 || $parts > $end ) {
+				throw new RuntimeException( 'What the index has of the post is damaged.' );
+			}
+
+			for ( ; $parts > 0; $parts-- ) {
 				$field = $next();
-				$way  .= pack( 'V', Posting::code( $kind, $field, $next(), $lengths[ $field ] ) );
+
+				if ( ! isset( $lengths[ $field ] ) ) {
+					throw new RuntimeException( 'What the index has of the post is damaged.' );
+				}
+
+				$way .= pack( 'V', Posting::code( $kind, $field, $next(), $lengths[ $field ] ) );
 			}
 
 			$ways[] = $way;
 		}
 
-		$all     = $common_ones + $others;
+		$all      = $common_ones + $others;
+		$of_bytes = ( $ways_there > 256 ? 4 : 1 ) * $all;
+
+		if ( $at + $of_bytes > $end ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
+		}
+
 		$of_term = $all ? unpack( ( $ways_there > 256 ? 'V' : 'C' ) . $all, $content, $at ) : array();
-		$at     += ( $ways_there > 256 ? 4 : 1 ) * $all;
+		$at     += $of_bytes;
 
 		if ( $others ) {
+			if ( $at >= $end ) {
+				throw new RuntimeException( 'What the index has of the post is damaged.' );
+			}
+
 			array_push( $terms, ...explode( ' ', substr( $content, $at ) ) );
+		} elseif ( $at !== $end ) {
+			throw new RuntimeException( 'What the index has of the post is damaged.' );
 		}
 
 		if ( count( $terms ) !== $all ) {
@@ -231,7 +281,13 @@ final readonly class PackedEntry {
 		$codes = array();
 
 		foreach ( $terms as $i => $term ) {
-			$codes[ $term ] = $ways[ $of_term[ $i + 1 ] ];
+			$way_index = $of_term[ $i + 1 ] ?? null;
+
+			if ( $way_index === null || ! isset( $ways[ $way_index ] ) ) {
+				throw new RuntimeException( 'What the index has of the post is damaged.' );
+			}
+
+			$codes[ $term ] = $ways[ $way_index ];
 		}
 
 		return array( $lengths, $codes );

@@ -32,7 +32,6 @@ final class TermPages {
 	 * @param list<string> $beginnings
 	 */
 	public function read( array $terms, array $beginnings = array() ): void {
-		$one   = 'SELECT first, terms FROM %i WHERE first = (SELECT MAX( first ) FROM %i WHERE first <= %s)';
 		$asked = array();
 
 		foreach ( $beginnings as $beginning ) {
@@ -53,11 +52,20 @@ final class TermPages {
 		$statements = array();
 
 		foreach ( $missing as $term ) {
-			$statements[] = array( $one, $this->table, $this->table, $term );
+			[ $mark, $value ] = self::literal( $term );
+			$statements[]     = array( "SELECT first, terms FROM %i WHERE first = (SELECT MAX( first ) FROM %i WHERE first <= $mark)", $this->table, $this->table, $value );
 		}
 
 		foreach ( $asked as $beginning ) {
-			$statements[] = array( 'SELECT first, terms FROM %i WHERE first > %s AND first LIKE %s', $this->table, $beginning, addcslashes( $beginning, '%_\\' ) . '%' );
+			[ $mark, $value ] = self::literal( $beginning );
+			$after            = self::after_prefix( $beginning );
+
+			if ( $after === null ) {
+				$statements[] = array( "SELECT first, terms FROM %i WHERE first > $mark", $this->table, $value );
+			} else {
+				[ $after_mark, $after_value ] = self::literal( $after );
+				$statements[]                 = array( "SELECT first, terms FROM %i WHERE first > $mark AND first < $after_mark", $this->table, $value, $after_value );
+			}
 		}
 
 		foreach ( Database::portions( $statements, strlen( ' UNION ALL ' ) ) as $portion ) {
@@ -148,7 +156,16 @@ final class TermPages {
 		sort( $terms, SORT_STRING );
 
 		foreach ( $this->by_page( $terms ) as $of_pages ) {
-			$rows = array_column( $this->db->rows( 'SELECT first, terms FROM %i WHERE first IN (' . Database::marks( $of_pages, '%s' ) . ')', array( $this->table, ...array_map( strval( ... ), array_keys( $of_pages ) ) ) ), 'terms', 'first' );
+			$rows = array();
+
+			foreach ( Database::portions( self::sized_literals( array_map( strval( ... ), array_keys( $of_pages ) ) ), 8 ) as $portion ) {
+				[ $marks, $values ] = self::in_literals( $portion );
+
+				foreach ( $this->db->rows( "SELECT first, terms FROM %i WHERE first IN ($marks)", array( $this->table, ...$values ) ) as $row ) {
+					$rows[ (string) $row['first'] ] = (string) $row['terms'];
+				}
+			}
+
 			$new  = array();
 			$gone = array();
 
@@ -197,8 +214,9 @@ final class TermPages {
 
 			$this->save( $new );
 
-			if ( $gone ) {
-				$this->db->run( 'DELETE FROM %i WHERE first IN (' . Database::marks( $gone, '%s' ) . ')', array( $this->table, ...$gone ) );
+			foreach ( Database::portions( self::sized_literals( $gone ), 8 ) as $portion ) {
+				[ $marks, $values ] = self::in_literals( $portion );
+				$this->db->run( "DELETE FROM %i WHERE first IN ($marks)", array( $this->table, ...$values ) );
 			}
 		}
 	}
@@ -213,11 +231,16 @@ final class TermPages {
 	private function by_page( array $terms ): iterable {
 		$some = array();
 
-		foreach ( Database::portions( $terms, strlen( " UNION ALL SELECT 1000 AS number, MAX( first ) AS first FROM `$this->table` WHERE first <= " ) ) as $portion ) {
-			$rows = $this->db->rows(
-				implode( ' UNION ALL ', array_fill( 0, count( $portion ), 'SELECT %d AS number, MAX( first ) AS first FROM %i WHERE first <= %s' ) ),
-				array_merge( ...array_map( fn ( int $number, string $term ) => array( $number, $this->table, $term ), array_keys( $portion ), $portion ) )
-			);
+		foreach ( Database::portions( self::sized_literals( $terms ), strlen( " UNION ALL SELECT 1000 AS number, MAX( first ) AS first FROM `$this->table` WHERE first <= UNHEX()" ) ) as $portion ) {
+			$branches = array();
+			$args     = array();
+
+			foreach ( $portion as $number => [ $term, $mark, $value ] ) {
+				$branches[] = "SELECT %d AS number, MAX( first ) AS first FROM %i WHERE first <= $mark";
+				array_push( $args, $number, $this->table, $value );
+			}
+
+			$rows = $this->db->rows( implode( ' UNION ALL ', $branches ), $args );
 
 			$firsts = array_column( $rows, 'first', 'number' );
 			ksort( $firsts, SORT_NUMERIC );
@@ -231,7 +254,7 @@ final class TermPages {
 					$some = array();
 				}
 
-				$some[ $first ][] = $portion[ $number ];
+				$some[ $first ][] = $portion[ $number ][0];
 			}
 		}
 
@@ -279,6 +302,55 @@ final class TermPages {
 	 * @param iterable<array{string, string}> $rows
 	 */
 	private function save( iterable $rows ): void {
-		$this->db->insert( 'INSERT INTO %i (first, terms)', array( $this->table ), '(%s,%b)', $rows, 'ON DUPLICATE KEY UPDATE terms = VALUES( terms )' );
+		$this->db->insert( 'INSERT INTO %i (first, terms)', array( $this->table ), '(%b,%b)', $rows, 'ON DUPLICATE KEY UPDATE terms = VALUES( terms )' );
+	}
+
+	/**
+	 * Encodes VARBINARY keys consistently via UNHEX() so MySQL utf8mb3/latin1 and SQLite BLOB storage compare byte-for-byte.
+	 *
+	 * @return array{string, string} Placeholder expression and prepared argument.
+	 */
+	private static function literal( string $bytes ): array {
+		return array( 'UNHEX(%s)', bin2hex( $bytes ) );
+	}
+
+	/**
+	 * @param list<string> $values
+	 *
+	 * @return list<array{string, string, string}> Raw term, SQL placeholder, and prepared argument (for accurate byte portioning).
+	 */
+	private static function sized_literals( array $values ): array {
+		return array_map(
+			static function ( string $bytes ): array {
+				[ $mark, $value ] = self::literal( $bytes );
+
+				return array( $bytes, $mark, $value );
+			},
+			$values
+		);
+	}
+
+	/**
+	 * @param non-empty-list<array{string, string, string}> $portion
+	 *
+	 * @return array{string, list<string>} Comma-separated placeholders and arguments.
+	 */
+	private static function in_literals( array $portion ): array {
+		return array( implode( ',', array_column( $portion, 1 ) ), array_column( $portion, 2 ) );
+	}
+
+	/**
+	 * Exclusive upper-bound byte string immediately after all strings beginning with $prefix, or null if unbounded.
+	 */
+	private static function after_prefix( string $prefix ): ?string {
+		for ( $i = strlen( $prefix ) - 1; $i >= 0; $i-- ) {
+			$byte = ord( $prefix[ $i ] );
+
+			if ( $byte < 255 ) {
+				return substr( $prefix, 0, $i ) . chr( $byte + 1 );
+			}
+		}
+
+		return null;
 	}
 }

@@ -66,7 +66,8 @@ final readonly class WordPressFallback {
 		}
 
 		// WordPress leaves posts with a password out only for visitors who aren't logged in, unless code asks for these posts.
-		if ( is_user_logged_in() && ! self::is_for_editors() && ! isset( $query->query_vars['has_password'] ) && empty( $query->query_vars['post_password'] ) ) {
+		// Contributors and Authors (edit_posts only) must not search other users' password-protected posts without elevated rights.
+		if ( is_user_logged_in() && ! self::can_read_members_only() && ! isset( $query->query_vars['has_password'] ) && empty( $query->query_vars['post_password'] ) ) {
 			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_password = ''";
 		}
 

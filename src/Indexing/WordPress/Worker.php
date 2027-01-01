@@ -12,6 +12,7 @@ use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 use IkesFastSiteSearch\Indexing\Domain\IndexStates;
 use IkesFastSiteSearch\Indexing\Domain\TakenOver;
 use IkesFastSiteSearch\Indexing\Infrastructure\WordPressSandbox;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use IkesFastSiteSearch\Shared\Infrastructure\LostLock;
@@ -44,8 +45,9 @@ final readonly class Worker {
 	 * The last change of a rule about who may read posts, as long as not all posts were compared since then. With each event
 	 * WordPress writes its list of events as it was when the process began. So a slow one of another plugin takes away those
 	 * that were added meanwhile, and without this, everybody would find the text of a protected post until the hourly check.
+	 * Ends with "_time" so Bluehost's Endurance Page Cache does not purge the entire page cache when it changes.
 	 */
-	public const string UNCOMPARED_OPTION = 'ikes_fast_site_search_uncompared';
+	public const string UNCOMPARED_OPTION = 'ikes_fast_site_search_uncompared_time';
 
 	/** Seconds after a response, when a process of the web server is kept busy. */
 	private const float AFTER_RESPONSE = 2;
@@ -407,18 +409,35 @@ final readonly class Worker {
 			$change = (string) get_option( self::UNCOMPARED_OPTION, '' );
 		}
 
-		do {
-			$after = ( $this->compare_next )( $after );
-		} while ( $after !== null && $may_go_on() );
+		// Keep a COMPARE event scheduled while an active comparison runs so schedule_checks() does not restart at 0
+		// on >60s runs, and so a hard-killed process resumes from $after instead of waiting for the hourly check.
+		$after_killed = $change !== '' || $after > 0 ? array( $after, $change, 'killed' ) : null;
 
-		if ( $after !== null ) {
-			$this->compare_later( $after, 0, $change );
-		} elseif ( $change !== '' ) {
-			// If a rule has changed since then, all posts have to be compared once more.
-			$this->free_memory();
+		if ( $after_killed !== null ) {
+			wp_schedule_single_event( time() + self::KILLED, self::COMPARE, $after_killed );
+		}
 
-			if ( get_option( self::UNCOMPARED_OPTION ) === $change ) {
-				delete_option( self::UNCOMPARED_OPTION );
+		try {
+			do {
+				$after = ( $this->compare_next )( $after );
+			} while ( $after !== null && $may_go_on() );
+
+			if ( $after !== null ) {
+				$this->compare_later( $after, 0, $change );
+			} elseif ( $change !== '' ) {
+				// Atomically clear only if no newer rule change arrived during compare(); works even on caches without flush_runtime.
+				$deleted = Database::for_writing( $GLOBALS['wpdb'] )->run(
+					'DELETE FROM %i WHERE option_name = %s AND option_value = %s',
+					array( $GLOBALS['wpdb']->options, self::UNCOMPARED_OPTION, $change )
+				);
+
+				if ( $deleted > 0 ) {
+					wp_cache_delete_multiple( array( 'alloptions', 'notoptions', self::UNCOMPARED_OPTION ), 'options' );
+				}
+			}
+		} finally {
+			if ( $after_killed !== null ) {
+				wp_clear_scheduled_hook( self::COMPARE, $after_killed );
 			}
 		}
 

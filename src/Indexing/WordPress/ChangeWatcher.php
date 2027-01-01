@@ -95,6 +95,8 @@ final class ChangeWatcher {
 				try {
 					$handler( ...$args );
 				} catch ( Throwable $error ) {
+					// If noting a change failed after change_marked() followed WordPress's last_changed, invalidate cached search pages anyway.
+					Cache::bump_results();
 					wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
 				}
 
@@ -259,7 +261,10 @@ final class ChangeWatcher {
 		$this->is_ending         = true;
 		$this->counting_comments = array();
 		$changed                 = $this->changed;
+		$saved_map               = $this->saved;
 		$this->changed           = array();
+		$this->saved             = array();
+		$this->has_changed_found = array();
 		$here                    = array();
 		$noted_next_here         = false;
 
@@ -301,7 +306,7 @@ final class ChangeWatcher {
 		if ( $this->has_membership_protection !== null && ( $this->has_membership_protection )() ) {
 			// Many membership plugins save their rule for a post in a request of its own, after the post. And in the admin some say
 			// that nothing is protected. So until the background work the index has only what everybody sees.
-			$saved = array_values( array_intersect( $here, array_keys( $this->saved[ get_current_blog_id() ] ?? array() ) ) );
+			$saved = array_values( array_intersect( $here, array_keys( $saved_map[ get_current_blog_id() ] ?? array() ) ) );
 			$here  = array_values( array_diff( $here, $saved ) );
 
 			if ( $saved ) {
@@ -309,13 +314,17 @@ final class ChangeWatcher {
 				$this->worker->index( $saved, only_open: true );
 			}
 
-			if ( $here && is_admin() ) {
-				$this->worker->continue_later();
+			if ( $here ) {
+				if ( is_admin() || wp_is_serving_rest_request() ) {
+					$this->worker->continue_later();
+				} elseif ( $this->end_response() || count( $here ) <= self::QUICK ) {
+					$this->worker->index( $here );
+				} else {
+					$this->worker->continue_later();
+				}
 			}
 
-			if ( ! $here || is_admin() ) {
-				return;
-			}
+			return;
 		}
 
 		if ( $this->end_response() || count( $here ) <= self::QUICK ) {

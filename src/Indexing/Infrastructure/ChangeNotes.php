@@ -182,33 +182,43 @@ final readonly class ChangeNotes {
 		$chunk_size    = 5000;
 
 		while ( $texts ) {
-			$likes      = array_map( fn ( string $text ) => '%' . addcslashes( $text, '_%\\' ) . '%', $texts );
-			$like_args  = array_merge( ...array_map( fn ( string $like ) => array( $like, $like ), $likes ) );
-			$like_sql   = implode( ' OR ', array_fill( 0, count( $likes ), 'post_content LIKE %s OR post_excerpt LIKE %s' ) );
-			$last_id    = 0;
 			$new_blocks = array();
+			$like_pairs = array_map(
+				static function ( string $text ): array {
+					$like = '%' . addcslashes( $text, '_%\\' ) . '%';
 
-			do {
-				$found       = $this->db->rows(
-					"SELECT ID, post_type FROM %i WHERE ID > %d AND post_type IN ($type_marks) AND post_status IN ($status_marks) AND ($like_sql) ORDER BY ID LIMIT %d",
-					array( $this->wpdb->posts, $last_id, ...$post_types, ...$post_statuses, ...$like_args, $chunk_size )
-				);
-				$found_count = count( $found );
+					return array( $like, $like );
+				},
+				$texts
+			);
 
-				foreach ( $found as $row ) {
-					$id        = (int) $row['ID'];
-					$post_type = (string) $row['post_type'];
-					$last_id   = $id;
+			foreach ( Database::portions( $like_pairs, 64 ) as $pair_portion ) {
+				$like_args = array_merge( ...$pair_portion );
+				$like_sql  = implode( ' OR ', array_fill( 0, count( $pair_portion ), 'post_content LIKE %s OR post_excerpt LIKE %s' ) );
+				$last_id   = 0;
 
-					if ( ! isset( $types[ $id ] ) ) {
-						$types[ $id ] = $post_type;
+				do {
+					$found       = $this->db->rows(
+						"SELECT ID, post_type FROM %i WHERE ID > %d AND post_type IN ($type_marks) AND post_status IN ($status_marks) AND ($like_sql) ORDER BY ID LIMIT %d",
+						array( $this->wpdb->posts, $last_id, ...$post_types, ...$post_statuses, ...$like_args, $chunk_size )
+					);
+					$found_count = count( $found );
 
-						if ( $post_type === 'wp_block' ) {
-							$new_blocks[] = $id;
+					foreach ( $found as $row ) {
+						$id        = (int) $row['ID'];
+						$post_type = (string) $row['post_type'];
+						$last_id   = $id;
+
+						if ( ! isset( $types[ $id ] ) ) {
+							$types[ $id ] = $post_type;
+
+							if ( $post_type === 'wp_block' ) {
+								$new_blocks[] = $id;
+							}
 						}
 					}
-				}
-			} while ( $found_count === $chunk_size );
+				} while ( $found_count === $chunk_size );
+			}
 
 			$texts = $new_blocks ? array_merge( ...array_map( self::of_pattern( ... ), $new_blocks ) ) : array();
 		}

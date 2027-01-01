@@ -2,6 +2,8 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use RuntimeException;
+
 /**
  * Some terms that follow each other in the alphabet, as they are stored in one row: about a hundred, in two kilobytes.
  *
@@ -52,20 +54,46 @@ final class TermPage {
 	) {}
 
 	public static function unpack( string $packed ): self {
-		$content = Deflated::unpack( $packed );
-		$count   = unpack( 'v', $content )[1];
-		$posts   = array_values( unpack( "C$count", $content, 2 ) );
-		$many    = array_values( unpack( "C$count", $content, 2 + $count ) );
-		$at      = 2 + 2 * $count;
-		$ids     = array();
+		$content = Deflated::unpack( $packed, 64_000 );
+		$length  = strlen( $content );
 
-		foreach ( array_keys( $many, self::HAS_BLOCKS, true ) as $i ) {
+		if ( $length < 2 ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		$count = unpack( 'v', $content )[1];
+
+		if ( $count < 1 || 2 + 2 * $count > $length ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		$posts           = array_values( unpack( "C$count", $content, 2 ) );
+		$many            = array_values( unpack( "C$count", $content, 2 + $count ) );
+		$at              = 2 + 2 * $count;
+		$ids             = array();
+		$block_positions = array_keys( $many, self::HAS_BLOCKS, true );
+
+		if ( $at + 8 * count( $block_positions ) > $length ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		foreach ( $block_positions as $i ) {
 			[ , $ids[ $i ], $posts[ $i ] ] = unpack( 'V2', $content, $at );
 			$at                           += 8;
 		}
 
 		$bytes = PackedEntry::BYTES * ( array_sum( $many ) - self::HAS_BLOCKS * count( $ids ) );
+
+		if ( $bytes < 0 || $at + $bytes > $length ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
 		$terms = explode( "\n", substr( $content, $at + $bytes ), $count + 1 );
+
+		if ( count( $terms ) !== $count + 1 ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
 		$lines = array_pop( $terms );
 
 		return new self( $terms, $posts, $many, $ids, substr( $content, $at, $bytes ), $lines );
@@ -90,7 +118,12 @@ final class TermPage {
 
 	public function at( int $position ): StoredTerm {
 		$this->forms ??= explode( "\n", $this->lines );
-		$forms         = $this->forms[ $position ] === '' ? array() : explode( ' ', $this->forms[ $position ] );
+
+		if ( ! isset( $this->forms[ $position ] ) ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		$forms = $this->forms[ $position ] === '' ? array() : explode( ' ', $this->forms[ $position ] );
 
 		if ( isset( $this->ids[ $position ] ) ) {
 			return new StoredTerm( $this->posts[ $position ], $this->ids[ $position ], '', $forms );

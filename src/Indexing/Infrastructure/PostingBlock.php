@@ -167,13 +167,21 @@ final readonly class PostingBlock {
 
 		$form = ord( $block[0] );
 
+		if ( ( $form & ~31 ) !== 0 ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
 		if ( $form === self::ONE ) {
+			if ( $length !== 9 ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
 			[ , $post_id, $code ] = unpack( 'V2', $block, 1 );
 
 			return array( $post_id, array( 1 => 0 ), null, array( 1 => $code ) );
 		}
 
-		if ( ( $form & self::STEPS ) === 0 ) {
+		if ( ( $form & self::STEPS ) === 0 || ( ( $form & self::HAS_LARGE ) && ( $form & self::STEPS ) === 3 ) ) {
 			throw new RuntimeException( 'A part of the index is damaged.' );
 		}
 
@@ -183,19 +191,42 @@ final readonly class PostingBlock {
 		[ $of_step, $format ] = self::SIZES[ $form & self::STEPS ];
 
 		if ( $form & self::HAS_LARGE ) {
-			$large  = ord( $block[ $at ] );
+			if ( $at >= $length ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
+			$large = ord( $block[ $at ] );
+
+			if ( $large < 1 || $at + 1 + 4 * $large > $length ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
 			$places = unpack( "v$large", $block, $at + 1 );
 			$above  = unpack( "v$large", $block, $at + 1 + 2 * $large );
 			$at    += 1 + 4 * $large;
 		}
 
 		if ( $form & self::GROUPED ) {
-			$groups     = ord( $block[ $at++ ] );
+			if ( $at >= $length ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
+			$groups = ord( $block[ $at++ ] );
+
+			if ( $groups < 1 || $at + 4 * $groups > $length ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
 			$lengths_at = $at + 4 * $groups;
 			$codes      = '';
 
 			for ( ; $groups > 0; $groups--, $at += 4 ) {
 				$of_group = ord( $block[ $at ] ) + 1;
+
+				if ( $lengths_at + $of_group > $length ) {
+					throw new RuntimeException( 'A part of the index is damaged.' );
+				}
+
 				// Each length, and after it the frequency, field and kind of the group: that is the code in four bytes.
 				$codes      .= chunk_split( substr( $block, $lengths_at, $of_group ), 1, substr( $block, $at + 1, 3 ) );
 				$lengths_at += $of_group;
@@ -207,6 +238,10 @@ final readonly class PostingBlock {
 			$count     = self::many( $length - $at, $of_step + $of_number );
 			$steps     = unpack( "$format$count", $block, $at );
 			$numbers   = unpack( ( $of_number === 1 ? 'C' : 'v' ) . $count, $block, $at + $count * $of_step );
+
+			if ( ! $codes || min( $numbers ) < 1 || max( $numbers ) > count( $codes ) ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
 		} else {
 			$count   = self::many( $length - $at, $of_step + 4 );
 			$steps   = unpack( "$format$count", $block, $at );
@@ -215,6 +250,10 @@ final readonly class PostingBlock {
 		}
 
 		foreach ( $places as $i => $place ) {
+			if ( $place < 1 || $place > $count ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
 			$steps[ $place ] += $above[ $i ] << ( 8 * $of_step );
 		}
 

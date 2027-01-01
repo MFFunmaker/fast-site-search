@@ -79,41 +79,56 @@ final readonly class PostText {
 	}
 
 	/**
-	 * Strips script, style, and template elements in strictly linear time even on unclosed tags.
+	 * Strips script, style, and template elements in strictly linear time even on unclosed or malformed closing tags.
 	 */
 	private function strip_invisible( string $html ): string {
-		$out    = '';
-		$offset = 0;
-		$length = strlen( $html );
+		$out      = '';
+		$offset   = 0;
+		$length   = strlen( $html );
+		$no_close = array();
 
 		while ( $offset < $length && preg_match( $this->invisible_open, $html, $found, PREG_OFFSET_CAPTURE, $offset ) === 1 ) {
-			$start     = (int) $found[0][1];
-			$after     = $start + strlen( $found[0][0] );
-			$tag       = strtolower( $found[1][0] );
-			$close_pos = stripos( $html, "</$tag", $after );
+			$start = (int) $found[0][1];
+			$after = $start + strlen( $found[0][0] );
+			$tag   = strtolower( $found[1][0] );
 
-			if ( $close_pos === false ) {
-				// No closing tag remains anywhere in the string; leave unclosed markup untouched in O(1).
-				break;
+			if ( isset( $no_close[ $tag ] ) ) {
+				$out   .= substr( $html, $offset, $after - $offset );
+				$offset = $after;
+				continue;
 			}
 
-			$close_end = strpos( $html, '>', $close_pos + 2 + strlen( $tag ) );
+			$search_from = $after;
+			$matched_end = null;
 
-			if ( $close_end === false ) {
-				break;
+			while ( true ) {
+				$close_pos = stripos( $html, "</$tag", $search_from );
+
+				if ( $close_pos === false ) {
+					$no_close[ $tag ] = true;
+					break;
+				}
+
+				$after_name = $close_pos + 2 + strlen( $tag );
+				$ws         = strspn( $html, " \t\n\r\f", $after_name );
+
+				// Verify only optional HTML whitespace stands between </tag and >.
+				if ( $after_name + $ws < $length && $html[ $after_name + $ws ] === '>' ) {
+					$matched_end = $after_name + $ws + 1;
+					break;
+				}
+
+				$search_from = $after_name;
 			}
 
-			// Verify only optional whitespace stands between </tag and >.
-			$between = substr( $html, $close_pos + 2 + strlen( $tag ), $close_end - ( $close_pos + 2 + strlen( $tag ) ) );
-
-			if ( trim( $between ) !== '' ) {
+			if ( $matched_end === null ) {
 				$out   .= substr( $html, $offset, $after - $offset );
 				$offset = $after;
 				continue;
 			}
 
 			$out   .= substr( $html, $offset, $start - $offset ) . ' ';
-			$offset = $close_end + 1;
+			$offset = $matched_end;
 		}
 
 		return $offset === 0 ? $html : $out . substr( $html, $offset );

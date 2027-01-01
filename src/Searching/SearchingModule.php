@@ -19,6 +19,8 @@ use IkesFastSiteSearch\Searching\WordPress\SiteSearch;
 use IkesFastSiteSearch\Searching\WordPress\SiteTuning;
 use IkesFastSiteSearch\Searching\WordPress\TablePressSearch;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use WeakMap;
+use wpdb;
 
 /**
  * Answers searches from the index.
@@ -28,16 +30,27 @@ final class SearchingModule {
 	/** @var array{object, mixed, string, SiteSearch}|null Memoized request-local SiteSearch for the active index and tuning. */
 	private ?array $cached_site = null;
 
+	/** @var WeakMap<wpdb, Database> Reused per connection so capability probes (takes_long_ones, max_packet) run at most once per request. */
+	private WeakMap $databases;
+
 	public function __construct(
 		private readonly LanguageModule $language,
 		private readonly IndexingModule $indexing,
-	) {}
+	) {
+		$this->databases = new WeakMap();
+	}
 
 	public function boot(): void {
 		$tables = new TablePressSearch();
 
 		$tables->boot();
-		( new SearchReplacement( $this->site( ... ), fn () => new Database( $GLOBALS['wpdb'] ), $tables, $this->indexing->has_membership_protection( ... ) ) )->boot();
+		( new SearchReplacement( $this->site( ... ), $this->database( ... ), $tables, $this->indexing->has_membership_protection( ... ) ) )->boot();
+	}
+
+	private function database(): Database {
+		$wpdb = $GLOBALS['wpdb'];
+
+		return $this->databases[ $wpdb ] ??= new Database( $wpdb );
 	}
 
 	/**

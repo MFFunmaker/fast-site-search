@@ -14,6 +14,7 @@ final readonly class Ranking {
 	 * @param int               $leading     How many of those bring in posts that meet no other one.
 	 * @param list<float>       $rarities    How much each clause says about a post.
 	 * @param int|null          $exact_total How many posts there are, when only the best ones are here.
+	 * @param list<string>      $nowhere     Terms the search asked for that only ineligible posts contain.
 	 */
 	public function __construct(
 		private array $scores,
@@ -22,6 +23,7 @@ final readonly class Ranking {
 		public int $leading = 0,
 		public array $rarities = array(),
 		private ?int $exact_total = null,
+		public array $nowhere = array(),
 	) {}
 
 	/**

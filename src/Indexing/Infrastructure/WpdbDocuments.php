@@ -447,20 +447,22 @@ final class WpdbDocuments implements Documents {
 
 		$rows = array();
 
-		foreach ( Database::portions( $keys ) as $portion ) {
-			array_push(
-				$rows,
-				...$this->db->rows(
-					'SELECT post_id, meta_key AS name, meta_value AS text FROM %i
-					WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $portion, '%s' ) . ')
-					ORDER BY meta_id',
-					array( $this->wpdb->postmeta, ...$post_ids, ...$portion )
-				)
-			);
+		foreach ( array_chunk( $post_ids, 200 ) as $id_chunk ) {
+			foreach ( Database::portions( $keys, 12 ) as $portion ) {
+				array_push(
+					$rows,
+					...$this->db->rows(
+						'SELECT post_id, meta_key AS name, LEFT( meta_value, 2000000 ) AS text FROM %i
+						WHERE post_id IN (' . Database::marks( $id_chunk, '%d' ) . ') AND meta_key IN (' . Database::marks( $portion, '%s' ) . ')
+						ORDER BY meta_id',
+						array( $this->wpdb->postmeta, ...$id_chunk, ...$portion )
+					)
+				);
+			}
 		}
 
-		// A serialized value is data for a program. The plugin that wrote it can add its text with a filter.
-		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'] ) ), Field::meta( ... ) );
+		// A serialized value is data for a program. Use non-strict check when LEFT() truncated a huge serialized blob.
+		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'], mb_strlen( $row['text'] ) < 2_000_000 ) ), Field::meta( ... ) );
 	}
 
 	/**
