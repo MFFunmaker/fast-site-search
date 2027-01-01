@@ -5,8 +5,10 @@
  * What the membership plugins themselves say is tried with the real ones, by tests/plugins/members-only.php.
  */
 
+use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
 use IkesFastSiteSearch\Indexing\WordPress\RuleWatcher;
 use IkesFastSiteSearch\Indexing\WordPress\Worker;
+use IkesFastSiteSearch\Searching\WordPress\WordPressFallback;
 use IkesFastSiteSearch\Searching\WordPress\WordPressSearch;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
@@ -726,4 +728,70 @@ it( 'costs a site without such posts next to nothing', function () {
 		->and( array_filter( $statements, fn ( string $sql ) => str_contains( $sql, 'members_only' ) ) )->toHaveCount( 1 )
 		->and( array_filter( get_declared_classes(), fn ( string $name ) => str_starts_with( $name, 'IkesFastSiteSearch\\Indexing\\Infrastructure\\Membership\\' ) ) )->toBe( array() )
 		->and( found( 'zanzibar' ) )->toBe( array( $id ) );
+} );
+
+it( 'treats post_password_required hooks as active membership protection, ignores unlock cookies, and blocks authors from others\' password posts', function () {
+	$owner  = wp_insert_user( array( 'user_login' => 'owner_pw', 'user_pass' => 'x', 'role' => 'administrator' ) );
+	$author = wp_insert_user( array( 'user_login' => 'author_pw', 'user_pass' => 'x', 'role' => 'author' ) );
+	$locked = a_post( 'Locked Note', 'Secret passphrase zanzibar.', array( 'post_author' => $owner, 'post_password' => 'topsecret' ) );
+	$hooked = a_post( 'Custom Guard', 'Hidden via filter marzipan.', array( 'post_author' => $owner ) );
+
+	// Filter on post_password_required activates MembersOnly::is_active() and keeps the uncompared option cache-safe.
+	expect( str_ends_with( Worker::UNCOMPARED_OPTION, '_time' ) )->toBeTrue();
+	with_filter(
+		'post_password_required',
+		fn ( bool $required, WP_Post $post ) => $required || (int) $post->ID === $hooked,
+		function () use ( $hooked ) {
+			expect( MembersOnly::is_active() )->toBeTrue();
+			$members = new MembersOnly( new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb'] );
+			expect( $members->among( array( $hooked ) ) )->toBe( array( $hooked ) );
+		}
+	);
+
+	// Unlock cookie in $_COOKIE, $_REQUEST, and HTTP_COOKIE must not leak a password-protected post during MembersOnly::among().
+	$cookie_name                = 'wp-postpass_' . COOKIEHASH;
+	$_COOKIE[ $cookie_name ]    = 'pretend-valid-cookie';
+	$_REQUEST[ $cookie_name ]   = 'pretend-valid-cookie';
+	$_SERVER['HTTP_COOKIE']     = "$cookie_name=pretend-valid-cookie";
+
+	try {
+		$members = new MembersOnly( new Database( $GLOBALS['wpdb'] ), $GLOBALS['wpdb'] );
+		$seen    = with_filter(
+			'post_password_required',
+			fn ( bool $required ) => $required && ! isset( $_COOKIE[ $cookie_name ] ) && ! isset( $_REQUEST[ $cookie_name ] ) && ! isset( $_SERVER['HTTP_COOKIE'] ),
+			fn () => $members->among( array( $locked ) )
+		);
+		expect( $seen )->toBe( array( $locked ) )
+			->and( $_COOKIE[ $cookie_name ] ?? null )->toBe( 'pretend-valid-cookie' )
+			->and( $_REQUEST[ $cookie_name ] ?? null )->toBe( 'pretend-valid-cookie' )
+			->and( $_SERVER['HTTP_COOKIE'] ?? null )->toBe( "$cookie_name=pretend-valid-cookie" );
+	} finally {
+		unset( $_COOKIE[ $cookie_name ], $_REQUEST[ $cookie_name ], $_SERVER['HTTP_COOKIE'] );
+	}
+
+	// A logged-in Author (edit_posts, no edit_others_posts) in an editor-looking Ajax context where is_for_editors() is true
+	// must still NOT match another user's password post in WordPress fallback.
+	$before_referer          = $_SERVER['HTTP_REFERER'] ?? null;
+	$_SERVER['HTTP_REFERER'] = admin_url( 'edit.php' );
+	wp_set_current_user( $author );
+
+	try {
+		with_filter(
+			'wp_doing_ajax',
+			'__return_true',
+			function () {
+				expect( WordPressFallback::is_for_editors() )->toBeTrue()
+					->and( WordPressFallback::can_read_members_only() )->toBeFalse()
+					->and( found( '"passphrase zanzibar"' ) )->toBe( array() );
+			}
+		);
+	} finally {
+		wp_set_current_user( 0 );
+
+		if ( $before_referer === null ) {
+			unset( $_SERVER['HTTP_REFERER'] );
+		} else {
+			$_SERVER['HTTP_REFERER'] = $before_referer;
+		}
+	}
 } );

@@ -46,29 +46,30 @@ final readonly class SearchPosts {
 		}
 
 		$relevance = new Relevance( $this->occurrences, $engine, $eligibility, $this->dictionary->posts() );
-		$ranking   = $this->best( $phrase, $engine, $relevance, $breadth, $most );
+		$left_out  = array();
+		$ranking   = $this->best( $phrase, $engine, $relevance, $breadth, $most, false, $left_out );
 
 		// The site may have the words, but not where they are looked for. Then perhaps others were meant.
-		return $ranking->total() > 0 ? $ranking : $this->best( $phrase, $engine, $relevance, $breadth, $most, is_doubtful: true );
+		return $ranking->total() > 0 ? $ranking : $this->best( $phrase, $engine, $relevance, $breadth, $most, true, $left_out );
 	}
 
 	/**
 	 * A word that is only in posts that can't be results is like one that the site doesn't have. Otherwise whoever adds it to
 	 * another word sees from the other results whether a post that is kept from him has it.
+	 *
+	 * @param array<int|string, true> $left_out Hidden-only terms discovered so far, carried across passes.
 	 */
-	private function best( SearchPhrase $phrase, Engine $engine, Relevance $relevance, Breadth $breadth, ?int $most, bool $is_doubtful = false ): Ranking {
-		$left_out = array();
-
+	private function best( SearchPhrase $phrase, Engine $engine, Relevance $relevance, Breadth $breadth, ?int $most, bool $is_doubtful, array &$left_out ): Ranking {
 		for ( $tries = 1; ; $tries++ ) {
 			$dictionary  = $left_out ? new DictionaryWithout( $this->dictionary, $left_out, corrects: $tries < self::MOST_TRIES ) : $this->dictionary;
 			$requirement = Requirement::of( ( new Interpreter( $dictionary, $this->analysis->stemmer, new Spelling() ) )->read( $phrase, $engine->synonyms, $is_doubtful ), $engine );
 			$ranking     = $relevance->rank( $requirement, $breadth, $most );
 
-			if ( ! $relevance->nowhere() ) {
+			if ( ! $ranking->nowhere ) {
 				return $ranking;
 			}
 
-			$left_out += array_fill_keys( $relevance->nowhere(), true );
+			$left_out += array_fill_keys( $ranking->nowhere, true );
 		}
 	}
 

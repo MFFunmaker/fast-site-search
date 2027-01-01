@@ -35,9 +35,13 @@ final readonly class CommonWords {
 	}
 
 	public static function from( string $packed ): self {
-		$words = $packed === '' ? '' : Deflated::unpack( $packed );
+		$words = $packed === '' ? '' : Deflated::unpack( $packed, 4_000_000 );
 
 		return self::of( $words === '' ? array() : explode( "\n", $words ) );
+	}
+
+	public function is_empty(): bool {
+		return $this->words === array();
 	}
 
 	public function packed(): string {

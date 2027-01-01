@@ -35,7 +35,7 @@ final readonly class Cache {
 	 * @param mixed $before The one for the change before it. If that one was not taken care of, neither is this one.
 	 */
 	public static function follow( mixed $time, mixed $before ): void {
-		if ( wp_cache_get( self::FOLLOWED, self::GROUP ) === $before ) {
+		if ( $before !== false && wp_cache_get( self::FOLLOWED, self::GROUP ) === $before ) {
 			wp_cache_set( self::FOLLOWED, $time, self::GROUP );
 		}
 	}

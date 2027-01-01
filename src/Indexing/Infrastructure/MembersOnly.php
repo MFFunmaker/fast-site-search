@@ -88,17 +88,17 @@ final readonly class MembersOnly {
 	}
 
 	/**
-	 * Whether any known membership plugin or custom members-only filter is active on this site.
+	 * Whether any known membership plugin, custom members-only filter, or post_password_required filter is active on this site.
 	 */
 	public static function is_active(): bool {
-		return self::known_here() !== array() || has_filter( self::FILTER );
+		return self::known_here() !== array() || has_filter( self::FILTER ) || has_filter( self::PASSWORD );
 	}
 
 	/**
 	 * Whether anything on this site says who may read a post.
 	 */
 	public function has_anyone_to_ask(): bool {
-		return $this->plugins || has_filter( self::FILTER );
+		return $this->plugins || has_filter( self::FILTER ) || has_filter( self::PASSWORD );
 	}
 
 	/**
@@ -107,16 +107,24 @@ final readonly class MembersOnly {
 	 * @return list<int> Those of them that only members may read.
 	 */
 	public function among( array $post_ids ): array {
-		if ( ! $post_ids || ( ! $this->has_anyone_to_ask() && ! has_filter( self::PASSWORD ) ) ) {
+		if ( ! $post_ids || ! $this->has_anyone_to_ask() ) {
 			return array();
 		}
 
-		$user  = get_current_user_id();
-		$query = new WP_Query();
-		$page  = self::show_page( $query, $query, null );
-		$found = array();
+		$user        = get_current_user_id();
+		$cookies     = $_COOKIE;
+		$request     = $_REQUEST; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Temporarily saved and cleared to evaluate anonymous visibility.
+		$has_header  = array_key_exists( 'HTTP_COOKIE', $_SERVER );
+		$http_cookie = $has_header ? $_SERVER['HTTP_COOKIE'] : null;
+		$query       = new WP_Query();
+		$page        = self::show_page( $query, $query, null );
+		$found       = array();
 
 		try {
+			// Clear cookies and request globals so access checks always run as an anonymous visitor.
+			$_COOKIE  = array();
+			$_REQUEST = array();
+			unset( $_SERVER['HTTP_COOKIE'] );
 			wp_set_current_user( 0 );
 
 			foreach ( array_chunk( $post_ids, self::BATCH ) as $batch ) {
@@ -127,6 +135,15 @@ final readonly class MembersOnly {
 				}
 			}
 		} finally {
+			$_COOKIE  = $cookies;
+			$_REQUEST = $request;
+
+			if ( $has_header ) {
+				$_SERVER['HTTP_COOKIE'] = $http_cookie;
+			} else {
+				unset( $_SERVER['HTTP_COOKIE'] );
+			}
+
 			wp_set_current_user( $user );
 			self::show_page( ...$page );
 		}

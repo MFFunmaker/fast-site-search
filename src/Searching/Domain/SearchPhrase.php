@@ -38,6 +38,21 @@ final readonly class SearchPhrase {
 			}
 		}
 
-		return new self( array_slice( array_values( $typed ), 0, self::MOST_WORDS ) );
+		$kept  = array();
+		$terms = 0;
+
+		foreach ( $typed as $item ) {
+			$needed = count( $item->word->terms );
+
+			// Cap both word count and expanded hyphenated terms so compound words cannot multiply dictionary/typo work.
+			if ( $kept && ( count( $kept ) >= self::MOST_WORDS || $terms + $needed > self::MOST_WORDS ) ) {
+				break;
+			}
+
+			$kept[] = $item;
+			$terms += $needed;
+		}
+
+		return new self( $kept );
 	}
 }

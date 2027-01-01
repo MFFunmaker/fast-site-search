@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use IkesFastSiteSearch\Language\Domain\EditDistance;
 use IkesFastSiteSearch\Language\Domain\Typos;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use RuntimeException;
@@ -81,10 +82,11 @@ final class WordLists {
 		$new    = array();
 		$empty  = array();
 
-		foreach ( Database::portions( $this->keys( $of_row ), 8 ) as $keys ) {
-			$before = array();
+		foreach ( Database::portions( $this->keys( $of_row ), 24 ) as $keys ) {
+			$before           = array();
+			[ $where, $args ] = self::is_one_of( $keys );
 
-			foreach ( $this->db->rows( "SELECT length, first, words FROM %i WHERE {$this->is_one_of( $keys )}", array( $this->table, ...array_merge( ...$keys ) ) ) as $row ) {
+			foreach ( $this->db->rows( "SELECT length, first, words FROM %i WHERE $where", array( $this->table, ...$args ) ) as $row ) {
 				$before[ (int) $row['length'] ][ (string) $row['first'] ] = (string) $row['words'];
 			}
 
@@ -104,15 +106,16 @@ final class WordLists {
 					ksort( $words, SORT_STRING );
 					array_push( $new, ...self::cut( $length, $first, array_keys( $words ) ) );
 				} else {
-					$empty[] = array( $length, $first );
+					$empty[] = self::sized_key( $length, $first );
 				}
 			}
 		}
 
 		$this->save( $new );
 
-		foreach ( Database::portions( $empty, 8 ) as $keys ) {
-			$this->db->run( "DELETE FROM %i WHERE {$this->is_one_of( $keys )}", array( $this->table, ...array_merge( ...$keys ) ) );
+		foreach ( Database::portions( $empty, 24 ) as $keys ) {
+			[ $where, $args ] = self::is_one_of( $keys );
+			$this->db->run( "DELETE FROM %i WHERE $where", array( $this->table, ...$args ) );
 		}
 
 		$this->rows = array();
@@ -122,19 +125,31 @@ final class WordLists {
 	 * @return list<string> All words with so many spelling mistakes at most, and hardly any other.
 	 */
 	public function near( string $word, int $edits ): array {
-		$length  = mb_strlen( $word );
+		if ( $word === '' || $edits < 1 || $edits > 2 ) {
+			return array();
+		}
+
+		$length = mb_strlen( $word );
+		$rows   = $this->rows( max( 1, $length - $edits ), $length + $edits );
+
+		if ( ! $rows ) {
+			return array();
+		}
+
 		$letters = array_map( static fn ( string $letter ) => preg_quote( $letter, '/' ), mb_str_split( $word ) );
-		$exactly = self::pattern( $letters, $edits );
+		// With two mistakes a rough pattern goes first, letting everything through where one half is right.
+		$roughly = self::pattern( $letters, $edits, is_rough: $edits > 1 );
 		$found   = array();
 
-		// With two mistakes that is a long pattern, so a short one goes first. It lets everything through where one half is right.
-		$roughly = $edits > 1 ? self::pattern( $letters, $edits, is_rough: true ) : $exactly;
-
-		foreach ( $this->rows( max( 1, $length - $edits ), $length + $edits ) as $words ) {
+		foreach ( $rows as $words ) {
 			array_push( $found, ...self::matches( $roughly, $words ) );
 		}
 
-		return $edits > 1 ? self::matches( $exactly, implode( "\n", $found ) ) : $found;
+		if ( ! $found || $edits === 1 ) {
+			return $found;
+		}
+
+		return EditDistance::within( $word, $found, $edits );
 	}
 
 	/**
@@ -238,14 +253,14 @@ final class WordLists {
 	/**
 	 * @param array<int, array<string, mixed>> $rows By length and first word.
 	 *
-	 * @return list<array{int, string}>
+	 * @return list<array{int, string, string, string}>
 	 */
 	private function keys( array $rows ): array {
 		$keys = array();
 
 		foreach ( $rows as $length => $of_length ) {
 			foreach ( array_keys( $of_length ) as $first ) {
-				$keys[] = array( $length, $first );
+				$keys[] = self::sized_key( $length, (string) $first );
 			}
 		}
 
@@ -253,10 +268,27 @@ final class WordLists {
 	}
 
 	/**
-	 * @param list<array{int, string}> $keys
+	 * @return array{int, string, string, string} Length, raw first, SQL placeholder, and prepared argument.
 	 */
-	private function is_one_of( array $keys ): string {
-		return '(length, first) IN (' . implode( ',', array_fill( 0, count( $keys ), '(%d,%s)' ) ) . ')';
+	private static function sized_key( int $length, string $first ): array {
+		return array( $length, $first, 'UNHEX(%s)', bin2hex( $first ) );
+	}
+
+	/**
+	 * @param list<array{int, string, string, string}> $keys
+	 *
+	 * @return array{string, list<int|string>}
+	 */
+	private static function is_one_of( array $keys ): array {
+		$tuples = array();
+		$args   = array();
+
+		foreach ( $keys as [ $length, , $mark, $value ] ) {
+			$tuples[] = "(%d,$mark)";
+			array_push( $args, $length, $value );
+		}
+
+		return array( '(length, first) IN (' . implode( ',', $tuples ) . ')', $args );
 	}
 
 	/**
@@ -281,6 +313,6 @@ final class WordLists {
 	 * @param list<array{int, string, string}> $rows
 	 */
 	private function save( array $rows ): void {
-		$this->db->insert( 'INSERT INTO %i (length, first, words)', array( $this->table ), '(%d,%s,%b)', $rows, 'ON DUPLICATE KEY UPDATE words = VALUES( words )' );
+		$this->db->insert( 'INSERT INTO %i (length, first, words)', array( $this->table ), '(%d,%b,%b)', $rows, 'ON DUPLICATE KEY UPDATE words = VALUES( words )' );
 	}
 }

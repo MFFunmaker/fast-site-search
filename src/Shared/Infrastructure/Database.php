@@ -548,7 +548,12 @@ final class Database {
 		if ( $result === false && $this->transaction === null && in_array( $mysqli->errno, self::IS_GONE, true ) && $this->wpdb->check_connection( false ) ) {
 			// WordPress has made a new connection, as it does for its own statements.
 			$mysqli = $this->wpdb->dbh;
-			$result = $mysqli instanceof mysqli ? $mysqli->query( $query ) : false;
+
+			try {
+				$result = $mysqli instanceof mysqli ? $mysqli->query( $query ) : false;
+			} catch ( mysqli_sql_exception ) {
+				$result = false;
+			}
 		}
 
 		if ( $result === false ) {

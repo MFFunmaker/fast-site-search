@@ -35,9 +35,6 @@ final class Relevance {
 	/** @var array<int, array<int, float>> Some posts that meet a clause, and perhaps can be results. */
 	private array $samples = array();
 
-	/** @var list<string> The terms of those that no such post meets. */
-	private array $nowhere = array();
-
 	/** @var array<int, float> What each code of an occurrence is worth. */
 	private array $values = array();
 
@@ -57,7 +54,6 @@ final class Relevance {
 	public function rank( Requirement $requirement, Breadth $breadth = Breadth::BEST_FIRST, ?int $most = null ): Ranking {
 		$this->met     = array();
 		$this->samples = array();
-		$this->nowhere = array();
 		$needed        = $requirement->needed;
 
 		if ( ! $needed ) {
@@ -87,20 +83,15 @@ final class Relevance {
 		}
 
 		// Mostly some post has all words, so each of them is somewhere.
-		if ( ! $has_all && ( count( $needed ) > 1 || $total === 0 ) ) {
-			$this->nowhere = self::terms( $this->met_by_none( array_diff_key( $needed, $this->met ) ) );
-		}
+		$nowhere = ! $has_all && ( count( $needed ) > 1 || $total === 0 )
+			? self::terms( $this->met_by_none( array_diff_key( $needed, $this->met ) ) )
+			: array();
 
+		$this->met     = array();
+		$this->samples = array();
 		$this->occurrences->release();
 
-		return new Ranking( $scores, $clauses, count( $needed ), $leading, $rarities, $total );
-	}
-
-	/**
-	 * @return list<string> What the last search asked for and only posts have that can't be results.
-	 */
-	public function nowhere(): array {
-		return $this->nowhere;
+		return new Ranking( $scores, $clauses, count( $needed ), $leading, $rarities, $total, $nowhere );
 	}
 
 	/**

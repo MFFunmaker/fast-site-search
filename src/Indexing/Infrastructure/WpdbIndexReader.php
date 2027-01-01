@@ -147,7 +147,16 @@ final class WpdbIndexReader implements IndexReader {
 			$found = $this->pages->find( array_merge( ...array_values( $forms ) ) );
 
 			foreach ( $missing as $stem ) {
-				$this->by_stem[ $stem ] = array_map( fn ( string $term ) => new IndexedTerm( $term, $stem, $found[ $term ]->posts ), $forms[ $stem ] ?? array() );
+				$stem_terms = array();
+
+				foreach ( $forms[ $stem ] ?? array() as $term ) {
+					// A concurrent write may have deleted or emptied a form on another page between the two reads.
+					if ( isset( $found[ $term ] ) && $found[ $term ]->posts > 0 ) {
+						$stem_terms[] = new IndexedTerm( $term, $stem, $found[ $term ]->posts );
+					}
+				}
+
+				$this->by_stem[ $stem ] = $stem_terms;
 			}
 		}
 
@@ -178,8 +187,16 @@ final class WpdbIndexReader implements IndexReader {
 
 		if ( ! isset( $this->by_near[ $key ] ) ) {
 			$found = $this->pages->find( $this->words->near( $term, $edits ) );
+			$near  = array();
 
-			$this->by_near[ $key ] = array_map( fn ( int|string $near, StoredTerm $stored ) => new IndexedTerm( (string) $near, '', $stored->posts ), array_keys( $found ), $found );
+			foreach ( $found as $word => $stored ) {
+				// Stem-only entries have no posts of their own and must not suppress valid typo corrections.
+				if ( $stored->posts > 0 ) {
+					$near[] = new IndexedTerm( (string) $word, '', $stored->posts );
+				}
+			}
+
+			$this->by_near[ $key ] = $near;
 		}
 
 		return $this->by_near[ $key ];

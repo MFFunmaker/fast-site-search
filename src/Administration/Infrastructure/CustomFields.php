@@ -74,22 +74,32 @@ final class CustomFields {
 
 		$branches = array();
 		$args     = array();
+		$bytes    = 0;
 		$rows     = array();
 
 		foreach ( $by_type as $post_type => $ids ) {
-			$branches[] = "SELECT m.meta_key, %s AS post_type, COUNT( DISTINCT m.post_id ) AS posts, MAX( m.post_id ) AS newest,
+			$branch = "SELECT m.meta_key, %s AS post_type, COUNT( DISTINCT m.post_id ) AS posts, MAX( m.post_id ) AS newest,
 				SUBSTRING_INDEX( GROUP_CONCAT( DISTINCT LEFT( m.meta_value, %d ) SEPARATOR '" . self::SEPARATOR . "' ), '" . self::SEPARATOR . "', %d ) AS samples
 			FROM %i m
 			WHERE m.post_id IN (" . Database::marks( $ids, '%d' ) . ") AND m.meta_key > '' AND LEFT( m.meta_key, 1 ) <> '_' AND m.meta_value > ''
 			GROUP BY m.meta_key";
-			array_push( $args, $post_type, self::LONGEST_SAMPLE, self::SAMPLES, $this->postmeta, ...$ids );
+			$size   = strlen( $branch ) + strlen( $post_type ) + strlen( $this->postmeta ) + strlen( implode( ',', $ids ) ) + 32;
 
-			// Some hosts throw long statements away.
-			if ( count( $branches ) >= 15 || $post_type === array_key_last( $by_type ) ) {
+			// Some hosts throw away SELECTs longer than 16 KB, so flush before approaching that ceiling.
+			if ( $branches && $bytes + $size > 12_000 ) {
 				array_push( $rows, ...$this->db->rows( implode( ' UNION ALL ', $branches ), $args ) );
 				$branches = array();
 				$args     = array();
+				$bytes    = 0;
 			}
+
+			$branches[] = $branch;
+			$bytes     += $size;
+			array_push( $args, $post_type, self::LONGEST_SAMPLE, self::SAMPLES, $this->postmeta, ...$ids );
+		}
+
+		if ( $branches ) {
+			array_push( $rows, ...$this->db->rows( implode( ' UNION ALL ', $branches ), $args ) );
 		}
 
 		usort(
@@ -182,7 +192,8 @@ final class CustomFields {
 		$sorted = $types;
 		sort( $sorted );
 
-		return $prefix . ':' . md5( $this->postmeta . "\0" . implode( "\0", $sorted ) ) . ':' . Cache::results_version() . ':' . wp_cache_get_last_changed( 'posts' );
+		// Hash the full key so microtime() spaces in last_changed values never reach strict Memcached drop-ins.
+		return $prefix . ':' . md5( $this->postmeta . "\0" . implode( "\0", $sorted ) . "\0" . Cache::results_version() . "\0" . wp_cache_get_last_changed( 'posts' ) );
 	}
 
 	/**

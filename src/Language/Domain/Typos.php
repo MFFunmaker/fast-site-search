@@ -4,7 +4,7 @@ namespace IkesFastSiteSearch\Language\Domain;
 
 /**
  * How many spelling mistakes are expected in a word of a given length. Indexing and searching share this rule so that
- * every misspelled word a search tries to correct can be reached through the deletions stored in the index.
+ * every misspelled word a search tries to correct can be reached through the words kept for typo lookup.
  */
 final readonly class Typos {
 
@@ -27,8 +27,7 @@ final readonly class Typos {
 	}
 
 	/**
-	 * How many deletions to file an indexed term under, so that any typed word within allowed_for() can still reach it
-	 * even when the typed word has extra letters.
+	 * Maximum edit budget under which an indexed term can be reached by a misspelled word (0 when excluded from typo lookup).
 	 */
 	public static function indexed_for( string $term ): int {
 		$length = mb_strlen( $term );

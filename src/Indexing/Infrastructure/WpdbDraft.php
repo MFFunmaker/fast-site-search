@@ -53,6 +53,9 @@ final class WpdbDraft implements Draft {
 	/** @var array<int|string, string> By term, since the last save. */
 	private array $postings = array();
 
+	/** @var array<int|string, int> Public post counts per term, collected while CommonWords has not yet been chosen. */
+	private array $public_counts = array();
+
 	/** @var list<list<int|string>> Of the table with posts, since the last save. */
 	private array $rows = array();
 
@@ -94,6 +97,10 @@ final class WpdbDraft implements Draft {
 				$this->size             += self::TERM;
 			}
 
+			if ( $this->common === null && ! $entry->is_members_only ) {
+				$this->public_counts[ $term ] = ( $this->public_counts[ $term ] ?? 0 ) + 1;
+			}
+
 			$this->size += strlen( $postings );
 		}
 	}
@@ -123,10 +130,15 @@ final class WpdbDraft implements Draft {
 
 				if ( $this->rows ) {
 					if ( $this->common === null ) {
-						$common     = $this->most_common();
-						$this->rows = array_map( fn ( array $row ) => PackedEntry::row_with( $common, $row, CommonWords::of( array() ) ), $this->rows );
-						$this->words->save_common( $common );
-						$this->common = $common;
+						$common = $this->most_common();
+
+						// Wait until at least one batch has enough public posts so an early timeout does not freeze an empty list.
+						// Rows saved before then have 0 common-word references and unpack identically under any future list.
+						if ( ! $common->is_empty() ) {
+							$this->rows = array_map( fn ( array $row ) => PackedEntry::row_with( $common, $row, CommonWords::of( array() ) ), $this->rows );
+							$this->words->save_common( $common );
+							$this->common = $common;
+						}
 					}
 
 					PackedEntry::save( $this->rows, $this->db, $this->tables->posts );
@@ -142,9 +154,10 @@ final class WpdbDraft implements Draft {
 			}
 		);
 
-		$this->postings = array();
-		$this->rows     = array();
-		$this->size     = 0;
+		$this->postings      = array();
+		$this->public_counts = array();
+		$this->rows          = array();
+		$this->size          = 0;
 	}
 
 	public function sort_next(): bool {
@@ -227,24 +240,13 @@ final class WpdbDraft implements Draft {
 	}
 
 	/**
-	 * @return CommonWords Of the posts since the last save.
+	 * @return CommonWords Of the public posts since the last save.
 	 */
 	private function most_common(): CommonWords {
-		$sizes = array_filter( array_map( strlen( ... ), $this->postings ), fn ( int $size ) => $size >= CommonWords::LEAST_POSTS * PackedEntry::BYTES );
-		arsort( $sizes );
-		$words = array();
+		$counts = array_filter( $this->public_counts, static fn ( int $count ) => $count >= CommonWords::LEAST_POSTS );
+		arsort( $counts, SORT_NUMERIC );
 
-		foreach ( array_keys( $sizes ) as $term ) {
-			if ( self::count_posts( $this->postings[ $term ] ) >= CommonWords::LEAST_POSTS ) {
-				$words[] = (string) $term;
-
-				if ( count( $words ) === CommonWords::MOST ) {
-					break;
-				}
-			}
-		}
-
-		return CommonWords::of( $words );
+		return CommonWords::of( array_map( strval( ... ), array_slice( array_keys( $counts ), 0, CommonWords::MOST ) ) );
 	}
 
 	/**
@@ -324,7 +326,7 @@ final class WpdbDraft implements Draft {
 					throw new DamagedIndex( 'This server needs the PHP extension "zlib" to read compressed draft slices.' );
 				}
 
-				$content = @gzinflate( substr( $raw, 1 ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Checked immediately below.
+				$content = @gzinflate( substr( $raw, 1 ), 4_000_000 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Checked immediately below.
 
 				if ( $content === false ) {
 					throw new DamagedIndex( 'A draft slice of the index is damaged.' );
@@ -414,6 +416,8 @@ final class WpdbDraft implements Draft {
 			$pages->change( array_map( strval( ... ), array_keys( $after ) ), fn ( string $stem, StoredTerm $stored ) => $stored->with_forms( array( ...$stored->forms, ...$after[ $stem ] ) ) );
 		}
 
+		ksort( $postings, SORT_STRING );
+
 		$words = function () use ( $postings ) {
 			foreach ( array_keys( $postings ) as $term ) {
 				$length = WordLists::length( (string) $term );
@@ -424,7 +428,6 @@ final class WpdbDraft implements Draft {
 			}
 		};
 
-		ksort( $postings, SORT_STRING );
 		$this->write( $words(), $slice );
 	}
 

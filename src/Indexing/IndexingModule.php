@@ -78,7 +78,7 @@ final class IndexingModule {
 
 	public function boot(): void {
 		$this->had_credentials_at_boot = self::request_has_credentials();
-		$this->was_asked_for_more      = (bool) array_diff_key( $_GET, array_flip( self::STARTS_WP_CRON ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- It only looks at the names.
+		$this->was_asked_for_more      = $_POST !== array() || (bool) array_diff_key( $_GET, array_flip( self::STARTS_WP_CRON ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- Only checks whether unexpected request parameters are present.
 		$worker                        = $this->worker();
 
 		$worker->boot();

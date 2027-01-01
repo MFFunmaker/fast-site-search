@@ -9,8 +9,9 @@ use IkesFastSiteSearch\Indexing\Domain\Generation;
 use IkesFastSiteSearch\Indexing\Domain\IndexState;
 use IkesFastSiteSearch\Indexing\Domain\Stage;
 use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
-use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
 use IkesFastSiteSearch\Indexing\Infrastructure\CommonWords;
+use IkesFastSiteSearch\Indexing\Infrastructure\Deflated;
+use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
 use IkesFastSiteSearch\Indexing\Infrastructure\PackedEntry;
 use IkesFastSiteSearch\Indexing\Infrastructure\PostingBlock;
 use IkesFastSiteSearch\Indexing\Infrastructure\PostText;
@@ -21,8 +22,10 @@ use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndex;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
 use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
 use IkesFastSiteSearch\Searching\Domain\KnownTerm;
+use IkesFastSiteSearch\Searching\Domain\SearchPhrase;
 use IkesFastSiteSearch\Searching\Domain\Spelling;
 use IkesFastSiteSearch\Searching\Infrastructure\PostFilter;
+use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
 use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
 use IkesFastSiteSearch\Searching\WordPress\WordPressSearch;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
@@ -78,8 +81,18 @@ it( 'enforces a strict read-only SQL allowlist in WordPressSandbox', function ( 
 		'what only MariaDB carries out'    => array( "SELECT 'x' /*M! INTO OUTFILE '/tmp/x' */", false ),
 		'what only newer ones carry out'   => array( "SELECT 'x' /*M!100100 INTO OUTFILE '/tmp/x' */", false ),
 		'a function in backticks'          => array( "SELECT `GET_LOCK`('x', 1)", false ),
+		'a function in double quotes'      => array( 'SELECT "GET_LOCK"(\'x\', 1)', false ),
+		'double-quoted with comment'       => array( 'SELECT "GET_LOCK"/*c*/(\'x\', 1)', false ),
+		'double-quoted with line comment'  => array( "SELECT \"SLEEP\"-- x\n(5)", false ),
 		'all locks'                        => array( 'SELECT RELEASE_ALL_LOCKS()', false ),
 		'the service for locks'            => array( "SELECT service_get_write_locks('a', 'b', 1)", false ),
+		'SLEEP stall'                      => array( 'SELECT SLEEP(5)', false ),
+		'BENCHMARK stall'                  => array( "SELECT BENCHMARK(1000000, SHA1('a'))", false ),
+		'LOAD_FILE read'                   => array( "SELECT LOAD_FILE('/etc/passwd')", false ),
+		'MariaDB NEXTVAL mutation'         => array( 'SELECT NEXTVAL(wp_seq)', false ),
+		'MariaDB NEXT VALUE FOR mutation'  => array( 'SELECT NEXT VALUE FOR wp_seq', false ),
+		'SELECT INTO user variable'        => array( 'SELECT 1 INTO @x', false ),
+		'session variable assignment'      => array( 'SELECT @x := 1', false ),
 		'an explanation that does it'      => array( 'EXPLAIN ANALYZE DELETE a FROM wp_posts a JOIN wp_posts b', false ),
 		'a quotation mark in a name'       => array( "SELECT 1 AS `it's` FROM wp_posts WHERE post_title = 'Oak'", true ),
 		'comments and texts of all kinds'  => array( "SELECT /* it's */ 'a -- b', \"c # d\", 'it''s', 'it\\'s' -- it's\nFROM wp_posts # it's", true ),
@@ -104,15 +117,37 @@ it( 'validates PostingBlock structure strictly and avoids range() allocation on 
 	$with_crc = static fn ( string $raw ): string => $raw . pack( 'V', crc32( $raw ) );
 
 	$bad_blocks = array(
-		'a step has no size'        => $with_crc( pack( 'VVV', 8, 1, 99 ) ),
-		'half a code is missing'    => $with_crc( pack( 'VCCVv', 1, 1, 1, 99, 99 ) ),
-		'no posts after the codes'  => $with_crc( pack( 'VCVC', 1 | 8, 1, 99 << 8, 7 ) ),
-		'a number is missing'       => $with_crc( pack( 'VCVCCCC', 1 | 8, 1, 99 << 8, 7, 1, 1, 1 ) ),
+		'a step has no size'                  => $with_crc( pack( 'VVV', 8, 1, 99 ) ),
+		'half a code is missing'              => $with_crc( pack( 'VCCVv', 1, 1, 1, 99, 99 ) ),
+		'no posts after the codes'            => $with_crc( pack( 'VCVC', 1 | 8, 1, 99 << 8, 7 ) ),
+		'a number is missing'                 => $with_crc( pack( 'VCVCCCC', 1 | 8, 1, 99 << 8, 7, 1, 1, 1 ) ),
+		'reserved form bit'                   => $with_crc( pack( 'VVV', 128, 7, 99 ) ),
+		'ONE block trailing byte'             => $with_crc( pack( 'CVVC', 0, 7, 99, 0 ) ),
+		'4-byte step with HAS_LARGE'          => $with_crc( pack( 'VVV', 3 | 4, 1, 99 ) ),
+		'out-of-bounds large step'            => $with_crc( pack( 'VCvvCV', 1 | 4, 1, 999, 1, 0, 99 ) ),
+		'zero grouped palette count'          => $with_crc( pack( 'VCCV', 1 | 8, 0, 0, 0 ) ),
+		'out-of-range palette number'         => $with_crc( pack( 'VCCCCCCCC', 1 | 8, 1, 0, 1, 1, 1, 5, 0, 2 ) ),
 	);
 
 	foreach ( $bad_blocks as $label => $bad ) {
 		expect( fn () => PostingBlock::unpack( $bad ) )->toThrow( RuntimeException::class, null, $label );
 	}
+
+	// PackedEntry structural corruption with valid CRC32 must also throw RuntimeException (never InvalidArgumentException).
+	$empty_common = CommonWords::of( array() );
+	$bad_entries  = array(
+		'field count larger than payload' => Deflated::pack( pack( 'CV', 255, 50000 ) ),
+		'field id above MOST_FIELDS'      => Deflated::pack( pack( 'CCVCC', 1, 255, 2000, 10, 0 ) . pack( 'CC', 0, 0 ) ),
+		'way references missing field'    => Deflated::pack( pack( 'C*', 1, 1, 10, 0, 1, 1, 1, 9, 1, 0 ) . 'a' ),
+		'trailing garbage after terms'    => Deflated::pack( pack( 'C*', 1, 1, 10, 0, 0, 0 ) . 'extra' ),
+	);
+
+	foreach ( $bad_entries as $label => $bad ) {
+		expect( fn () => PackedEntry::unpack( $bad, 1, $empty_common ) )->toThrow( RuntimeException::class, null, $label );
+	}
+
+	expect( fn () => PackedEntry::unpack( Deflated::pack( pack( 'C*', 0, 0, 0, 0 ) ), 999, $empty_common ) )
+		->toThrow( RuntimeException::class );
 } );
 
 it( 'masks post_content_filtered and survives SQL comments with apostrophes in WordPressSearch::on_titles()', function () {
@@ -171,9 +206,13 @@ it( 'optimizes WooCommerce-style PostFilter joins, handles multi-whitespace NOT 
 		->and( $sargable )->not->toContain( '2024-05-01' );
 } );
 
-it( 'parses pathological unclosed comments, scripts, and block markers in linear time', function () {
+it( 'parses pathological unclosed comments, scripts, styles, and block markers in linear time', function () {
 	$text = new PostText( array() );
-	$evil = str_repeat( '<!-- ', 5000 ) . str_repeat( '<script>', 5000 ) . str_repeat( '<!-- wp:acf/card {"x":1} ', 2000 ) . ' Alpine Tent';
+	$evil = str_repeat( '<!-- ', 5000 )
+		. str_repeat( '<script>', 5000 )
+		. str_repeat( '<style>', 20000 ) . '</style x>'
+		. str_repeat( '<!-- wp:acf/card {"x":1} ', 2000 )
+		. ' Alpine Tent';
 
 	$start = hrtime( true );
 	$out   = $text->of( $evil );
@@ -181,6 +220,35 @@ it( 'parses pathological unclosed comments, scripts, and block markers in linear
 
 	expect( $ms )->toBeLessThan( 200.0 )
 		->and( $out )->toBeString();
+
+	// Literal "</script" or "</style" inside JS strings / CSS comments must not skip the real closing tag.
+	$inline = '<script>const s = "</script";</script> <p>Visible</p> <script>let y = 1;</script> <style>/* </style */</style> <p>AlsoVisible</p>';
+	expect( $text->of( $inline ) )->toContain( 'Visible' )->toContain( 'AlsoVisible' )->not->toContain( 'const s' );
+} );
+
+it( 'caps expanded hyphenated terms in SearchPhrase and avoids IGNORE INDEX on joined PostOrder queries', function () {
+	$tokenizer = analysis()->tokenizer;
+	$stemmer   = new EnglishStemmer();
+	$many      = implode( ' ', array_map( fn ( int $i ) => "a{$i}-b{$i}-c{$i}-d{$i}", range( 1, 15 ) ) );
+	$phrase    = SearchPhrase::of( $tokenizer->words( $many ), $stemmer );
+	$terms     = array_merge( ...array_map( fn ( $typed ) => $typed->word->terms, $phrase->words ) );
+
+	expect( count( $terms ) )->toBeLessThanOrEqual( 20 )
+		->and( $phrase->words )->not->toBeEmpty();
+
+	[ $wpdb, $db ] = shop_database();
+	$joined        = new PostOrder(
+		$db,
+		'wp_posts',
+		'INNER JOIN wp_wc_product_meta_lookup wc ON wc.product_id = wp_posts.ID',
+		"AND wp_posts.post_type = 'product' AND wp_posts.post_status = 'publish'",
+		'',
+		'wp_posts.post_date DESC'
+	);
+	$wpdb->reset_log();
+	$joined->slice( range( 1, 5050 ), 0, 10 );
+
+	expect( implode( "\n", $wpdb->log ) )->not->toContain( 'IGNORE INDEX (PRIMARY)' );
 } );
 
 it( 'matches Hyyro 64-bit OSA, ASCII fast paths, EnglishStemmer switch, and Tokenizer ASCII punctuation folding', function () {
@@ -256,7 +324,7 @@ it( 'reads and writes only the words that are new in a post or gone from it', fu
 	// Once for where they are, and once for the words that have the same stem.
 	$term_lookups = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, "MAX( first ) AS first FROM `{$tables->terms}`" ) ) );
 	expect( $term_lookups )->toHaveCount( 2 )
-		->each->toContain( "'oldtypo'", "'fixedword'" )->not->toContain( 'stableword1' );
+		->each->toContain( bin2hex( 'oldtypo' ), bin2hex( 'fixedword' ) )->not->toContain( bin2hex( 'stableword1' ) );
 
 	$lock->release();
 } );

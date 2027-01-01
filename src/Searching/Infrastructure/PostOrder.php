@@ -74,7 +74,11 @@ final readonly class PostOrder {
 		$group    = trim( $this->groupby ) === '' ? '' : "GROUP BY {$this->groupby}";
 		$order    = trim( $this->orderby ) === '' ? $id : "{$this->orderby}, $id DESC";
 		$limit    = $count === null && $skipped === 0 ? '' : "LIMIT $skipped, " . ( $count ?? PHP_INT_MAX );
-		$by_index = count( $post_ids ) > self::VERY_MANY && $this->uses_date_index();
+		$by_index = count( $post_ids ) > self::VERY_MANY
+			&& trim( $this->join ) === ''
+			&& trim( $this->groupby ) === ''
+			&& $this->uses_date_index()
+			&& count( KindCondition::of( "1 = 1 $where", $this->posts )->pairs( 2 ) ?? array() ) === 1;
 
 		if ( ! $by_index && count( $post_ids ) > self::MANY && $this->db->supports_json_table() ) {
 			// Without the primary key the database would compare each of these posts with all others, for minutes. The posts table
@@ -164,17 +168,30 @@ final readonly class PostOrder {
 				}
 
 				$args[] = $batch;
-				$rows   = $this->db->rows( implode( ' UNION ALL ', $branches ) . " ORDER BY post_date $direction, id DESC LIMIT %d", $args );
+				$sql    = implode( ' UNION ALL ', $branches ) . " ORDER BY post_date $direction, id DESC LIMIT %d";
+
+				if ( ! $this->db->accepts( $sql . implode( '', array_map( strval( ... ), $args ) ) ) ) {
+					return null;
+				}
+
+				$rows = $this->db->rows( $sql, $args );
 			} elseif ( $cursor === null ) {
-				$rows = $this->db->rows(
-					"SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d",
-					array( $batch )
-				);
+				$sql = "SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d";
+
+				if ( ! $this->db->accepts( $sql . $batch ) ) {
+					return null;
+				}
+
+				$rows = $this->db->rows( $sql, array( $batch ) );
 			} else {
-				$rows = $this->db->rows(
-					"SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) AND ( $date $compare %s OR ( $date = %s AND $id_col < %d ) ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d",
-					array( $cursor[0], $cursor[0], $cursor[1], $batch )
-				);
+				$sql  = "SELECT $id_col AS id, $date AS post_date FROM {$this->posts} WHERE ( 1 = 1 $where ) AND ( $date $compare %s OR ( $date = %s AND $id_col < %d ) ) ORDER BY {$this->orderby}, $id_col DESC LIMIT %d";
+				$args = array( $cursor[0], $cursor[0], $cursor[1], $batch );
+
+				if ( ! $this->db->accepts( $sql . implode( '', array_map( strval( ... ), $args ) ) ) ) {
+					return null;
+				}
+
+				$rows = $this->db->rows( $sql, $args );
 			}
 
 			foreach ( $rows as $row ) {

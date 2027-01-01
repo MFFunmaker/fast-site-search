@@ -53,16 +53,17 @@ final class WordPressSandbox {
 	/** Allowed read-only leading SQL statements while printing a post. */
 	private const string READ_ONLY = '/^(?:(?:SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b|\(\s*SELECT\b)/i';
 
-	/** What locks rows, takes a lock, writes a file, or does what it is asked to explain, although the statement only reads. */
-	private const string FORBIDDEN_READ_CLAUSES = '/\b(?:INTO\s+(?:OUTFILE|DUMPFILE)|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE|\w*_LOCKS?\s*\(|EXPLAIN\s+ANALYZE|DESC(?:RIBE)?\s+ANALYZE)/i';
+	/** What locks rows, takes a lock, writes a file, reads server files, stalls, mutates sequences/session vars, or executes ANALYZE. */
+	private const string FORBIDDEN_READ_CLAUSES = '/(?:\b(?:INTO\s+(?:OUTFILE|DUMPFILE|@)|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE|\w*_LOCKS?\s*\(|SLEEP\s*\(|BENCHMARK\s*\(|LOAD_FILE\s*\(|(?:NEXT|SET|LAST)VAL\s*\(|(?:NEXT|PREVIOUS)\s+VALUE\s+FOR\b|EXPLAIN\s+ANALYZE|DESC(?:RIBE)?\s+ANALYZE)|:=)/i';
 
 	/**
 	 * What may look like SQL and isn't: texts and names in quotation marks, and comments. They are found in one go, because
 	 * each of them can have the beginning of another inside. What the database carries out in spite of it being in a comment,
-	 * which begins with an exclamation mark, or in MariaDB with M!, is none.
+	 * which begins with an exclamation mark, or in MariaDB with M!, is none. Double-quoted tokens before "(" (even with
+	 * intervening whitespace or comments) are captured separately so ANSI_QUOTES function calls such as "GET_LOCK"() are checked.
 	 */
 	private const string NO_SQL = <<<'REGEX'
-		~'(?:[^'\\]++|\\.|'')*+'|"(?:[^"\\]++|\\.|"")*+"|`(?:[^`]++|``)*+`|/\*(?!M?!).*?\*/|--(?=[\x00-\x20\x7f]|\z)[^\n]*+|\#[^\n]*+~sx
+		~'(?:[^'\\]++|\\.|'')*+'|("(?:[^"\\]++|\\.|"")*+")(?=(?:\s|/\*(?!M?!).*?\*/|--(?=[\x00-\x20\x7f]|\z)[^\n]*+|\#[^\n]*+)*\()|"(?:[^"\\]++|\\.|"")*+"|`(?:[^`]++|``)*+`|/\*(?!M?!).*?\*/|--(?=[\x00-\x20\x7f]|\z)[^\n]*+|\#[^\n]*+~sx
 		REGEX;
 
 	/** Where PHP has the request, and WordPress its hooks, its cache and the page that it shows. */
@@ -216,8 +217,10 @@ final class WordPressSandbox {
 	public static function is_read_only_sql( string $sql ): bool {
 		$left = preg_replace_callback(
 			self::NO_SQL,
-			// A function can have its name in backticks.
-			static fn ( array $found ) => $found[0][0] === '`' ? ' ' . preg_replace( '/\W/', '_', substr( $found[0], 1, -1 ) ) . ' ' : ' ',
+			// A function can have its name in backticks, or in double quotes under ANSI_QUOTES.
+			static fn ( array $found ) => $found[0][0] === '`' || ( isset( $found[1] ) && $found[1] !== '' )
+				? ' ' . preg_replace( '/\W/', '_', substr( $found[0], 1, -1 ) ) . ' '
+				: ' ',
 			$sql
 		);
 

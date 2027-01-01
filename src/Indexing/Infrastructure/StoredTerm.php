@@ -2,6 +2,8 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use RuntimeException;
+
 /**
  * What the index has of a term. It may also be only the stem of other terms, and then no post has it.
  */
@@ -32,7 +34,21 @@ final readonly class StoredTerm {
 	}
 
 	public static function from_form( string $form, string $stem ): string {
-		return $form[0] === "\x7F" ? substr( $form, 1 ) : substr( $stem, 0, strlen( $stem ) + 48 - ord( $form[0] ) ) . substr( $form, 1 );
+		if ( $form === '' ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		if ( $form[0] === "\x7F" ) {
+			return substr( $form, 1 );
+		}
+
+		$drop = ord( $form[0] ) - 48;
+
+		if ( $drop < 0 || $drop >= 64 || $drop > strlen( $stem ) ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		return substr( $stem, 0, strlen( $stem ) - $drop ) . substr( $form, 1 );
 	}
 
 	/**

@@ -224,7 +224,8 @@ final class PostFilter {
 
 		$places = $bits ? 1 + max( array_keys( $bits ) ) : 0;
 
-		if ( $key !== null && $places * self::BITS <= self::HIGHEST && Cache::may_keep( (string) $this->version ) ) {
+		// pack('V*') writes 4 bytes per slot on both 32-bit and 64-bit PHP; keep below 875 KB so Memcached's 1 MB item limit is never exceeded.
+		if ( $key !== null && $places * 4 <= 875_000 && $places * self::BITS <= self::HIGHEST && Cache::may_keep( (string) $this->version ) ) {
 			$list = array(
 				'for'   => $is_for,
 				'posts' => $places ? pack( 'V*', ...array_replace( array_fill( 0, $places, 0 ), $bits ) ) : '',

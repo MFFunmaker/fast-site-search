@@ -102,6 +102,7 @@ final readonly class WpdbChanges implements Changes {
 	}
 
 	private static function shortened( string $reason ): string {
-		return mb_substr( mb_scrub( $reason ), 0, 191 );
+		// Byte-bounded so even latin1 connections never exceed VARCHAR(191) on multibyte error messages.
+		return mb_strcut( mb_scrub( $reason ), 0, 191 );
 	}
 }
