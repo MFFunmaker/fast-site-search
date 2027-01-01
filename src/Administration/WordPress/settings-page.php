@@ -71,6 +71,19 @@ $show_words = static function ( array $words ) use ( $show_word ): void {
 	<?php
 };
 
+/**
+ * One rule about what is left out. An empty one is the template for those that are added on the page.
+ */
+$show_rule = static function ( array $rule ): void {
+	?>
+	<li data-rule="<?php echo esc_attr( $rule['rule'] ); ?>">
+		<span class="fss-label"><?php echo esc_html( $rule['label'] ); ?></span>
+		<span class="fss-count"><?php echo esc_html( number_format_i18n( $rule['posts'] ) ); ?></span>
+		<button type="button" class="fss-remove" data-remove-rule aria-label="<?php /* translators: %s: a rule, such as "Everything in Reports" */ echo esc_attr( sprintf( __( 'Don’t leave out any more: %s', 'ikes-fast-site-search' ), $rule['label'] ) ); ?>"></button>
+	</li>
+	<?php
+};
+
 $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 ?>
 <div class="wrap fss" id="ikes-fast-site-search">
@@ -161,6 +174,57 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 				<p class="fss-error" data-types-error role="alert" hidden></p>
 			</section>
 
+			<section aria-labelledby="fss-rules" <?php $on( 'content' ); ?>>
+				<h2 id="fss-rules"><?php esc_html_e( 'What is left out', 'ikes-fast-site-search' ); ?></h2>
+				<p><?php esc_html_e( 'Visitors don’t find these. You still do, in the admin.', 'ikes-fast-site-search' ); ?></p>
+				<ul class="fss-rules" data-rules role="list">
+					<?php array_map( $show_rule, $settings['rules'] ); ?>
+					<li data-single>
+						<span>
+							<?php esc_html_e( 'Single items', 'ikes-fast-site-search' ); ?>
+							<?php if ( $settings['single'] ) : ?>
+								<button type="button" class="fss-quiet" data-show-single><?php esc_html_e( 'Show them', 'ikes-fast-site-search' ); ?></button>
+							<?php else : ?>
+								<span class="fss-more"><?php esc_html_e( 'Each one has a checkbox for it where you edit it.', 'ikes-fast-site-search' ); ?></span>
+							<?php endif; ?>
+						</span>
+						<span class="fss-count"><?php echo esc_html( number_format_i18n( $settings['single'] ) ); ?></span>
+					</li>
+				</ul>
+				<div class="fss-add">
+					<button type="button" class="fss-quiet" data-add-rule aria-expanded="false" aria-controls="fss-builder"><?php esc_html_e( 'Leave something out', 'ikes-fast-site-search' ); ?></button>
+					<div class="fss-builder" id="fss-builder" role="group" aria-label="<?php esc_attr_e( 'Leave something out', 'ikes-fast-site-search' ); ?>" hidden>
+						<div class="fss-sentence">
+							<select data-about aria-label="<?php esc_attr_e( 'What to leave out', 'ikes-fast-site-search' ); ?>">
+								<option value="terms"><?php esc_html_e( 'Everything in', 'ikes-fast-site-search' ); ?></option>
+								<option value="age"><?php esc_html_e( 'Everything older than', 'ikes-fast-site-search' ); ?></option>
+								<option value="pages"><?php esc_html_e( 'A page with all below it', 'ikes-fast-site-search' ); ?></option>
+							</select>
+							<input type="search" data-for="terms" data-narrow aria-label="<?php esc_attr_e( 'Find a category by its name', 'ikes-fast-site-search' ); ?>" placeholder="<?php esc_attr_e( 'Find by name', 'ikes-fast-site-search' ); ?>" autocomplete="off" spellcheck="false" hidden>
+							<select data-for="terms" data-choices aria-label="<?php esc_attr_e( 'Category', 'ikes-fast-site-search' ); ?>"></select>
+							<select data-for="age" data-years aria-label="<?php esc_attr_e( 'Age', 'ikes-fast-site-search' ); ?>" hidden>
+								<option value="1"><?php esc_html_e( 'a year', 'ikes-fast-site-search' ); ?></option>
+								<?php foreach ( array( 2, 3, 4 ) as $years ) : ?>
+									<option value="<?php echo esc_attr( (string) $years ); ?>"<?php selected( $years, 2 ); ?>><?php /* translators: %s: number of years */ echo esc_html( sprintf( _n( '%s year', '%s years', $years, 'ikes-fast-site-search' ), number_format_i18n( $years ) ) ); ?></option>
+								<?php endforeach; ?>
+							</select>
+							<select data-for="age" data-type aria-label="<?php esc_attr_e( 'Kind', 'ikes-fast-site-search' ); ?>" hidden>
+								<?php foreach ( $settings['types'] as $content_type ) : ?>
+									<option value="<?php echo esc_attr( $content_type['name'] ); ?>"><?php echo esc_html( $content_type['label'] ); ?></option>
+								<?php endforeach; ?>
+							</select>
+							<input type="search" data-for="pages" data-narrow aria-label="<?php esc_attr_e( 'Find a page by its title', 'ikes-fast-site-search' ); ?>" placeholder="<?php esc_attr_e( 'Find by title', 'ikes-fast-site-search' ); ?>" autocomplete="off" spellcheck="false" hidden>
+							<select data-for="pages" data-choices aria-label="<?php esc_attr_e( 'Page', 'ikes-fast-site-search' ); ?>" hidden></select>
+						</div>
+						<div class="fss-ends">
+							<p role="status" data-would></p>
+							<button type="button" class="fss-quiet" data-cancel-rule><?php esc_html_e( 'Cancel', 'ikes-fast-site-search' ); ?></button>
+							<button type="button" class="button" data-take-rule><?php esc_html_e( 'Leave out', 'ikes-fast-site-search' ); ?></button>
+						</div>
+					</div>
+				</div>
+			</section>
+
 			<div class="fss-bar" data-bar inert>
 				<div>
 					<p role="status" data-bar-text></p>
@@ -210,6 +274,17 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 	</template>
 	<template data-words-template><?php $show_words( array() ); ?></template>
 	<template data-word-template><?php $show_word( '' ); ?></template>
+	<template data-rule-template>
+		<?php
+		$show_rule(
+			array(
+				'rule'  => '',
+				'label' => '',
+				'posts' => 0,
+			)
+		);
+		?>
+	</template>
 	<template data-option-template>
 		<div class="fss-option" role="option" aria-selected="false">
 			<span class="fss-look" aria-hidden="true"></span>

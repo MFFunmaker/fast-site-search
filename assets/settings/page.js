@@ -36,6 +36,7 @@
 
 	const fields = app.fields( { changed: () => changed(), highlight: ( name ) => preview?.highlight( name ) } );
 	const words = app.words( { ask, start, changed: () => changed() } );
+	const rules = app.rules( { ask, start, changed: () => changed() } );
 	const status = app.status( {
 		ask,
 		start,
@@ -50,6 +51,7 @@
 		synonyms: words.read(),
 		left_out_types: typeInputs().filter( ( input ) => ! input.checked ).map( ( input ) => input.value ),
 		meta_keys: fields.custom(),
+		rules: rules.read(),
 	} );
 
 	app.picker( {
@@ -112,11 +114,12 @@
 		fields.write( settings.weights, settings.meta_keys, labels );
 		words.write( settings.synonyms );
 		typeInputs().forEach( ( input ) => ( input.checked = ! settings.left_out_types.includes( input.value ) ) );
+		rules.write( settings.rules );
 		reveal( find( '[data-types-error]' ), '' );
 	};
 
 	/** Where each of the settings is on the page. */
-	const places = { weights: '[data-fields]', meta_keys: '[data-fields]', synonyms: '[data-synonyms]', left_out_types: '[data-types]' };
+	const places = { weights: '[data-fields]', meta_keys: '[data-fields]', synonyms: '[data-synonyms]', left_out_types: '[data-types]', rules: '[data-rules]' };
 
 	const goTo = ( place ) => {
 		if ( past[ place ] ) {
@@ -147,8 +150,10 @@
 		...settings,
 		left_out_types: sorted( settings.left_out_types ),
 		meta_keys: sorted( settings.meta_keys ),
+		rules: sorted( settings.rules ),
 	} );
 	const isChanged = () => ! isSame( normalized( read() ), normalized( saved ) );
+	const hasOtherRules = ( settings ) => ! isSame( sorted( settings.rules ), sorted( saved.rules ) );
 	const needsIndex = ( settings ) => ! isSame( sorted( settings.left_out_types ), sorted( saved.left_out_types ) ) || ! isSame( sorted( settings.meta_keys ), sorted( saved.meta_keys ) );
 
 	/** What is different, in a few words each. */
@@ -170,6 +175,7 @@
 				? sprintf( __( '%s are found', 'ikes-fast-site-search' ), typeLabel( input ) )
 				/* translators: %s: a kind of content, such as "Products" */
 				: sprintf( __( '%s are left out', 'ikes-fast-site-search' ), typeLabel( input ) ) ),
+			...( hasOtherRules( now ) ? [ __( 'What is left out changed', 'ikes-fast-site-search' ) ] : [] ),
 		].join( ', ' );
 	};
 
@@ -265,7 +271,8 @@
 		setMode( 'saving', __( 'Saving…', 'ikes-fast-site-search' ), changesIn( settings ) );
 
 		try {
-			const now = await ask( 'settings', { method: 'POST', data: settings } );
+			// Somebody else may have left more out since this page was opened. That stays as long as nobody changes the rules here.
+			const now = await ask( 'settings', { method: 'POST', data: { ...settings, rules: hasOtherRules( settings ) ? settings.rules : undefined } } );
 
 			saved = settings;
 			status.draw( now );

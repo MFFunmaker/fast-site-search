@@ -28,12 +28,14 @@ final readonly class SettingsRoutes {
 	 * @param Closure(): IndexManagement                               $index
 	 * @param Closure(): SearchTuning                                  $tuning
 	 * @param Closure(): CustomFields                                  $custom_fields
+	 * @param Closure(): LeftOutList                                   $left_out
 	 */
 	public function __construct(
 		private Closure $settings,
 		private Closure $index,
 		private Closure $tuning,
 		private Closure $custom_fields,
+		private Closure $left_out,
 	) {}
 
 	/**
@@ -106,6 +108,35 @@ final readonly class SettingsRoutes {
 		$this->route( 'index/work', 'POST', $this->work( ... ) );
 		$this->route( 'index/rebuild', 'POST', $this->rebuild( ... ) );
 		$this->route( 'custom-fields', 'GET', $this->suggest_fields( ... ) );
+		$this->route(
+			'left-out',
+			'GET',
+			fn ( WP_REST_Request $request ) => ( $this->left_out )()->rule( $request['rule'] ),
+			array(
+				'rule' => array(
+					'type'     => 'string',
+					'required' => true,
+				),
+			)
+		);
+		$this->route(
+			'left-out/choices',
+			'GET',
+			fn ( WP_REST_Request $request ) => ( $this->left_out )()->choices( $request['about'] === 'pages', trim( $request['search'] ) ),
+			array(
+				'about'  => array(
+					'type'     => 'string',
+					'enum'     => array( 'terms', 'pages' ),
+					'required' => true,
+				),
+				'search' => array(
+					'type'      => 'string',
+					'maxLength' => 200,
+					'default'   => '',
+				),
+			)
+		);
+		$this->route( 'left-out/single', 'GET', fn () => ( $this->left_out )()->single_items() );
 		$this->route( 'words', 'POST', fn ( WP_REST_Request $request ) => ( $this->settings )()->posts_with( $request['words'] ), array( 'words' => array( 'maxItems' => 500 ) + $names ) );
 	}
 

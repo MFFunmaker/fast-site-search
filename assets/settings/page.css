@@ -217,6 +217,7 @@ html:has(.fss) {
 /* On a tab that is lower than the preview, the bar is at the bottom of the window too. */
 .fss-settings {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	gap: 24px;
 	align-content: start;
 }
@@ -1052,6 +1053,100 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	mask-position: 0 0;
 }
 
+/* What is left out */
+
+.fss-rules {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	margin: 8px 0 0;
+}
+
+.fss-rules li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content 24px;
+	gap: 16px;
+	align-items: center;
+	min-height: 40px;
+	margin: 0;
+}
+
+.fss-rules li:not(:last-child) {
+	border-block-end: 1px solid var(--fss-line);
+}
+
+.fss-rules li > span:first-child {
+	padding-block: 8px;
+	overflow-wrap: anywhere;
+}
+
+.fss-rules :is(.fss-quiet, .fss-more) {
+	margin-inline-start: 8px;
+}
+
+.fss-rules .fss-quiet {
+	padding: 0;
+	font-weight: 400;
+}
+
+.fss-rules .fss-more {
+	color: var(--fss-soft);
+}
+
+.fss-rules .fss-more a {
+	color: inherit;
+}
+
+.fss-builder {
+	padding: 16px;
+	border-radius: 6px;
+	background: var(--fss-active);
+}
+
+.fss-sentence {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.fss .fss-sentence :is(select, input) {
+	min-height: 36px;
+	max-width: 100%;
+	margin: 0;
+	border-color: var(--fss-edge);
+	border-radius: 6px;
+}
+
+.fss .fss-sentence input {
+	width: 160px;
+}
+
+.fss-ends {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	margin-top: 16px;
+}
+
+.fss .fss-ends p {
+	flex: 1 0 auto;
+	max-width: none;
+	min-height: 1.5em;
+	font-variant-numeric: tabular-nums;
+	transition: opacity 150ms ease;
+}
+
+/* While the server counts. Usually that is over before anybody sees it. */
+.fss .fss-ends p[data-old] {
+	opacity: 0.5;
+	transition-delay: 150ms;
+}
+
+.fss-ends .fss-quiet {
+	margin-inline-end: 12px;
+}
+
 /* Preview */
 
 .fss-preview {
@@ -1222,6 +1317,11 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 }
 
 /* The whole row leads to the post. */
+/* Behind a title that is cut off it would make the page wider. */
+.fss-result .screen-reader-text {
+	inset-inline-start: 0;
+}
+
 .fss-result a::after {
 	position: absolute;
 	z-index: 1;
@@ -1546,7 +1646,7 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 		inset: -10px;
 	}
 
-	.fss-title .fss-quiet::before {
+	:is(.fss-title, .fss-rules) .fss-quiet::before {
 		inset: -13px;
 	}
 
@@ -1558,12 +1658,15 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 		inset-block-end: -8px;
 	}
 
-	.fss input:is([type="text"], [type="search"]) {
+	.fss input:is([type="text"], [type="search"]),
+	.fss select {
 		font-size: 16px;
 	}
 
 	.fss .button,
 	.fss-types label,
+	.fss-rules li,
+	.fss .fss-sentence :is(select, input),
 	.fss .fss-picker input,
 	.fss .fss-preview input {
 		min-height: 44px;
@@ -1591,6 +1694,7 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	.fss-preview,
 	.fss-picker,
 	.fss-bar,
+	.fss-builder,
 	.fss-word,
 	.fss-searches button {
 		border: 1px solid;

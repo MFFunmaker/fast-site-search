@@ -143,6 +143,13 @@ final class IndexingModule {
 	}
 
 	/**
+	 * @return list<string> The post types that can be searched, also those that the owner has left out. Asks the database nothing.
+	 */
+	public function searchable_types(): array {
+		return WordPressCorpus::searchable_types();
+	}
+
+	/**
 	 * @return list<AddedField> The fields that other plugins add to posts.
 	 */
 	public function added_fields(): array {

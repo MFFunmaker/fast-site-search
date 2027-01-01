@@ -25,6 +25,7 @@ final class SiteSettings {
 		private readonly IndexManagement $index,
 		private readonly SearchTuning $tuning,
 		private readonly FieldNames $names,
+		private readonly LeftOutList $left_out,
 	) {}
 
 	/**
@@ -50,6 +51,8 @@ final class SiteSettings {
 			'most'                => $this->tuning->most(),
 			'synonyms'            => $synonyms,
 			'types'               => $types,
+			'rules'               => $this->left_out->rules( $this->tuning->rules() ),
+			'single'              => $this->left_out->one_by_one(),
 			'status'              => $status,
 			'search'              => $search,
 			'searches'            => $searches,
@@ -320,33 +323,30 @@ final class SiteSettings {
 		// What a site has most of is what people look for there: products in a shop.
 		$counts = array_column( array_filter( $types, fn ( array $type ) => $type['is_found'] ), 'posts', 'name' );
 		arsort( $counts );
-		$posts = $counts ? get_posts(
-			array(
-				'post_type'    => array_key_first( $counts ),
-				'numberposts'  => 4 * self::EXAMPLES,
-				'has_password' => false,
-			)
-		) : array();
+		$posts = $counts ? $this->left_out->newest_others( (string) array_key_first( $counts ), 4 * self::EXAMPLES ) : array();
+		_prime_post_caches( $posts, false, false );
 
 		$words = array();
 
 		foreach ( $posts as $post ) {
-			preg_match_all( '/\p{L}{4,}/u', mb_strtolower( self::title( $post->ID ) ), $of_title );
+			preg_match_all( '/\p{L}{4,}/u', mb_strtolower( self::title( $post ) ), $of_title );
 			array_push( $words, ...$of_title[0] );
 		}
 
 		$words = array_values( array_unique( $words ) );
-		$found = $this->tuning->posts_with( $words ) ?? array();
+		$found = $this->tuning->posts_with( $words ) ?? array_fill_keys( $words, 1 );
+		// The index doesn't have the posts that another plugin keeps out of it.
+		$words = array_filter( $words, fn ( string $word ) => $found[ $word ] > 0 );
 		// Nobody looks for what is almost everywhere, such as "with".
-		$telling = array_filter( $words, fn ( string $word ) => ( $found[ $word ] ?? 0 ) <= $posts_in_index / 2 );
+		$telling = array_filter( $words, fn ( string $word ) => $found[ $word ] <= $posts_in_index / 2 );
 		$words   = array_values( $telling ? $telling : $words );
 		// Stable, so that of words that are equally common the newest comes first.
-		usort( $words, fn ( string $a, string $b ) => ( $found[ $b ] ?? 0 ) <=> ( $found[ $a ] ?? 0 ) );
+		usort( $words, fn ( string $a, string $b ) => $found[ $b ] <=> $found[ $a ] );
 
 		return array_slice( $words, 0, self::EXAMPLES );
 	}
 
-	private static function title( int $post_id ): string {
+	public static function title( int $post_id ): string {
 		$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post_id ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 
 		/* translators: %d: number of a post that has no title */

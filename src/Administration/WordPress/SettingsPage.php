@@ -12,7 +12,7 @@ final readonly class SettingsPage {
 	private const string SLUG = 'ikes-fast-site-search';
 
 	/** Each one is about one part of the page, and only needs those before it. The last one starts the page. */
-	private const array SCRIPTS = array( 'text', 'motion', 'tabs', 'ranking', 'slider', 'fields', 'picker', 'words', 'status', 'preview', 'page' );
+	private const array SCRIPTS = array( 'text', 'motion', 'tabs', 'ranking', 'slider', 'fields', 'picker', 'words', 'rules', 'status', 'preview', 'page' );
 
 	/**
 	 * @param string                  $file     The plugin's main file.

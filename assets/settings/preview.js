@@ -328,7 +328,7 @@
 
 		/* Ranking here */
 
-		const keyOf = ( words, { synonyms } ) => JSON.stringify( [ words, synonyms ] );
+		const keyOf = ( words, { synonyms, rules } ) => JSON.stringify( [ words, synonyms, rules ] );
 
 		/** Shows what the present weights do, if everything for it is here. */
 		const drawAtOnce = () => {
@@ -372,7 +372,7 @@
 
 		const request = ( words, settings, thorough ) => ask( 'preview', {
 			method: 'POST',
-			data: { search: words, weights: settings.weights, synonyms: settings.synonyms, left_out_types: thorough ? [] : settings.left_out_types, thorough },
+			data: { search: words, weights: settings.weights, synonyms: settings.synonyms, left_out_types: thorough ? [] : settings.left_out_types, rules: settings.rules, thorough },
 		} );
 
 		/** One question at a time, and always about the latest settings, so an old answer never comes after a new one. */
