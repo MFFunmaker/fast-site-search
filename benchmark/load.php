@@ -4,6 +4,8 @@
  * the site has. bin/benchmark calls it.
  */
 
+PHP_SAPI === 'cli' || exit;
+
 global $wpdb;
 
 if ( ! str_contains( DB_NAME, 'test' ) ) {

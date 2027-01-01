@@ -10,6 +10,8 @@
  * at as a visitor sees them.
  */
 
+PHP_SAPI === 'cli' || exit;
+
 /** @var list<string> $args */
 
 $cc_rule = function ( bool $on, string $name, array $options ): void {

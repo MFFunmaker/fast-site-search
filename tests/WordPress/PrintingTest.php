@@ -285,7 +285,7 @@ it( 'prints a post as if a visitor opened its page, whoever starts the work and 
 		'_COOKIE'  => array( 'c' => 'Walnut' ),
 		'_REQUEST' => array( 'd' => 'Walnut' ),
 		'_SESSION' => array( 'e' => 'Walnut' ),
-		'_SERVER'  => array( 'REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/walnut/?walnut', 'QUERY_STRING' => 'walnut', 'HTTP_X_FORWARDED_PROTO' => 'https' ) + $office + $here,
+		'_SERVER'  => array( 'REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/walnut/?walnut', 'QUERY_STRING' => 'walnut', 'HTTP_HOST' => 'walnut.test', 'SERVER_NAME' => 'walnut.test', 'HTTP_X_FORWARDED_HOST' => 'walnut.test', 'HTTP_X_FORWARDED_PROTO' => 'https' ) + $office + $here,
 	);
 	$seen    = array();
 	add_shortcode( 'bad', function () use ( &$seen ) { $seen = $_GET + $_POST + $_COOKIE + $_REQUEST + $_SESSION + $_SERVER; return 'Cherry'; } );
@@ -415,6 +415,60 @@ it( 'makes no new index because a request of the admin has other shortcodes', fu
 	do_action( 'ikes_fast_site_search_work' );
 
 	expect( get_option( 'ikes_fast_site_search_index' ) )->toBe( $index );
+} );
+
+it( 'makes no new index because a plugin has other shortcodes at some addresses', function ( array $asked, bool $is_new ) {
+	a_post( 'Bench', 'Oak' );
+	$index = get_option( 'ikes_fast_site_search_index' );
+	$_GET  = $asked;
+
+	try {
+		new_request();
+	} finally {
+		$_GET = array();
+	}
+
+	add_shortcode( 'ring_sizes', fn () => 'From 50 to 60' );
+
+	try {
+		do_action( 'ikes_fast_site_search_work' );
+	} finally {
+		remove_shortcode( 'ring_sizes' );
+	}
+
+	expect( get_option( 'ikes_fast_site_search_index' ) !== $index )->toBe( $is_new )->and( found( 'oak' ) )->toHaveCount( 1 );
+} )->with( array(
+	'the usual address' => array( array(), true ),
+	'from WordPress'    => array( array( 'doing_wp_cron' => '1767139200.123' ), true ),
+	'from the host'     => array( array( 'doing_wp_cron' => '', 'server_triggered_cronjob' => '' ), true ),
+	'from anybody'      => array( array( 'doing_wp_cron' => '', 'legacy-widget-preview' => '1' ), false ),
+) );
+
+it( 'knows the filters of WordPress also where a site has only links to it', function () {
+	$names  = 'require getenv( "WP_TESTS_PATH" ) . "/wp-load.php"; echo "\n", json_encode( ( new IkesFastSiteSearch\Indexing\Infrastructure\PrintedNames() )->influences( array() ) );';
+	$linked = sys_get_temp_dir() . '/ikes-linked-' . getmypid();
+	$here   = (string) getenv( 'WP_TESTS_PATH' );
+	$ask    = function ( string $site ) use ( $names ): string {
+		$code = '$_SERVER["HTTP_HOST"] = "example.test"; define( "DISABLE_WP_CRON", true ); ' . $names;
+		exec( 'WP_TESTS_PATH=' . escapeshellarg( $site ) . ' ' . escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' 2>/dev/null', $output );
+		return (string) end( $output );
+	};
+
+	mkdir( $linked );
+	// WordPress looks for everything else next to this file.
+	copy( "$here/wp-load.php", "$linked/wp-load.php" );
+	$links = array( 'wp-admin', 'wp-config.php', 'wp-content', 'wp-includes', 'wp-settings.php' );
+
+	try {
+		foreach ( $links as $link ) {
+			symlink( "$here/$link", "$linked/$link" );
+		}
+
+		expect( $ask( $linked ) )->toStartWith( '["content:cron:' )->toBe( $ask( $here ) )->not->toContain( ':hides' );
+	} finally {
+		array_map( fn ( string $link ) => unlink( "$linked/$link" ), array( ...$links, 'wp-load.php' ) );
+		rmdir( $linked );
+	}
 } );
 
 it( 'does not write to the database for each post that it prints', function () {

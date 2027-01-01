@@ -28,9 +28,7 @@ final class WordPressSandbox {
 		'HTTP_CF_VISITOR'                 => true,
 		'HTTP_CLOUDFRONT_FORWARDED_PROTO' => true,
 		'HTTP_FRONT_END_HTTPS'            => true,
-		'HTTP_HOST'                       => true,
 		'HTTP_X_ARR_SSL'                  => true,
-		'HTTP_X_FORWARDED_HOST'           => true,
 		'HTTP_X_FORWARDED_PORT'           => true,
 		'HTTP_X_FORWARDED_PROTO'          => true,
 		'HTTP_X_FORWARDED_SCHEME'         => true,
@@ -47,7 +45,6 @@ final class WordPressSandbox {
 		'SCRIPT_FILENAME'                 => true,
 		'SCRIPT_NAME'                     => true,
 		'SERVER_ADDR'                     => true,
-		'SERVER_NAME'                     => true,
 		'SERVER_PORT'                     => true,
 		'SERVER_PROTOCOL'                 => true,
 		'SERVER_SOFTWARE'                 => true,
@@ -56,11 +53,17 @@ final class WordPressSandbox {
 	/** Allowed read-only leading SQL statements while printing a post. */
 	private const string READ_ONLY = '/^(?:(?:SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b|\(\s*SELECT\b)/i';
 
-	/** Read-only query clauses or lock functions that still mutate files, locks, or row locks. */
-	private const string FORBIDDEN_READ_CLAUSES = '/\b(?:INTO\s+(?:OUTFILE|DUMPFILE)|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE|(?:GET|RELEASE|IS_FREE|IS_USED)_LOCK\s*\()/i';
+	/** What locks rows, takes a lock, writes a file, or does what it is asked to explain, although the statement only reads. */
+	private const string FORBIDDEN_READ_CLAUSES = '/\b(?:INTO\s+(?:OUTFILE|DUMPFILE)|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE|\w*_LOCKS?\s*\(|EXPLAIN\s+ANALYZE|DESC(?:RIBE)?\s+ANALYZE)/i';
 
-	/** Single- and double-quoted SQL string literals, stripped before checking forbidden read clauses. */
-	private const string SQL_LITERAL = "/'(?:[^'\\\\]++|\\\\.|'')*+'|\"(?:[^\"\\\\]++|\\\\.|\"\")*+\"/";
+	/**
+	 * What may look like SQL and isn't: texts and names in quotation marks, and comments. They are found in one go, because
+	 * each of them can have the beginning of another inside. What the database carries out in spite of it being in a comment,
+	 * which begins with an exclamation mark, or in MariaDB with M!, is none.
+	 */
+	private const string NO_SQL = <<<'REGEX'
+		~'(?:[^'\\]++|\\.|'')*+'|"(?:[^"\\]++|\\.|"")*+"|`(?:[^`]++|``)*+`|/\*(?!M?!).*?\*/|--(?=[\x00-\x20\x7f]|\z)[^\n]*+|\#[^\n]*+~sx
+		REGEX;
 
 	/** Where PHP has the request, and WordPress its hooks, its cache and the page that it shows. */
 	private const array WORLD = array(
@@ -152,10 +155,16 @@ final class WordPressSandbox {
 	 * Makes this request one of nobody in particular. Some sites show more to those who come from their office, for example.
 	 */
 	public static function forget_sender(): void {
-		// Much code reads these two without asking whether they are there. Nobody has this address.
+		$home = (array) wp_parse_url( home_url() );
+		$host = (string) ( $home['host'] ?? '' );
+
+		// Much code reads the first two without asking whether they are there. Nobody has this address. And whoever sends a
+		// request can also choose the name that it asks for, so here it is the site's own.
 		$_SERVER = array(
 			'HTTP_USER_AGENT' => 'WordPress',
 			'REMOTE_ADDR'     => '192.0.2.1',
+			'HTTP_HOST'       => $host . ( isset( $home['port'] ) ? ":{$home['port']}" : '' ),
+			'SERVER_NAME'     => $host,
 		) + array_intersect_key( $_SERVER, self::SERVER_ALLOWLIST );
 
 		$_GET     = array();
@@ -200,69 +209,29 @@ final class WordPressSandbox {
 	}
 
 	/**
-	 * Whether a SQL statement is strictly read-only, rejecting leading comments, executable hints, CTE writes, DDL/DML,
-	 * session mutations, transaction/lock control, stacked statements, and file/lock side effects.
+	 * Whether a statement only reads, as far as one can tell by looking at it. It keeps shortcodes that write something down when
+	 * they are shown from doing so here. It doesn't know what functions in the database do, so it is no protection against somebody
+	 * who can choose the statement.
 	 */
 	public static function is_read_only_sql( string $sql ): bool {
-		$trimmed = ltrim( $sql );
+		$left = preg_replace_callback(
+			self::NO_SQL,
+			// A function can have its name in backticks.
+			static fn ( array $found ) => $found[0][0] === '`' ? ' ' . preg_replace( '/\W/', '_', substr( $found[0], 1, -1 ) ) . ' ' : ' ',
+			$sql
+		);
 
-		// Strip leading non-executable comments iteratively; reject MySQL executable comments (/*!...*/).
-		while ( $trimmed !== '' ) {
-			if ( str_starts_with( $trimmed, '/*' ) ) {
-				if ( str_starts_with( $trimmed, '/*!' ) ) {
-					return false;
-				}
-
-				$end = strpos( $trimmed, '*/', 2 );
-
-				if ( $end === false ) {
-					return false;
-				}
-
-				$trimmed = ltrim( substr( $trimmed, $end + 2 ) );
-			} elseif ( str_starts_with( $trimmed, '--' ) && ( strlen( $trimmed ) === 2 || strpbrk( $trimmed[2], " \t\r\n" ) !== false ) ) {
-				$end = strpos( $trimmed, "\n" );
-
-				if ( $end === false ) {
-					return false;
-				}
-
-				$trimmed = ltrim( substr( $trimmed, $end + 1 ) );
-			} elseif ( str_starts_with( $trimmed, '#' ) ) {
-				$end = strpos( $trimmed, "\n" );
-
-				if ( $end === false ) {
-					return false;
-				}
-
-				$trimmed = ltrim( substr( $trimmed, $end + 1 ) );
-			} else {
-				break;
-			}
-		}
-
-		if ( preg_match( self::READ_ONLY, $trimmed ) !== 1 ) {
+		if ( $left === null ) {
 			return false;
 		}
 
-		$without_literals = preg_replace( self::SQL_LITERAL, "''", $trimmed );
+		$left = trim( $left, " \t\r\n;" );
 
-		if ( $without_literals === null ) {
-			return false;
-		}
-
-		// Strip non-executable comments inside the body too; reject executable comments anywhere.
-		if ( str_contains( $without_literals, '/*!' ) ) {
-			return false;
-		}
-
-		$cleaned = preg_replace( '~/\*.*?\*/|--(?:[ \t\r]|$)[^\n]*|#[^\n]*~s', ' ', $without_literals );
-
-		if ( $cleaned === null || str_contains( rtrim( $cleaned, " \t\r\n;" ), ';' ) ) {
-			return false;
-		}
-
-		return preg_match( self::FORBIDDEN_READ_CLAUSES, $cleaned ) === 0;
+		// What is left of a quotation mark or a comment has no end, or the database carries it out.
+		return strpbrk( $left, ";'\"`" ) === false
+			&& ! str_contains( $left, '/*' )
+			&& preg_match( self::READ_ONLY, $left ) === 1
+			&& preg_match( self::FORBIDDEN_READ_CLAUSES, $left ) === 0;
 	}
 
 	/**

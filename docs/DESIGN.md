@@ -208,7 +208,7 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   and a table without its "Add to cart". So a shortcode can read the database but not change it. It can also read from a cache
   that lasts longer than a request, but puts nothing there (`ForgetfulCache`). What it writes into files or with a connection of
   its own does stay, and what it puts into a cache whose object isn't in `$wp_object_cache`, where WordPress has its own. So does
-  a change that WordPress itself wouldn't take for one: `RENAME`, `CALL`, or a statement that begins with a comment.
+  what a function in the database changes when a statement that only reads calls it.
 - **No styles are made there.** Four of WordPress's filters for blocks only do that. With them a new index took more than twice as
   long on a site with a block theme, and WordPress kept the styles of every post in memory, 11 KB for each.
 - **What ends PHP can't do it for ever.** Nobody can catch `exit`, a full memory or the end of the time, which is 20 seconds of
@@ -237,6 +237,10 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   that only came last. WP-CLI has no such limit.
 - **WP-Cron gets no more than a visitor.** Content Control hides nothing from it. So while a post is printed `wp_doing_cron()` says
   no, and Content Control, which looks at the constant instead, is asked to decide again.
+- **An address of WP-Cron with more in it than usual changes no names.** Some plugins leave shortcodes out when something is in the
+  address, and anybody can call `wp-cron.php` with that. Each time the whole index would be made anew. WordPress and the usual ways
+  to start WP-Cron on a server write nothing there but `doing_wp_cron`. Where an address has more, such as a key, the index notices
+  new shortcodes when WP-CLI or the settings page does the work.
 - **WP-Cron and WP-CLI may know different names,** because some plugins do less in one of them. Each compares with what it knew
   itself. Otherwise they would make the index anew by turns.
 - **When a synced pattern or a table changes, the posts with it are read again.** An event looks for them in the texts of all posts,

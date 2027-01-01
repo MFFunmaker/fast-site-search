@@ -52,6 +52,9 @@ final class IndexingModule {
 
 	private const string LOCK_OPTION = 'ikes_fast_site_search_lock';
 
+	/** What hosts, WordPress and the settings page write into the address that starts WP-Cron. */
+	private const array STARTS_WP_CRON = array( 'doing_wp_cron', 'server_triggered_cronjob', Worker::WORK );
+
 	/** @var array<string, Lock> By site. Whoever writes to an index has to hold the same one as the worker. */
 	private array $locks = array();
 
@@ -64,6 +67,9 @@ final class IndexingModule {
 	/** Whether this request carried cookies, auth headers, an active session, or a logged-in user before boot(). */
 	private bool $had_credentials_at_boot = false;
 
+	/** Whether the address of this request had more in it than what starts WP-Cron. */
+	private bool $was_asked_for_more = false;
+
 	public function __construct(
 		private readonly LanguageModule $language,
 	) {
@@ -72,6 +78,7 @@ final class IndexingModule {
 
 	public function boot(): void {
 		$this->had_credentials_at_boot = self::request_has_credentials();
+		$this->was_asked_for_more      = (bool) array_diff_key( $_GET, array_flip( self::STARTS_WP_CRON ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- It only looks at the names.
 		$worker                        = $this->worker();
 
 		$worker->boot();
@@ -275,6 +282,9 @@ final class IndexingModule {
 	}
 
 	/**
+	 * Some plugins leave shortcodes out when something else is in the address, and anybody can write that into the address of
+	 * WP-Cron. So such a request goes by what is known already, or each of them could have the whole index made anew.
+	 *
 	 * @return list<string> What decides which blocks and shortcodes are printed, as influences on the index.
 	 */
 	private function printed_names(): array {
@@ -282,7 +292,7 @@ final class IndexingModule {
 		$known   = PrintedNames::known( ( $state->next() ?? $state->live() )?->blueprint->corpus->influences ?? array() );
 		$channel = defined( 'WP_CLI' ) && \WP_CLI ? 'cli' : 'cron';
 
-		return $known && ! $this->is_for_visitors() ? $known : ( new PrintedNames() )->influences( $known, $channel );
+		return $known && ( $this->was_asked_for_more || ! $this->is_for_visitors() ) ? $known : ( new PrintedNames() )->influences( $known, $channel );
 	}
 
 	private function matches_analysis( Blueprint $blueprint ): bool {

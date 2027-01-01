@@ -4,6 +4,8 @@
  * any cache. The words are the site's own, so this works on any site and changes nothing there.
  */
 
+PHP_SAPI === 'cli' || exit;
+
 global $wpdb;
 $state = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true );
 

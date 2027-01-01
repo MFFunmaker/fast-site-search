@@ -68,6 +68,23 @@ it( 'enforces a strict read-only SQL allowlist in WordPressSandbox', function ( 
 		'SELECT RELEASE_LOCK'              => array( "SELECT RELEASE_LOCK('ikes_lock')", false ),
 		'stacked SQL statements'           => array( 'SELECT 1; DELETE FROM wp_posts', false ),
 		'unterminated leading comment'     => array( '/* SELECT 1', false ),
+		'unterminated text'                => array( "SELECT 'x FROM wp_posts", false ),
+		'a quotation mark in a comment'    => array( "SELECT 1 /* it's */ , 'x' INTO OUTFILE '/tmp/x' -- '", false ),
+		'a quotation mark after a hash'    => array( "SELECT 1 # it's\n, 'x' INTO OUTFILE '/tmp/x' # '", false ),
+		'a comment in a text'              => array( "SELECT '/*', 'x' INTO OUTFILE '/tmp/x', '*/'", false ),
+		'a comment in a name'              => array( "SELECT 1 AS `/*`, GET_LOCK('x', 1) AS `*/`", false ),
+		'a comment in between'             => array( "SELECT 'x' INTO/**/OUTFILE '/tmp/x'", false ),
+		'what only MariaDB carries out'    => array( "SELECT 'x' /*M! INTO OUTFILE '/tmp/x' */", false ),
+		'what only newer ones carry out'   => array( "SELECT 'x' /*M!100100 INTO OUTFILE '/tmp/x' */", false ),
+		'a function in backticks'          => array( "SELECT `GET_LOCK`('x', 1)", false ),
+		'all locks'                        => array( 'SELECT RELEASE_ALL_LOCKS()', false ),
+		'the service for locks'            => array( "SELECT service_get_write_locks('a', 'b', 1)", false ),
+		'an explanation that does it'      => array( 'EXPLAIN ANALYZE DELETE a FROM wp_posts a JOIN wp_posts b', false ),
+		'a quotation mark in a name'       => array( "SELECT 1 AS `it's` FROM wp_posts WHERE post_title = 'Oak'", true ),
+		'comments and texts of all kinds'  => array( "SELECT /* it's */ 'a -- b', \"c # d\", 'it''s', 'it\\'s' -- it's\nFROM wp_posts # it's", true ),
+		'a table of locks'                 => array( 'SELECT * FROM `wp_post_lock` WHERE wp_post_lock.id IN (1)', true ),
+		'a hint'                           => array( 'SELECT /*+ MAX_EXECUTION_TIME(1000) */ 1', true ),
+		'two minus signs'                  => array( "SELECT 1--1, 'FOR UPDATE'", true ),
 	)
 );
 
