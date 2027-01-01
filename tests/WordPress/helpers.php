@@ -261,6 +261,31 @@ function warnings_of( Closure $work, int $level = E_USER_WARNING ): array {
 }
 
 /**
+ * @return list<string> The tables of the index that have this word somewhere.
+ */
+function tables_with_word( string $word ): array {
+	global $wpdb;
+	$found = array();
+
+	foreach ( $wpdb->get_col( "SHOW TABLES LIKE '{$wpdb->prefix}ikes\\_fast\\_site\\_search\\_%'" ) as $table ) {
+		foreach ( $wpdb->get_results( "SELECT * FROM $table", ARRAY_A ) as $row ) {
+			foreach ( $row as $value ) {
+				$raw      = (string) $value;
+				$tag      = $raw[0] ?? '';
+				$unpacked = ( $tag === '1' || $tag === '2' ) ? (string) @gzinflate( substr( $raw, 1 ) ) : '';
+
+				if ( str_contains( "$raw $unpacked", $word ) ) {
+					$found[] = $table;
+					continue 3;
+				}
+			}
+		}
+	}
+
+	return $found;
+}
+
+/**
  * A post that is indexed, as if another request had saved it.
  */
 function a_post( string $title, string $content = '', array $more = array() ): int {

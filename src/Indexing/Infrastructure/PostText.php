@@ -13,7 +13,10 @@ final readonly class PostText {
 	/** Shortcode attributes with text that is shown. */
 	private const string SHOWN = 'alt|button_text|caption|content|description|heading|label|subheading|subtitle|tagline|text|title';
 
-	/** Up to the end of a tag, or of a shortcode with "]". An end inside quotes is not one. */
+	/**
+	 * Up to the end of a tag, or of a shortcode with "[]". An end inside quotes is not one. Where another one begins, this one has
+	 * no end: if PHP had to look through the rest of the text for it each time, a long one could keep it busy for minutes.
+	 */
 	private const string ATTRIBUTES = '(?:[^"\'%1$s]++|"[^"]*+"|\'[^\']*+\'|["\'])*+';
 
 	/** @var array<string, string> Tag-stripping regular expressions that run whenever HTML tags are present. */
@@ -27,7 +30,7 @@ final readonly class PostText {
 	 * @param array<string> $shortcodes The names of those that exist. "[sic]" is text.
 	 */
 	public function __construct( array $shortcodes ) {
-		$attributes           = sprintf( self::ATTRIBUTES, '>' );
+		$attributes           = sprintf( self::ATTRIBUTES, '<>' );
 		$this->invisible_open = "~<(script|style|template)(?![\w:-])$attributes>~i";
 		$this->tag_rules      = array(
 			'~</?+(?:' . self::INLINE . ")(?![\w:-])$attributes>~i" => '',
@@ -36,7 +39,7 @@ final readonly class PostText {
 		);
 
 		$names           = implode( '|', array_map( fn ( string $name ) => preg_quote( $name, '~' ), array_filter( $shortcodes, fn ( string $name ) => $name !== '' ) ) );
-		$this->shortcode = $names === '' ? null : "~\[/?+(?:$names)(?![\w-])(" . sprintf( self::ATTRIBUTES, '\]' ) . ')\]~';
+		$this->shortcode = $names === '' ? null : "~\[/?+(?:$names)(?![\w-])(" . sprintf( self::ATTRIBUTES, '\[\]' ) . ')\]~';
 	}
 
 	public function of( ?string $html ): string {

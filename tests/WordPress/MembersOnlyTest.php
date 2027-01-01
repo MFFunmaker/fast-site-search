@@ -52,31 +52,6 @@ function stored_generations(): int {
 	return count( array_filter( array( ...array_values( array_intersect_key( json_decode( get_option( 'ikes_fast_site_search_index' ), true ), array( 'live' => 1, 'next' => 1 ) ) ) ) ) );
 }
 
-/**
- * @return list<string> The tables of the index that have this word somewhere.
- */
-function tables_with_word( string $word ): array {
-	global $wpdb;
-	$found = array();
-
-	foreach ( $wpdb->get_col( "SHOW TABLES LIKE '{$wpdb->prefix}ikes\\_fast\\_site\\_search\\_%'" ) as $table ) {
-		foreach ( $wpdb->get_results( "SELECT * FROM $table", ARRAY_A ) as $row ) {
-			foreach ( $row as $value ) {
-				$raw      = (string) $value;
-				$tag      = $raw[0] ?? '';
-				$unpacked = ( $tag === '1' || $tag === '2' ) ? (string) @gzinflate( substr( $raw, 1 ) ) : '';
-
-				if ( str_contains( "$raw $unpacked", $word ) ) {
-					$found[] = $table;
-					continue 3;
-				}
-			}
-		}
-	}
-
-	return $found;
-}
-
 it( 'finds a post for members by its title, its terms and its author, and by nothing else', function () {
 	$author = wp_insert_user( array( 'user_login' => 'thessaly', 'user_pass' => 'x', 'display_name' => 'Thessaly' ) );
 	$id     = a_post( 'Handbook', 'The door code is zanzibar.', array( 'post_excerpt' => 'All about marzipan.', 'post_author' => $author, 'meta_input' => array( '_sku' => 'KX9041' ) ) );

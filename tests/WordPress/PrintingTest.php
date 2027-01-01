@@ -457,6 +457,27 @@ it( 'reads only the first million bytes of what a post prints, and all that is s
 	'much markup' => array( '<br class="wide"> Ivy', true ),
 ) );
 
+it( 'reads only the first million bytes of a long post, and only in the background', function () {
+	$id = a_post( 'Bench', 'Oak' . str_repeat( ' Cherry', 150_000 ) . ' Elm' );
+	expect( found( 'bench' ) )->toBe( array( $id ) )->and( found( 'oak' ) )->toBe( array() );
+
+	background_work();
+	expect( found( 'oak' ) )->toBe( array( $id ) )->and( found( 'elm' ) )->toBe( array() )->and( index()->unprinted )->toBe( array() );
+} );
+
+it( 'has the first fifty thousand different words of a post', function () {
+	$id = a_post( 'Bench', 'Oak ' . implode( ' ', array_map( fn ( int $i ) => "x$i", range( 1, 60_000 ) ) ) . ' Oak' );
+	background_work();
+
+	expect( found( 'bench' ) )->toBe( array( $id ) )
+		->and( found( 'x49990' ) )->toBe( array( $id ) )
+		->and( found( '"x59990"', array( 'sentence' => true ) ) )->toBe( array() );
+
+	wp_delete_post( $id, true );
+	end_request();
+	expect( tables_with_word( 'x49990' ) )->toBe( array() );
+} );
+
 it( 'does not go on for ever with a shortcode that changes its own post', function ( Closure $change ) {
 	add_shortcode( 'bad', function () use ( $change ) { $change( get_the_ID() ); return 'Walnut'; } );
 	wp_insert_term( 'Seen', 'post_tag' );
@@ -544,8 +565,14 @@ describe( 'a shortcode that ends PHP', function () {
 		// Without a limit, a shortcode that wants too much would get all the memory of this computer.
 		exec( escapeshellarg( PHP_BINARY ) . ' -d memory_limit=128M -d display_errors=1 -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
 		wp_cache_flush();
+		$output = implode( "\n", $output );
 
-		return str_ends_with( implode( "\n", $output ), 'The end' );
+		// What goes wrong in the background is put off for a minute, with a warning.
+		if ( str_contains( $output, 'WordPress\Worker()' ) ) {
+			throw new RuntimeException( $output );
+		}
+
+		return str_ends_with( $output, 'The end' );
 	}
 
 	/** Time goes by, and the lock of a process that was killed expires. */
@@ -560,7 +587,8 @@ describe( 'a shortcode that ends PHP', function () {
 		expect( another_process( $shortcode, $first ) )->toBeFalse();
 
 		if ( $is_killed ) {
-			expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->toBeFalse();
+			expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->toBeFalse()
+				->and( wp_next_scheduled( 'ikes_fast_site_search_work', array( 'killed' ) ) )->toBeGreaterThan( time() + 120 );
 			lock_expires();
 			// Until then it could be any of the three posts.
 			expect( another_process( $shortcode, $first ) )->toBeFalse();
@@ -577,7 +605,8 @@ describe( 'a shortcode that ends PHP', function () {
 			->and( found( 'oak' ) )->toEqualCanonicalizing( $ids )
 			->and( found( 'noon' ) )->toEqualCanonicalizing( array( $ids[0], $ids[2] ) )
 			->and( array_keys( index()->unprinted ) )->toBe( array( $ids[1] ) )
-			->and( index()->unprinted[ $ids[1] ] )->toContain( $reason );
+			->and( index()->unprinted[ $ids[1] ] )->toContain( $reason )
+			->and( wp_next_scheduled( 'ikes_fast_site_search_work', array( 'killed' ) ) )->toBeFalse();
 
 		// Also not a second time, until the post changes.
 		do_action( 'ikes_fast_site_search_work' );
@@ -615,6 +644,32 @@ describe( 'a shortcode that ends PHP', function () {
 			->and( found( 'oak' ) )->toEqualCanonicalizing( $ids )
 			->and( found( 'noon' ) )->toBe( array( $ids[1] ) );
 	} );
+
+	it( 'is found by its title when its text has ended PHP and is not printed', function ( string $more, int $most ) {
+		$words = implode( ' ', array_map( fn ( int $i ) => "x$i", range( 1_000_000, 1_060_000 ) ) );
+		$id    = a_post( 'Bench', "Oak $words $more" );
+		$other = a_post( 'Stool', 'Ash' );
+		delete_option( 'ikes_fast_site_search_index' );
+
+		for ( $processes = 1; ! another_process( 'return "";', 'ini_set( "memory_limit", (string) ( memory_get_usage( true ) + 14_000_000 ) );' ); $processes++ ) {
+			lock_expires();
+			expect( $processes )->toBeLessThan( $most );
+		}
+
+		expect( $processes )->toBeGreaterThan( 1 )
+			->and( found( 'bench' ) )->toBe( array( $id ) )
+			->and( found( 'oak' ) )->toBe( array() )
+			->and( found( 'ash' ) )->toBe( array( $other ) )
+			->and( index()->unprinted[ $id ] )->toContain( 'only its title' );
+
+		// Until somebody makes it shorter.
+		wp_update_post( array( 'ID' => $id, 'post_content' => 'Oak' ) );
+		end_request();
+		expect( found( 'oak' ) )->toBe( array( $id ) )->and( index()->unprinted )->toBe( array() );
+	} )->with( array(
+		'only words'           => array( '', 3 ),
+		'words and shortcodes' => array( '[bad]', 4 ),
+	) );
 
 	it( 'is not blamed when the server has ended PHP once while several posts were printed', function () {
 		$file = wp_tempnam();

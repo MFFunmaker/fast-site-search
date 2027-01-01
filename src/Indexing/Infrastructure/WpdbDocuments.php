@@ -27,6 +27,9 @@ final class WpdbDocuments implements Documents {
 	/** Maximum inline post_content bytes prefetched directly inside after() to avoid a second wp_posts read. */
 	private const int INLINE_CONTENT_BYTES = 8192;
 
+	/** Nobody has written more. But a post with pictures inside of its text can have more than PHP has memory. */
+	private const string CONTENT = 'LEFT( p.post_content, 10000000 ) AS post_content';
+
 	private readonly SearchablePosts $searchable;
 
 	/** Whether after() has been called, indicating a multi-batch bulk read where upfront table caching pays off. */
@@ -101,11 +104,18 @@ final class WpdbDocuments implements Documents {
 
 		foreach ( $rows as $post_id => $row ) {
 			$bytes = isset( $left_out[ $post_id ] ) ? 0 : (int) $row['size'];
+			// A new index has the words of many posts in memory. There a long one could end PHP, and nobody would know which it was.
+			$is_postponed = $this->bulk_mode && $bytes > ShownText::LONG;
 
-			if ( $group && $size + $bytes > self::MOST_BYTES ) {
+			if ( $group && ( $is_postponed || $size + $bytes > self::MOST_BYTES ) ) {
 				yield from $this->read_together( $group, $left_out );
 				$group = array();
 				$size  = 0;
+			}
+
+			if ( $is_postponed ) {
+				yield new Document( $post_id, (string) $row['post_type'], (string) $row['post_status'], (string) $row['post_modified'], array(), is_postponed: true );
+				continue;
 			}
 
 			$group[] = $post_id;
@@ -230,7 +240,7 @@ final class WpdbDocuments implements Documents {
 		if ( $need_body ) {
 			foreach (
 				$this->db->rows(
-					'SELECT ID, post_content FROM %i WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
+					'SELECT ID, ' . self::CONTENT . ' FROM %i p WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
 					array( $this->wpdb->posts, ...$need_body )
 				) as $row
 			) {
@@ -241,13 +251,13 @@ final class WpdbDocuments implements Documents {
 		if ( $need_full ) {
 			$fetched = $authors !== false
 				? $this->db->rows(
-					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author
+					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, ' . self::CONTENT . ', p.post_excerpt, p.post_author
 					FROM %i p
 					WHERE p.ID IN (' . Database::marks( $need_full, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
 					array( $this->wpdb->posts, ...$need_full, ...$this->searchable->values )
 				)
 				: $this->db->rows(
-					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author, u.display_name
+					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, ' . self::CONTENT . ', p.post_excerpt, p.post_author, u.display_name
 					FROM %i p LEFT JOIN %i u ON u.ID = p.post_author
 					WHERE p.ID IN (' . Database::marks( $need_full, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
 					array( $this->wpdb->posts, $this->wpdb->users, ...$need_full, ...$this->searchable->values )

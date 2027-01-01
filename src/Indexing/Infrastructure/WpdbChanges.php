@@ -38,6 +38,10 @@ final readonly class WpdbChanges implements Changes {
 		);
 	}
 
+	public function postpone( int $post_id ): void {
+		$this->db->run( 'INSERT INTO %i (post_id) VALUES (%d) ON DUPLICATE KEY UPDATE revision = revision', array( $this->tables->changes, $post_id ) );
+	}
+
 	public function add_failure( int $post_id, string $reason ): void {
 		// If the post has changed meanwhile, it is read again anyway.
 		$this->db->run(

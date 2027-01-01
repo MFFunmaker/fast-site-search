@@ -43,6 +43,12 @@ final readonly class Worker {
 	/** Seconds in the background. */
 	private const float AT_ONCE = 50;
 
+	/** So many seconds later another process goes on if this one was killed. By then its lock has expired. */
+	private const int KILLED = 150;
+
+	/** What only that event is given, so that it is another one than those that somebody asks for meanwhile. */
+	private const array AFTER_KILLED = array( 'killed' );
+
 	/** With more of PHP's memory in use than this, another process goes on. Some plugins leave a bit behind for each post. */
 	private const float MOST_MEMORY = 2 / 3;
 
@@ -338,8 +344,15 @@ final readonly class Worker {
 	 * @param Closure(): bool $may_go_on
 	 */
 	private function keep( Closure $may_go_on ): void {
-		if ( ! ( $this->keep_index )()( ( $this->wanted )(), $may_go_on ) ) {
-			$this->continue_later();
+		// Some servers kill a process without a word, and the event that has started it is gone by then.
+		wp_schedule_single_event( time() + self::KILLED, self::WORK, self::AFTER_KILLED );
+
+		try {
+			if ( ! ( $this->keep_index )()( ( $this->wanted )(), $may_go_on ) ) {
+				$this->continue_later();
+			}
+		} finally {
+			wp_clear_scheduled_hook( self::WORK, self::AFTER_KILLED );
 		}
 	}
 

@@ -44,6 +44,22 @@ it( 'reads very long texts', function () {
 		->and( preg_last_error() )->toBe( PREG_NO_ERROR );
 } );
 
+it( 'takes twice as long for twice the text, whatever is in it', function ( string $again, string $end ) {
+	$text  = new PostText( array( 'gallery' ) );
+	$start = microtime( true );
+	$text->of( str_repeat( $again, 100_000 ) . $end );
+
+	// Otherwise it takes minutes.
+	expect( microtime( true ) - $start )->toBeLessThan( 2 );
+} )->with( array(
+	'shortcodes that end in quotes only' => array( '[gallery ', '" ] "' ),
+	'tags that end in quotes only'       => array( '<a ', '" > "' ),
+	'tags with quotes of both kinds'     => array( '<a "\'', '" > \'' ),
+	'shortcodes with both kinds'         => array( '[gallery "\' ', '" ] \'' ),
+	'scripts that never end'             => array( '<script ', '" > "' ),
+	'comments that never end'            => array( '<!-- ', '' ),
+) );
+
 describe( 'a post', function () {
 	beforeEach( fn () => empty_site() );
 

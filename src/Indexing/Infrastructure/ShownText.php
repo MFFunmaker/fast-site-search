@@ -23,8 +23,11 @@ final readonly class ShownText {
 	/** So many posts are prepared for printing at once. */
 	private const int AT_ONCE = 20;
 
-	/** Bytes of printed text. If the index had more words of a post, PHP might not have the memory to take them out again. */
+	/** Bytes of text of a post. If the index had more words of it, PHP might not have the memory to take them out again. */
 	private const int MOST_BYTES = 1_000_000;
+
+	/** Bytes of a post as it is stored. One with more may need more time or memory than PHP has, so only the background reads it. */
+	public const int LONG = 200_000;
 
 	/** Settings of blocks that keep nobody from seeing them. */
 	private const array HARMLESS = array(
@@ -92,14 +95,25 @@ final readonly class ShownText {
 	 */
 	public function of( array $posts ): iterable {
 		$unfinished = array_filter( array_map( $this->with_more( ... ), $posts ) );
-		$chunks     = array_chunk( array_keys( $unfinished ), self::AT_ONCE );
+		$long       = array_filter( $posts, fn ( array $fields ) => array_sum( array_map( strlen( ... ), $fields ) ) > self::LONG );
+		// Those that may end PHP, in the order of the posts, and whether they are printed.
+		$risky  = array_fill_keys( array_keys( $unfinished ), true ) + array_fill_keys( array_keys( $long ), false );
+		$risky  = array_replace( array_intersect_key( $posts, $risky ), $risky );
+		$chunks = array_chunk( $risky, self::AT_ONCE, true );
 
 		try {
 			foreach ( $posts as $post_id => $fields ) {
 				$html = $unfinished[ $post_id ] ?? array();
 
-				if ( $this->printer && $html && $post_id === ( $chunks[0][0] ?? null ) ) {
-					$this->printer->prepare( array_shift( $chunks ) );
+				if ( $this->printer && $chunks && $post_id === array_key_first( $chunks[0] ) ) {
+					$chunk = array_shift( $chunks );
+					$this->printer->prepare( $chunk, (bool) array_intersect_key( $chunk, $long ) );
+				}
+
+				// One that has ended PHP, or might do it while somebody waits for an answer.
+				if ( isset( $risky[ $post_id ] ) && ! ( $this->printer ? $this->printer->begin( $post_id ) : ! isset( $long[ $post_id ] ) ) ) {
+					$fields = array_filter( $fields, fn ( int|string $name ) => Field::is_open( (string) $name ), ARRAY_FILTER_USE_KEY );
+					$html   = array();
 				}
 
 				$printed = $html ? $this->printer?->print( $post_id, $html ) : null;
@@ -108,7 +122,7 @@ final readonly class ShownText {
 					$fields[ $name ] = isset( $html[ $name ] ) ? $this->text( $html[ $name ], $printed[ $name ] ?? null ) : $this->stored->of( (string) $value );
 				}
 
-				yield $post_id => array( $fields, $this->printer !== null || ! $html );
+				yield $post_id => array( self::shortened( $fields ), $this->printer !== null || ! isset( $risky[ $post_id ] ) );
 
 				// A very long text could still have ended PHP while somebody cut it into words.
 				$this->printer?->went_well();
@@ -144,8 +158,30 @@ final readonly class ShownText {
 			return $text;
 		}
 
-		// What is stored may come after all that a shortcode prints.
-		return mb_strcut( $text, 0, self::MOST_BYTES ) . ' ' . $this->stored->of( $this->surely_seen( $html ) );
+		// What is stored may come after all that a shortcode prints, and the end is cut off.
+		return $this->stored->of( $this->surely_seen( $html ) ) . " $text";
+	}
+
+	/**
+	 * @param array<string, string> $fields Plain text.
+	 *
+	 * @return array<string, string> Nothing is left out of any but the longest.
+	 */
+	private static function shortened( array $fields ): array {
+		$sizes = array_map( strlen( ... ), $fields );
+		$all   = array_sum( $sizes );
+		arsort( $sizes );
+
+		foreach ( $sizes as $name => $size ) {
+			if ( $all <= self::MOST_BYTES ) {
+				break;
+			}
+
+			$fields[ $name ] = mb_strcut( $fields[ $name ], 0, max( 0, $size - ( $all - self::MOST_BYTES ) ) );
+			$all            -= $size - strlen( $fields[ $name ] );
+		}
+
+		return $fields;
 	}
 
 	/**
@@ -169,9 +205,10 @@ final readonly class ShownText {
 			? (string) preg_replace_callback( '/' . get_shortcode_regex( $names ) . '/s', fn ( array $found ) => $found[1] . $found[6] === '[]' ? $found[0] : ' ', $html )
 			: $html;
 
-		// One without an end may keep its settings from visitors as well. Without "=" it is more likely a remark in brackets.
+		// One without an end may keep its settings from visitors as well. Without "=" it is more likely a remark in brackets. To
+		// WordPress it ends with the first "]", also in quotes.
 		return (string) preg_replace_callback(
-			'~\[([^\s\[\]<>&/="\']++)\s(?:"[^"]*+"|\'[^\']*+\'|[^\]"\'])*+\]~',
+			'~\[([^\s\[\]<>&/="\']++)\s[^\]]*+\]~',
 			fn ( array $found ) => in_array( $found[1], PrintedNames::STORED, true ) || ! str_contains( $found[0], '=' ) ? $found[0] : ' ',
 			$html
 		);

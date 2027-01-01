@@ -9,6 +9,9 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final readonly class WpdbIndex implements Index {
 
+	/** New words that are written into the table for misspelled ones at once. Each stands in many places there. */
+	private const int AT_ONCE = 10_000;
+
 	public function __construct(
 		private Database $db,
 		private Tables $tables,
@@ -270,8 +273,11 @@ final readonly class WpdbIndex implements Index {
 			( new Blocks( $this->db, $this->tables->postings ) )->change( $by_id );
 		}
 
-		if ( $new || $gone ) {
-			( new NearbyWords( $this->db, $this->tables->nearby ) )->change( $new, $gone );
+		unset( $by_id, $all_terms );
+
+		// Only a very long post has more. Nearly always this is done once.
+		foreach ( array_map( null, array_chunk( $new, self::AT_ONCE, true ), array_chunk( $gone, self::AT_ONCE, true ) ) as [ $some_new, $some_gone ] ) {
+			( new NearbyWords( $this->db, $this->tables->nearby ) )->change( $some_new ?? array(), $some_gone ?? array() );
 		}
 	}
 }

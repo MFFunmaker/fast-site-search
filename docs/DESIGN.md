@@ -223,9 +223,15 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   process ends too, it was the post in the note. With such notes from the start one process less would die. But on the disk of a
   desktop computer MySQL 8 with its defaults took 8 ms to write one, and a post with a synced pattern is printed in 2 to 3. And on
   a server that ends every process after a while, nearly each time an innocent post would get the blame.
-- **Of what a post prints, the first million bytes of text are read,** and after them what everybody surely sees of the text that is
-  stored in it. That is enough for a table of TablePress with 10,000 rows of eight columns, which takes 2 seconds. With many more
-  words of one post in the index, PHP might not have the memory to take them out again.
+- **Of a post the first million bytes of text are read, and the first 50,000 different words.** That is enough for a table of
+  TablePress with 10,000 rows of eight columns, which takes 2 seconds. To take the words of such a post out again and write as many
+  others takes up to 100 MB. Where a post prints more, what everybody surely sees of its stored text comes first.
+- **A post with more than 200 KB is only read in the background, with a note of its own,** whatever is in it. If that ends PHP, and
+  there is nothing to print in it or it ends PHP once more without that, the index has only its title, its terms and its author.
+  So no post can keep the others from being read. A new index reads these posts last, because until then it has the words of many
+  posts in memory. Nobody reads more than ten million letters of a post, which is a text with pictures inside of it.
+- **Another event is planned before the work starts,** and taken away after it. Some servers kill a process without a word, and then
+  that event goes on after two and a half minutes, when the lock of the killed process has expired.
 - **WP-Cron stops before the memory is full.** Many plugins leave a bit behind for each post that they show, up to 5 KB with those
   that were tried. When two thirds of what PHP may use are in use, another process goes on. Otherwise a post would get the blame
   that only came last. WP-CLI has no such limit.

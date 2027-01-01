@@ -13,6 +13,7 @@ final readonly class Document {
 	 * @param bool                  $is_members_only Whether only members may read it. Its fields are those that everybody sees.
 	 * @param bool                  $is_complete     Whether that is all of it. What its blocks and shortcodes print can only be
 	 *     read in the background.
+	 * @param bool                  $is_postponed    Whether it is so long that it has to be read on its own. Then it has no fields.
 	 */
 	public function __construct(
 		public int $post_id,
@@ -22,5 +23,6 @@ final readonly class Document {
 		public array $fields,
 		public bool $is_members_only = false,
 		public bool $is_complete = true,
+		public bool $is_postponed = false,
 	) {}
 }

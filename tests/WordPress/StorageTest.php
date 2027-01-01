@@ -385,8 +385,8 @@ it( 'reads normal posts in one pass, and only very long ones on their own', func
 	// Whether a custom field is used at all is seen from one row of it, not from all of them.
 	expect( $with( 'DISTINCT meta_key' ) )->toBe( array() )
 		->and( $with( $GLOBALS['wpdb']->postmeta, 'LIMIT 1' ) )->toHaveCount( 1 )
-		->and( $with( 'SELECT ID, post_content FROM' ) )->toHaveCount( 1 )
-		->and( $with( 'SELECT ID, post_content FROM' )[0] )->toContain( "ID IN ($ids[2])" );
+		->and( $with( 'SELECT ID, LEFT( p.post_content' ) )->toHaveCount( 1 )
+		->and( $with( 'SELECT ID, LEFT( p.post_content' )[0] )->toContain( "ID IN ($ids[2])" );
 } );
 
 it( 'writes rows past WordPress, unless somebody listens to its statements', function () {

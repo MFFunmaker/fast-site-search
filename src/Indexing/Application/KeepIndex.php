@@ -250,6 +250,11 @@ final readonly class KeepIndex {
 
 		try {
 			foreach ( $documents->read( $post_ids ) as $document ) {
+				if ( $document->is_postponed ) {
+					$changes->postpone( $document->post_id );
+					continue;
+				}
+
 				if ( ! $document->is_complete ) {
 					return array( $entries, $document->post_id - 1, false );
 				}

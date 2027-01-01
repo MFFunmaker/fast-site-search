@@ -14,6 +14,9 @@ namespace IkesFastSiteSearch\Shared\Infrastructure;
  */
 final class RiskyWork {
 
+	/** Stands behind the cause when there is no way left. */
+	private const string FINAL = "\t";
+
 	/** What this process has noted. */
 	private string $note = '';
 
@@ -69,21 +72,27 @@ final class RiskyWork {
 	}
 
 	/**
-	 * Nobody should do this again until somebody says so with try_again().
+	 * Nobody should do this again until somebody says so with try_again(), except in a more careful way. When that ends PHP too,
+	 * this is called once more, and then there is no way left.
 	 *
-	 * @param string $reason For the owner of the site.
-	 * @param string $cause  What in it was at fault, if that is known.
+	 * @param string $reason   For the owner of the site.
+	 * @param string $cause    What in it was at fault, if that is known.
+	 * @param bool   $is_final Whether there is no more careful way.
 	 */
-	public function give_up( int $id, string $reason, string $cause = '' ): void {
+	public function give_up( int $id, string $reason, string $cause = '', bool $is_final = false ): void {
+		$before = $this->given_up()[ $id ] ?? null;
+		$cause  = $cause === '' && $before ? $before['cause'] : $cause;
+		$end    = $is_final || $before ? self::FINAL : '';
+
 		$this->db->run(
 			"INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no') ON DUPLICATE KEY UPDATE option_value = VALUES( option_value )",
-			array( $this->options, "$this->name:$id", "$cause\n" . mb_scrub( $reason ) )
+			array( $this->options, "$this->name:$id", "$cause$end\n" . mb_scrub( $reason ) )
 		);
 		$this->end();
 	}
 
 	/**
-	 * @return array<int, array{cause: string, reason: string}> By what was given up, the oldest first.
+	 * @return array<int, array{cause: string, reason: string, is_final: bool}> By what was given up, the oldest first.
 	 */
 	public function given_up(): array {
 		$rows     = $this->db->rows( 'SELECT option_name, option_value FROM %i WHERE option_name LIKE %s ORDER BY option_id', array( $this->options, $this->all() ) );
@@ -93,8 +102,9 @@ final class RiskyWork {
 			[ $cause, $reason ] = explode( "\n", $row['option_value'] . "\n", 2 );
 
 			$given_up[ (int) substr( $row['option_name'], strlen( "$this->name:" ) ) ] = array(
-				'cause'  => $cause,
-				'reason' => trim( $reason ),
+				'cause'    => rtrim( $cause, self::FINAL ),
+				'reason'   => trim( $reason ),
+				'is_final' => str_ends_with( $cause, self::FINAL ),
 			);
 		}
 

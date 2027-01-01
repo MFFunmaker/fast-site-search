@@ -82,7 +82,7 @@ final class PostPrinter {
 	}
 
 	/**
-	 * @param array<int, array{cause: string, reason: string}> $given_up Posts that have ended PHP, as RiskyWork has them.
+	 * @param array<int, array{cause: string, reason: string, is_final: bool}> $given_up Posts that have ended PHP, as RiskyWork has them.
 	 *
 	 * @return list<string> The names of blocks and shortcodes that are printed in no post any more.
 	 */
@@ -91,7 +91,7 @@ final class PostPrinter {
 	}
 
 	/**
-	 * @param array<int, array{cause: string, reason: string}> $given_up Posts that have ended PHP, as RiskyWork has them.
+	 * @param array<int, array{cause: string, reason: string, is_final: bool}> $given_up Posts that have ended PHP, as RiskyWork has them.
 	 *
 	 * @return array<int, string> Why they are not printed, for the owner of the site.
 	 */
@@ -100,17 +100,33 @@ final class PostPrinter {
 	}
 
 	/**
-	 * Has to be called before some posts are printed, and finish() after that.
+	 * Has to be called before some posts are read that may end PHP, and finish() after that.
 	 *
-	 * @param non-empty-list<int> $post_ids
+	 * @param non-empty-array<int, bool> $posts      Whether each of them is printed, by post ID.
+	 * @param bool                       $one_by_one Whether each may end PHP for a reason of its own.
 	 */
-	public function prepare( array $post_ids ): void {
-		$this->quarantine->prepare( $post_ids );
+	public function prepare( array $posts, bool $one_by_one ): void {
+		$this->quarantine->prepare( $posts, $one_by_one );
 
 		// A post of a page builder can have megabytes in its custom fields, and WordPress would keep those of all posts.
 		WordPressSandbox::flush_post_runtime_cache();
 
-		_prime_post_caches( $post_ids, false );
+		_prime_post_caches( array_keys( array_filter( $posts ) ), false );
+	}
+
+	/**
+	 * Has to be called before each of these posts is read, and went_well() after that.
+	 *
+	 * @return bool Whether its text may be read at all.
+	 */
+	public function begin( int $post_id ): bool {
+		if ( $this->quarantine->is_unreadable( $post_id ) ) {
+			return false;
+		}
+
+		$this->quarantine->begin_post( $post_id );
+
+		return true;
 	}
 
 	/**
@@ -125,7 +141,6 @@ final class PostPrinter {
 			return null;
 		}
 
-		$this->quarantine->begin_post( $post_id );
 		$this->leave = $this->sandbox->remember(
 			function (): void {
 				self::$post    = null;
