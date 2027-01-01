@@ -47,8 +47,13 @@ function visited( array $query, string $template = A_CLASSIC_THEME ): string {
 	$file         = $is_of_blocks ? ABSPATH . WPINC . '/template-canvas.php' : get_temp_dir() . uniqid( 'theme-' ) . '.php';
 	$canonical    = has_action( 'template_redirect', 'redirect_canonical' );
 
-	// What WordPress does when it finds the template.
-	$GLOBALS['_wp_current_template_content'] = $is_of_blocks ? $template : null;
+	// In place of the template that WordPress has found, if the site has a theme.
+	$choose = function () use ( $file, $is_of_blocks, $template ): string {
+		$GLOBALS['_wp_current_template_content'] = $is_of_blocks ? $template : null;
+
+		return $file;
+	};
+
 	$is_of_blocks || file_put_contents( $file, $template );
 	$canonical === false || remove_action( 'template_redirect', 'redirect_canonical', $canonical );
 
@@ -61,7 +66,7 @@ function visited( array $query, string $template = A_CLASSIC_THEME ): string {
 		$GLOBALS['wp_the_query'] = $GLOBALS['wp_query'] = new WP_Query();
 		$GLOBALS['wp_the_query']->query( $query );
 
-		with_filter( 'wp_using_themes', '__return_true', fn () => with_filter( 'template_include', fn () => $file, fn () => require ABSPATH . WPINC . '/template-loader.php' ) );
+		with_filter( 'wp_using_themes', '__return_true', fn () => with_filter( 'template_include', $choose, fn () => require ABSPATH . WPINC . '/template-loader.php' ) );
 
 		while ( ob_get_level() > $level ) {
 			ob_end_flush();
