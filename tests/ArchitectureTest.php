@@ -232,11 +232,21 @@ it( 'starts no script from tests or benchmark in a browser', function () {
 
 it( 'releases with nothing that could be other code tomorrow', function () {
 	foreach ( glob( dirname( __DIR__ ) . '/.github/workflows/*.yml' ) as $file ) {
-		preg_match_all( '~^\s*(?:- )?uses: (.*)$~m', file_get_contents( $file ), $actions );
+		$yaml = file_get_contents( $file );
+		preg_match_all( '~^\s*(?:- )?uses: (.*)$~m', $yaml, $actions );
 		expect( $actions[1] )->not->toBeEmpty()->each->toMatch( '~^[\w./-]+@[0-9a-f]{40} # [\d.]+$~' );
+
+		$checkouts = substr_count( $yaml, 'uses: actions/checkout@' );
+		expect( substr_count( $yaml, 'persist-credentials: false' ) )->toBe( $checkouts );
 	}
 
+	$workflow = file_get_contents( dirname( __DIR__ ) . '/.github/workflows/release.yml' );
+	expect( $workflow )->toContain( "tags: ['[0-9]*.[0-9]*.[0-9]*']" );
+
 	// The job that has the password runs nobody's packages.
-	[ , $release ] = explode( "\n  release:\n", file_get_contents( dirname( __DIR__ ) . '/.github/workflows/release.yml' ) );
+	[ , $release ] = explode( "\n  release:\n", $workflow );
 	expect( $release )->toContain( 'secrets.SVN_PASSWORD' )->not->toContain( 'composer' )->not->toContain( 'setup-' );
+
+	$build = file_get_contents( dirname( __DIR__ ) . '/bin/build' );
+	expect( $build )->not->toContain( 'npm ' )->not->toContain( 'composer ' );
 } );

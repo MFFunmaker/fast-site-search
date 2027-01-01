@@ -1,13 +1,19 @@
 <?php
 
+use IkesFastSiteSearch\Indexing\Domain\Document;
+use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Infrastructure\CommonWords;
 use IkesFastSiteSearch\Indexing\Infrastructure\Deflated;
+use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
 use IkesFastSiteSearch\Indexing\Infrastructure\PackedEntry;
 use IkesFastSiteSearch\Indexing\Infrastructure\Posting;
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Indexing\Infrastructure\WordLists;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
+use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
 use IkesFastSiteSearch\Searching\Domain\Spelling;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
 /**
@@ -184,4 +190,121 @@ it( 'takes only words for common ones that several posts have', function () {
 		->and( CommonWords::of( array( 'oak' ) )->number( 'elm' ) )->toBeNull()
 		->and( fn () => CommonWords::of( array( 'oak' ) )->word( 1 ) )->toThrow( RuntimeException::class )
 		->and( CommonWords::from( CommonWords::of( array() )->packed() )->number( '' ) )->toBeNull();
+} );
+
+it( 'writes sorted _words rows on multi-batch WpdbDraft builds so words can be deleted cleanly', function () {
+	$wpdb = new SqliteWpdb();
+	$db   = new Database( $wpdb );
+	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
+	$lock = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
+	expect( $lock->acquire() )->toBeTrue();
+
+	$tables = new Tables( $db, 'wp_', 1 );
+	$tables->create();
+	$draft     = new WpdbDraft( $db, $tables, new IndexTransaction( $db, $lock ), new EnglishStemmer() );
+	$tokenizer = analysis()->tokenizer;
+
+	// Build two batches with >7,400 bytes of 8-letter words where Batch 1 starts with z* and Batch 2 starts with a*.
+	$batch1 = array();
+	$batch2 = array();
+
+	for ( $i = 0; $i < 600; $i++ ) {
+		$mid      = chr( 97 + intdiv( $i, 26 ) ) . chr( 97 + ( $i % 26 ) );
+		$batch1[] = "z{$mid}aword";
+		$batch2[] = "a{$mid}aword";
+	}
+
+	$draft->add( Entry::of( new Document( 1, 'post', 'publish', '2026-01-01 00:00:00', array( 'content' => implode( ' ', $batch1 ) ) ), $tokenizer ) );
+	$draft->save( 2 );
+	$draft->add( Entry::of( new Document( 2, 'post', 'publish', '2026-01-01 00:00:00', array( 'content' => implode( ' ', $batch2 ) ) ), $tokenizer ) );
+	$draft->save( 2 );
+
+	while ( $draft->sort_next() ) {
+	}
+
+	$rows = $db->rows( 'SELECT first, words FROM %i WHERE length = 8 ORDER BY first', array( $tables->words ) );
+	expect( count( $rows ) )->toBeGreaterThan( 1 )
+		->and( $rows[0]['first'] )->toBe( '' )
+		->and( str_starts_with( $rows[0]['words'], 'aaaaword' ) )->toBeTrue();
+
+	$lists = new WordLists( $db, $tables->words );
+	$lists->change( array(), array( 'zaaaword' ) );
+	expect( $lists->near( 'zaaaword', 1 ) )->not->toContain( 'zaaaword' );
+
+	$lock->release();
+} );
+
+it( 'defers CommonWords on tiny early saves and excludes members-only words', function () {
+	$wpdb = new SqliteWpdb();
+	$db   = new Database( $wpdb );
+	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
+	$lock = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
+	expect( $lock->acquire() )->toBeTrue();
+
+	$tables = new Tables( $db, 'wp_', 2 );
+	$tables->create();
+	$tx        = new IndexTransaction( $db, $lock );
+	$draft     = new WpdbDraft( $db, $tables, $tx, new EnglishStemmer() );
+	$tokenizer = analysis()->tokenizer;
+
+	// Save 4 public posts first (< CommonWords::LEAST_POSTS) plus 6 members-only posts with a secret term.
+	for ( $id = 1; $id <= 4; $id++ ) {
+		$draft->add( Entry::of( new Document( $id, 'post', 'publish', '2026-01-01 00:00:00', array( 'content' => "publicword commonterm$id" ) ), $tokenizer ) );
+	}
+
+	for ( $id = 5; $id <= 10; $id++ ) {
+		$draft->add( Entry::of( new Document( $id, 'post', 'publish', '2026-01-01 00:00:00', array( 'content' => 'secretmemberword' ), is_members_only: true ), $tokenizer ) );
+	}
+
+	$draft->save( 30 );
+	$lists = new WordLists( $db, $tables->words );
+	expect( $lists->common() )->toBeNull();
+
+	// Subsequent batch with >= 5 public posts locks CommonWords cleanly without including members-only words.
+	for ( $id = 11; $id <= 20; $id++ ) {
+		$draft->add( Entry::of( new Document( $id, 'post', 'publish', '2026-01-01 00:00:00', array( 'content' => 'alpine lantern titanium' ) ), $tokenizer ) );
+	}
+
+	$draft->save( 30 );
+	$common = $lists->common();
+	expect( $common )->not->toBeNull()
+		->and( $common->number( 'alpine' ) )->not->toBeNull()
+		->and( $common->number( 'secretmemberword' ) )->toBeNull();
+
+	// Early rows saved with empty CommonWords still unpack cleanly under the later non-empty CommonWords.
+	$early_row           = $db->rows( 'SELECT kind_id, entry FROM %i WHERE post_id = 1', array( $tables->posts ) )[0];
+	[ $lengths, $codes ] = PackedEntry::unpack( (string) $early_row['entry'], (int) $early_row['kind_id'], $common );
+	expect( $lengths )->not->toBeEmpty()->and( $codes )->toHaveKey( 'publicword' );
+
+	$lock->release();
+} );
+
+it( 'rejects invalid Deflated tags and oversized payloads, and guards WordLists::near() bounds and runtime', function () {
+	$raw = str_repeat( 'lantern ', 200 );
+	expect( fn () => Deflated::unpack( '2' . $raw . pack( 'V', crc32( '2' . $raw ) ) ) )->toThrow( RuntimeException::class )
+		->and( fn () => Deflated::unpack( Deflated::pack( $raw ), 100 ) )->toThrow( RuntimeException::class )
+		->and( fn () => Deflated::unpack( Deflated::pack( str_repeat( 'A', 65536 ) ), 64000 ) )->toThrow( RuntimeException::class );
+
+	[ $db, $tables ] = word_tables();
+	$lists           = new WordLists( $db, $tables->words );
+
+	expect( $lists->near( '', 2 ) )->toBe( array() )
+		->and( $lists->near( 'lantern', 0 ) )->toBe( array() )
+		->and( $lists->near( 'lantern', 3 ) )->toBe( array() )
+		->and( $lists->near( 'lantern', 2 ) )->toBe( array() );
+
+	// Adversarial 25-character dictionary with many 2-edit rough matches must finish rapidly via linear OSA check.
+	$words = array();
+
+	for ( $i = 0; $i < 1000; $i++ ) {
+		$words[] = str_repeat( 'a', 21 ) . chr( 97 + ( $i % 26 ) ) . chr( 97 + intdiv( $i, 26 ) % 26 ) . 'xy';
+	}
+
+	$lists->add( 25, $words );
+	$start = hrtime( true );
+	$hits  = $lists->near( str_repeat( 'a', 21 ) . 'aazz', 2 );
+	$ms    = ( hrtime( true ) - $start ) / 1_000_000;
+
+	expect( $ms )->toBeLessThan( 100.0 )
+		->and( $hits )->toContain( str_repeat( 'a', 21 ) . 'aaxy' );
 } );

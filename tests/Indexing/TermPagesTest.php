@@ -4,11 +4,15 @@ use IkesFastSiteSearch\Indexing\Domain\Blueprint;
 use IkesFastSiteSearch\Indexing\Domain\Corpus;
 use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
+use IkesFastSiteSearch\Indexing\Infrastructure\Deflated;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
+use IkesFastSiteSearch\Indexing\Infrastructure\SearchablePosts;
 use IkesFastSiteSearch\Indexing\Infrastructure\StoredTerm;
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Indexing\Infrastructure\TermPage;
 use IkesFastSiteSearch\Indexing\Infrastructure\TermPages;
+use IkesFastSiteSearch\Indexing\Infrastructure\WordLists;
+use IkesFastSiteSearch\Indexing\Infrastructure\WpdbChanges;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndex;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
@@ -228,3 +232,72 @@ it( 'has the same for every word, whether the index was made at once or post by 
 	'stems that come after the words' => array( fn () => stemmer_that( fn ( string $term ) => 'z' . substr( $term, 0, 3 ) ) ),
 	'stems that are anywhere'         => array( fn () => stemmer_that( fn ( string $term ) => strrev( substr( $term, 0, 4 ) ) ) ),
 ) );
+
+it( 'rejects structurally damaged TermPage and StoredTerm forms even with valid CRC32', function () {
+	expect( fn () => TermPage::unpack( Deflated::pack( pack( 'V', 0 ) ) ) )->toThrow( RuntimeException::class )
+		->and( fn () => TermPage::unpack( Deflated::pack( pack( 'VVV', 2, 10, 5 ) . 'ab' ) ) )->toThrow( RuntimeException::class )
+		->and( fn () => StoredTerm::from_form( '', 'oak' ) )->toThrow( RuntimeException::class )
+		->and( fn () => StoredTerm::from_form( '9s', 'oak' ) )->toThrow( RuntimeException::class );
+} );
+
+it( 'survives concurrently missing cross-page forms and ignores stem-only entries in terms_near()', function () {
+	[ $db, $tables ] = term_tables();
+	$pages           = new TermPages( $db, $tables->terms );
+	$lists           = new WordLists( $db, $tables->words );
+
+	// Stem 'walk' claims forms 'walk' (0 posts, stem-only!) and 'walking' (deleted concurrently).
+	$pages->add(
+		array(
+			'walk'   => new StoredTerm( posts: 0, forms: array( '0', '0ing', '0ed' ) ),
+			'walked' => new StoredTerm( posts: 2, postings: random_bytes( 16 ) ),
+		)
+	);
+	$lists->change( array( 'walk', 'walked' ), array() );
+
+	$reader = new WpdbIndexReader( $db, $tables, new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) ) );
+
+	$stems = $reader->terms_with_stems( array( 'walk' ) );
+	expect( array_map( fn ( $term ) => $term->text, $stems ) )->toBe( array( 'walked' ) );
+
+	$near = $reader->terms_near( 'walx', 1 );
+	expect( array_map( fn ( $term ) => $term->text, $near ) )->toBe( array() );
+
+	$near_walked = $reader->terms_near( 'walkex', 1 );
+	expect( array_map( fn ( $term ) => $term->text, $near_walked ) )->toBe( array( 'walked' ) );
+} );
+
+it( 'keeps TermPages::change() statements under 16 KB and binds non-ASCII keys safely', function () {
+	[ $db, $tables ] = term_tables();
+	$wpdb            = ( new ReflectionProperty( $db, 'wpdb' ) )->getValue( $db );
+	$pages           = new TermPages( $db, $tables->terms );
+
+	// Create 120 pages with 180-byte first keys (>21 KB if sent in one IN clause).
+	$terms = array();
+
+	for ( $i = 0; $i < 120; $i++ ) {
+		$key           = sprintf( 'p%03d_%s', $i, str_repeat( 'k', 175 ) );
+		$terms[ $key ] = new StoredTerm( posts: 1, postings: str_repeat( 'x', 8 ) );
+	}
+
+	$pages->add( $terms );
+	$wpdb->reset_log();
+	$pages->change( array_keys( $terms ), fn () => new StoredTerm() );
+
+	foreach ( $wpdb->log as $sql ) {
+		expect( strlen( $sql ) )->toBeLessThan( 16_384 );
+	}
+
+	// Non-ASCII 4-byte UTF-8 keys use UNHEX so utf8mb3/latin1 connections never mangle VARBINARY keys.
+	$wpdb->reset_log();
+	$pages->add( array( '𝒳lantern' => new StoredTerm( posts: 1, postings: str_repeat( 'x', 8 ) ) ) );
+	expect( $pages->find( array( '𝒳lantern' ) ) )->toHaveKey( '𝒳lantern' )
+		->and( $pages->beginning_with( '𝒳lan' ) )->toBe( array( '𝒳lantern' => 1 ) )
+		->and( implode( "\n", $wpdb->log ) )->toContain( 'UNHEX(' );
+
+	// Multibyte failure text in _changes is bounded to <= 191 bytes for latin1 safety.
+	$changes = new WpdbChanges( $db, $wpdb, $tables, new SearchablePosts( new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) ) );
+	$changes->add_failure( 42, str_repeat( 'é', 180 ) );
+	$stored = (string) $db->value( 'SELECT failure FROM %i WHERE post_id = 42', array( $tables->changes ) );
+	expect( strlen( $stored ) )->toBeLessThanOrEqual( 191 )
+		->and( mb_check_encoding( $stored, 'UTF-8' ) )->toBeTrue();
+} );

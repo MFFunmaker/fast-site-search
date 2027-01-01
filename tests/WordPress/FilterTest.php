@@ -209,6 +209,31 @@ it( 'never lets the database compare each post that was found with all others', 
 	'by title'     => array( array( 'orderby' => 'title', 'order' => 'ASC' ) ),
 ) )->with( array( 'many' => 10, 'very many' => 5000 ) );
 
+it( 'never uses IGNORE INDEX (PRIMARY) on joined orderby=date queries with over 5,000 IDs', function () {
+	global $wpdb;
+	[ $join, $where, $groupby, $orderby ] = clauses_of( array( 'cat' => 901, 'orderby' => 'date' ) );
+	$group    = $groupby ? "GROUP BY $groupby" : '';
+	$expected = array_map( intval( ... ), $this->db->column( "SELECT $wpdb->posts.ID FROM $wpdb->posts $join WHERE 1=1 $where $group ORDER BY $orderby, $wpdb->posts.ID DESC" ) );
+	$order    = new PostOrder( $this->db, $wpdb->posts, $join, $where, $groupby, $orderby );
+	$queries  = array();
+	$ids      = array( ...$expected, ...range( 1, 5050 ) );
+
+	$sliced = with_filter(
+		'query',
+		function ( string $sql ) use ( &$queries ) {
+			if ( str_starts_with( $sql, 'SELECT' ) ) {
+				$queries[] = $sql;
+			}
+
+			return $sql;
+		},
+		fn () => $order->slice( $ids, 0, 10 )
+	);
+
+	expect( $sliced )->toBe( array_slice( $expected, 0, 10 ) )
+		->and( implode( "\n", $queries ) )->not->toContain( 'IGNORE INDEX (PRIMARY)' );
+} );
+
 it( 'takes a percent sign in the condition of another plugin for what it is', function ( string $order ) {
 	global $wpdb;
 	[ $join, $where, $groupby, $orderby ] = clauses_of( array( 'orderby' => 'date', 'order' => $order ) );
