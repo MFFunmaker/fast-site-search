@@ -33,6 +33,7 @@ Under Settings > Fast Site Search you choose:
 * how much a word counts in the title, the text, each category or tag, the author and so on, or that a place isn't searched at all;
 * synonyms, so that whoever types "sofa" finds "couch" too;
 * which kinds of content visitors can find;
+* what is left out: everything in a category, everything older than some years, or a page with all the pages below it. Each of these says how many items visitors won't find. A single post, page or product has a checkbox for it where you edit it, also in quick edit and bulk edit;
 * which custom fields are searched as well. Each one is listed with what is in it, so you don't have to know its name in the database.
 
 Next to that you try a search on your own site. It shows the results that visitors would get, why each one is found, and how far it moves up or down. They move along while you drag a slider. Nothing changes for visitors until you save, and until then you can undo each change.
@@ -110,7 +111,7 @@ It depends on your texts, and is about half as large as the table with your post
 
 = What happens when I turn it off or delete it? =
 
-When you turn it off, WordPress answers searches again. When you turn it on again, a new index is made, because posts may have changed meanwhile. When you delete the plugin, its tables and options are deleted too.
+When you turn it off, WordPress answers searches again. When you turn it on again, a new index is made, because posts may have changed meanwhile. When you delete the plugin, its tables and everything that you have set are deleted too.
 
 = Which languages does it work with? =
 
@@ -144,6 +145,12 @@ Some changes can't be noticed: when a shortcode takes its text from a table of i
 
 A plugin may add its shortcodes only while a page is shown. Then the index has the text inside them as it is stored, also what they keep from visitors. WordPress's own search finds that too.
 
+= How do I keep a page out of the search? =
+
+Tick "Leave this out of the search" where you edit it. It is near the date and the status, and in quick edit too. To leave out many at once, choose "Bulk edit" in the list of posts or pages, or make a rule under Settings > Fast Site Search > Content. Both work right away. A rule also counts for what you add later.
+
+Visitors don't find these in any search that WordPress or this plugin answers. Whoever may edit posts still finds them in the admin. But this only takes them out of the search. Anybody who has the address can still read them, so it's not a way to keep something secret.
+
 = Can a search give away what only members may read? =
 
 Not with these plugins: Members, Ultimate Member, Paid Memberships Pro, Simple Membership, WP-Members, Restrict Content (now Kadence Memberships), Groups, Paid Member Subscriptions, ProfilePress, Content Control and User Access Manager. When you protect a post or open it again, the index follows soon, also when you do that for a whole category. It has to read these posts again first, in the background. For thousands of posts that takes minutes, and until then a search still finds the words of their texts.
@@ -165,7 +172,7 @@ MemberPress, WooCommerce Memberships, s2Member and Memberful are not supported, 
 
 = A post is not found. Why? =
 
-Settings > Fast Site Search shows whether the index is ready, which posts it could not read, and which ones it has without what their blocks and shortcodes show, and so does `wp ikes-fast-site-search status`. If you try a search there, you also see where its words are found. A post of a type that is left out of searches, a private post and one with a password are never in it. One that only members may read is found by its title, but not by its text.
+Settings > Fast Site Search shows whether the index is ready, which posts it could not read, and which ones it has without what their blocks and shortcodes show, and so does `wp ikes-fast-site-search status`. If you try a search there, you also see where its words are found. Look under "What is left out" on the tab "Content" as well: a rule there may be about this post, or somebody has ticked the checkbox for it. A post of a type that is left out of searches, a private post and one with a password are never in the index. One that only members may read is found by its title, but not by its text.
 
 == Screenshots ==
 

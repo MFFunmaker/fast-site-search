@@ -9,7 +9,7 @@ composer install   # coding standards and tests
 composer lint      # WordPress standards, and compatibility with PHP 8.3 and up
 composer fix       # fix what can be fixed automatically
 composer test      # unit tests, without WordPress
-node --test tests/scripts/*.test.js   # the ranking in the browser; needs only Node.js
+node --test tests/scripts/*.test.js   # the scripts of the browser; needs only Node.js
 bin/build          # dist/ikes-fast-site-search.zip, holding exactly what wordpress.org gets
 ```
 

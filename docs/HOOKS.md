@@ -10,7 +10,7 @@ Other plugins may rely on these and on nothing else. Each is documented where it
 | `ikes_fast_site_search_stemmer` | How the forms of a word are recognized | the same |
 | `ikes_fast_site_search_added_fields` | The fields that a plugin adds with the next two: their names on the settings page, their usual weights and their versions | a new index, soon after a plugin is turned on or off, else on the hourly check |
 | `ikes_fast_site_search_prints` | Whether the index has what a block or a shortcode shows, by its name | the same |
-| `ikes_fast_site_search_post_ids` | Which posts are indexed | when a post is read next |
+| `ikes_fast_site_search_post_ids` | Which posts are indexed. Visitors find the others in no search, not even in one that WordPress answers | when a post is read next |
 | `ikes_fast_site_search_batch_fields` | The fields of many posts at once, for a plugin that loads its own data | when a post is read next |
 | `ikes_fast_site_search_fields` | The fields of one post | when a post is read next |
 | `ikes_fast_site_search_members_only` | Which posts only members may read. Of these the index has only the title, the terms and the author | within an hour, or soon after the action below |
@@ -21,6 +21,9 @@ Other plugins may rely on these and on nothing else. Each is documented where it
 
 `do_action( 'ikes_fast_site_search_reindex', $post_ids )` has posts read again, for data that WordPress doesn't know of, such as what
 a shortcode takes from a table of its own.
+
+An owner can leave out posts as well, on the settings page or with a checkbox where a post is edited. Whoever may edit a post sees
+and changes this in the REST API too, in the field `ikes_fast_site_search_left_out` with `context=edit`. It works at once.
 
 Once an hour the action `ikes_fast_site_search_check` runs, and the index is compared with the site. A plugin that hides posts can use
 it to look for what nobody told it of.

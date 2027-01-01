@@ -18,6 +18,7 @@ This plugin makes an index of your site, like the one at the back of a book, and
 - **More of your site is searched.** That includes categories, tags, excerpts, author names and SKUs, plus any custom fields you pick.
 - **It reads what your visitors read.** Text in synced patterns, in TablePress tables and in most shortcodes and blocks is found as well.
 - **You can add synonyms.** Somebody who types "sofa" finds "couch".
+- **You can leave things out.** That can be a category, everything older than two years, a page with all the pages below it, or a single post. Visitors don't find it any more. You still do, in the admin.
 - **You decide what counts.** Move a slider and see how the results on your own site change. Your visitors don't see any of it until you save.
 - **It minds its own business.** You don't need an account, it adds no scripts or styles to your pages, and it sends nothing anywhere. The index is in your own database.
 
@@ -78,7 +79,7 @@ The index is made in the background while people visit your site. If it's a test
 
 This is version 0.1.0. It's new, so try it on a copy of your site first. WordPress can't update it by itself yet either, so for a newer version you download it again.
 
-If you don't like it, turn it off and you have WordPress's own search back. If you delete it, its tables and settings are deleted too.
+If you don't like it, turn it off and you have WordPress's own search back. If you delete it, everything it has saved is deleted too.
 
 ## Add-ons
 

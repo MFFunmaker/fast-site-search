@@ -76,7 +76,7 @@ How they relate, from upstream to downstream:
 | `Language` | `Indexing`, `Searching` | Shared kernel. Both must cut words and budget typo edits (`Typos`) in exactly the same way, or nothing is found. It is small and pure, and each index remembers which analysis it was made with. |
 | `Indexing` | `Searching` | Customer and supplier, through published contracts: `Indexing\Application\Contracts\IndexReader` and `Field` (names such as `title` and `meta:_sku`). How the index is stored is not part of it. |
 | WordPress | `Searching` | Conformist. A search is whatever `WP_Query` says it is, and its conditions are taken as they are written. |
-| `Indexing`, `Searching` | `Administration` | Customer and supplier, through two contracts: `IndexManagement` and `SearchTuning`. `Administration\Domain` holds only the rules for classifying and warning about custom fields (`CustomField`, `ValueKind`). |
+| `Indexing`, `Searching` | `Administration` | Customer and supplier, through three contracts: `IndexManagement`, `SearchTuning` and `LeftOut`. `Administration\Domain` holds only the rules for classifying and warning about custom fields (`CustomField`, `ValueKind`). |
 | `Searching` | `Insights` | Published events, once `Insights` exists. |
 
 `Searching` has ports of its own, `Dictionary`, `Occurrences` and `Eligibility`. Their adapters translate the contract into
@@ -99,7 +99,7 @@ to one a term is something that a document holds, to the other something that a 
   So when one is turned on, changed or turned off, the index is made again without anybody asking for it.
 - **`Tuning` and `Selection`** are what an owner has set: the first belongs to `Searching` and works at once, the second to
   `Indexing` and needs a new index. Both keep only what differs from the defaults, so better defaults and post types that
-  come later reach every site.
+  come later reach every site. Each `Rule` for what visitors don't find is part of the first.
 - Domain and Application are pure PHP. `tests/ArchitectureTest.php` reads every file and fails when a layer or a context uses
   what it must not, even through an import, a callable or a function's name as text.
 
@@ -322,10 +322,10 @@ its terms and its author (`Field::is_open()`), and no result, count or correctio
   tell whether such a post has it. That was tried with WP Extended Search 2.3.0 and with Better Search 4.7.1, which uses a full
   text index.
 - **It gets the list of these posts from the index.** A post that `ikes_fast_site_search_post_ids` leaves out has an entry there too,
-  without any words, so it can be on that list. But WordPress looks into the whole text of a post that is not in there at all, as
-  it does without this plugin. That is so for all posts while there is no index, and for a type of posts that isn't indexed, when
-  a query names it: `?post_type=topic&s=…`. WordPress's REST search names all types, so a page for members is better protected in
-  the index than left out of it.
+  without any words. So WordPress knows which ones these are and doesn't find them at all. But it looks into the whole text of a
+  post that is not in there at all, as it does without this plugin. That is so for all posts while there is no index, and for a
+  type of posts that isn't indexed, when a query names it: `?post_type=topic&s=…`. WordPress's REST search names all types, so a
+  page for members is better protected in the index than left out of it.
 - **A search without filters is out of reach.** `get_posts()` turns them off unless it is told not to, and some live searches use
   it. Then WordPress looks into the whole text too.
 
@@ -424,6 +424,50 @@ statement took minutes. So a test reads the database's plan.
   A search with conditions on other tables, such as the prices of a shop, or in an order that comes from one, is not kept,
   because nobody says when these change. `ikes_fast_site_search_cache_query` has the last word.
 
+### What the owner leaves out
+
+An owner can leave out everything in a category or another term, what is older than some years, a page with all below it, and
+single posts. Visitors don't find these in any search. Whoever may edit posts still finds them in the admin.
+
+- **The index knows nothing of it.** Each search asks the site which posts these are (`PostsLeftOut`) and takes them out of what it
+  has found. Taking them out of the index was the other way, and reading a post again takes 10 to 34 ms. Half of 171,332 posts
+  would have taken most of an hour, and visitors would have found them until then.
+- **So nothing has to follow.** A rule works when it is saved, for any number of posts. A post becomes two years old without
+  anybody saving it. A category can get another name or parent, or a page be put below another one, and the next search goes by
+  that. Nothing in the background has to notice.
+- **The settings page shows a rule before it is saved,** and also what comes back without one, because the index still has the words.
+- **It is the same where WordPress answers.** Its own statement gets these conditions too, and the posts that
+  `ikes_fast_site_search_post_ids` leaves out. Before, a quoted phrase, an -excluded word or the feed of a search found those.
+- **Who searches for nothing doesn't see it either.** Then WordPress shows everything on its page of results. A list that only hands
+  over what was typed is no search as long as that is nothing, so it stays as it is, such as the posts of the REST API.
+- **A rule about a category that was deleted leaves nothing out,** and its line on the settings page says that it is gone.
+- **Single posts have a custom field,** `_ikes_fast_site_search_left_out`. So it goes where the post goes, in an export too, and
+  there is no list to keep. Asking for all of them takes .1 ms.
+- **Each site of a network has its own,** and deleting the plugin deletes the rules and the custom fields.
+
+What it costs, as the median of `benchmark/speed.php` in milliseconds, each version three times in turn on the 171,332 posts of
+trec-covid (2027-01-01). Without a rule a search asks only for the single posts:
+
+| | Before | Without a rule | A category with a fifth of all posts | Two rules about half of them |
+|---|---|---|---|---|
+| A rare word | 1.3 | 1.4 | 1.8 | 2.1 |
+| A word in 900 to 3,400 posts | 2.2 | 2.1 | 9.9 | 34 |
+| One of the 20 most common words | 8.2 | 8.1 | 17 | 44 |
+| Eight words | 31 | 29 | 44 | 102 |
+| A misspelled word | 2.5 | 2.7 | 11 | 36 |
+| A common word, newest first | 42 | 44 | 53 | 80 |
+
+That is the time to get the list of all these posts, a bit for each, when more than 1,000 were found. With Redis or Memcached it
+is kept until a post or a category changes. Saving rules takes 20 ms, and counting what one leaves out 1 to 110.
+
+It can't help in these cases:
+
+- While there is no index, nobody can tell which posts `ikes_fast_site_search_post_ids` leaves out. Rules and single posts are left out
+  then too.
+- `get_posts()` turns all filters off unless it is told not to, so a live search that uses it finds everything.
+- Some hosts throw long statements away. If a rule is about a category with thousands of others below it, WordPress's own statement
+  would get too long there, and goes without the rules. Then a quoted phrase finds these posts. The index still leaves them out.
+
 ### Pages of WPGraphQL
 
 WPGraphQL doesn't ask for the second page, but for the posts after a certain one, the cursor. It writes that into the SQL as a
@@ -450,7 +494,8 @@ results are the same posts, except:
 - Nobody finds private posts or posts with a password, not even those who may read them. The index leaves both out, so that no
   result, count or correction can give away what is in them. Where WordPress has to answer, somebody who is logged in doesn't find
   posts with a password either.
-- Posts that the owner's filters leave out of the index are not found.
+- What the owner has left out is not found, and neither are posts that filters leave out of the index. That is so when WordPress
+  has to answer, too.
 - Post types that the owner leaves out are not found unless a query names them, not even when WordPress has to answer.
 - Nobody finds a post by a word that only members may read in it, not even a member. WordPress finds it, and so tells everybody
   what is in the text.
@@ -551,19 +596,27 @@ shows the results of their own site next to the controls, and a control changes 
   work as everywhere. What only the eye gets from the moving results is also said: which result is first now, and how far each
   one moved. There are no shortcuts of a single letter (WCAG 2.1.4), and Ctrl+S, Ctrl+Z and Ctrl+Shift+Z do what they always do.
 - **Nothing is saved by itself.** Visitors keep their results until the owner saves. Until then each change can be undone, and so
-  can discarding all of them.
+  can discarding all of them. Rules are sent only when they were changed, so a page that has been open for long doesn't bring back
+  what somebody else has left out since.
 - **Each tab has an address of its own, and all of them are on the page.** They are links that work without JavaScript, and the
   sections of the other tabs are only hidden. So there is one set of changes and one bar to save them. Undoing something, or
   saving while something is wrong, goes to the tab where that is. A new tab is a line in `SettingsPage::tabs()` and sections that
   say `data-on`.
+- **What is left out is said in words,** such as "Everything in Trail Reports", with the number of posts that visitors can't find
+  because of it. A rule is made as a sentence, and it says how many posts it would leave out before anybody chooses it. Where there
+  are more than 500 categories or pages, a part of the name is asked for, because nobody finds anything in a longer list.
+- **A single post is left out where it is edited:** in the block editor, in the box with the button "Publish", and with quick edit and
+  bulk edit (`LeaveOutCheckbox`). Whoever may edit a post may decide it. WordPress lets a plugin add to quick edit only with a
+  column of its own in the list, so there is one without a name that nobody sees or can turn on. `quick-edit.js` takes its ID away,
+  or WordPress would keep the name with each user who hides another column.
 - **The page works on the index while it is open,** two seconds per request, and shows how far it is. So an index gets
   ready on a site where WP-Cron doesn't run. Posts that have to be printed it leaves to `wp-cron.php`, which it calls itself,
   because whoever sees this page is logged in. An argument in the address says that this is about the index (`Worker`). On a
   site that can't call itself, WordPress tries in vain to start WP-Cron, and with each try it keeps others out for a minute.
 - **It says what is true.** When too many posts failed, a new index is not used, and the page names them with the reason
   instead of showing progress that will never end.
-- **Other requests don't pay for it.** The page is registered only in the admin, its routes don't read anything until one of
-  them is called, and only `manage_options` gets an answer.
+- **Other requests don't pay for it.** The page and the checkbox are registered only in the admin and for the REST API, and there they
+  read nothing until somebody asks. Only `manage_options` gets an answer from the routes of the page.
 - **It is plain PHP, one stylesheet and a few small scripts,** without a build step or a framework. Each script does one thing,
   and they share only `window.ikesFastSiteSearch`.
 
@@ -576,7 +629,8 @@ shows the results of their own site next to the controls, and a control changes 
   WordPress 6.5 and the latest, and on a network.
 - `tests/plugins`: a script that tries the real membership plugins on a site that has them. For each kind of rule it looks at the
   page and the search as a visitor, before, during and after.
-- `tests/scripts`: the ranking in the browser and what the settings page's scripts decide, with Node.js and nothing else.
+- `tests/scripts`: the ranking in the browser and what the scripts of the settings page and the editors decide, with Node.js and
+  nothing else.
 
 ## Add-ons
 
