@@ -151,8 +151,8 @@ it( 'lets a shortcode put nothing away for later, because visitors would get it'
 		};
 	}
 
-	wp_using_ext_object_cache( $has_lasting_cache );
-	$is_in_use = $GLOBALS['wp_object_cache'];
+	$was_lasting = wp_using_ext_object_cache( $has_lasting_cache );
+	$is_in_use   = $GLOBALS['wp_object_cache'];
 
 	try {
 		do_shortcode( '[bad]' );
@@ -166,7 +166,7 @@ it( 'lets a shortcode put nothing away for later, because visitors would get it'
 			->and( found( 'walnut' ) )->toBe( array( $id ) );
 	} finally {
 		$GLOBALS['wp_object_cache'] = $cache;
-		wp_using_ext_object_cache( false );
+		wp_using_ext_object_cache( (bool) $was_lasting );
 		wp_cache_flush();
 		delete_transient( 'bad' );
 		delete_option( 'bad' );
@@ -413,6 +413,9 @@ it( 'does what waits when the address on the settings page is opened, and nothin
 	$id      = a_post( 'Bench', "Oak <!-- wp:block {\"ref\":$pattern} /-->" );
 	$code    = '$_SERVER = array( "HTTP_HOST" => "example.test", "REQUEST_METHOD" => "GET", "REQUEST_URI" => "/wp-cron.php" ) + $_SERVER;'
 		. '$_GET = array( "ikes_fast_site_search_work" => ' . var_export( $token(), true ) . ' ); require getenv( "WP_TESTS_PATH" ) . "/wp-cron.php";';
+
+	// A site without secrets in its wp-config.php gets them when one is needed, and this process may remember others.
+	array_map( update_site_option( ... ), array( 'nonce_key', 'nonce_salt' ), str_split( wp_salt( 'nonce' ), 64 ) );
 
 	// WordPress itself leaves its events alone then. Some of them would ask its server for updates.
 	set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) ) );
@@ -878,7 +881,7 @@ describe( 'a shortcode that ends PHP', function () {
 	it( 'is printed everywhere again when it may be repaired', function ( string $name, Closure $content ) {
 		add_shortcode( 'bad', fn () => 'Walnut' );
 		register_block_type( 'acme/bad', array( 'render_callback' => fn () => 'Walnut' ) );
-		array_map( fn ( int $id ) => give_up_on( $id, $name ), array( 1001, 1002, 1003 ) );
+		array_map( fn ( int $id ) => give_up_on( $id, $name ), array( 9_000_001, 9_000_002, 9_000_003 ) );
 		hourly_check();
 		$id = a_post( 'Bench', $content() );
 		run_events();
