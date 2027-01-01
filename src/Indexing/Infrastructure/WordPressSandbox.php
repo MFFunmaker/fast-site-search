@@ -174,7 +174,8 @@ final class WordPressSandbox {
 		$_REQUEST = array();
 		$_SESSION = array();
 
-		if ( function_exists( 'wp_set_current_user' ) ) {
+		// Before that WordPress hasn't asked yet who it is, and will find nobody. Other plugins don't expect an answer so early.
+		if ( did_action( 'init' ) || isset( $GLOBALS['current_user'] ) ) {
 			wp_set_current_user( 0 );
 		}
 	}

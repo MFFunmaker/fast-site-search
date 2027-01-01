@@ -110,7 +110,22 @@ final readonly class Worker {
 		// with each try it keeps all others out for a minute. Gate with a short-lived non-user HMAC token so unauthenticated
 		// requests cannot trigger lock acquisition or memory-limit raises while preserving cookie-less fetches.
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Authenticated via time-bounded HMAC token without cookies.
-		if ( wp_doing_cron() && isset( $_GET[ self::WORK ] ) && self::is_valid_cron_token( sanitize_text_field( wp_unslash( $_GET[ self::WORK ] ) ) ) ) {
+		$token = wp_doing_cron() && isset( $_GET[ self::WORK ] ) ? sanitize_text_field( wp_unslash( $_GET[ self::WORK ] ) ) : '';
+
+		if ( $token === '' ) {
+			return;
+		}
+
+		// WordPress has what the token is checked with only after it has loaded the files of all plugins.
+		if ( did_action( 'plugins_loaded' ) ) {
+			$this->answer_settings_page( $token );
+		} else {
+			add_action( 'plugins_loaded', fn () => $this->answer_settings_page( $token ), PHP_INT_MIN );
+		}
+	}
+
+	private function answer_settings_page( string $token ): void {
+		if ( self::is_valid_cron_token( $token ) ) {
 			// The owner of the site has sent it, and posts are printed for nobody in particular.
 			WordPressSandbox::forget_sender();
 			add_action( 'wp_loaded', $this->run_events( ... ), PHP_INT_MAX );
