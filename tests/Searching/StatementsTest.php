@@ -246,7 +246,8 @@ it( 'computes deterministic Engine::signature() and a Catalog::save() that write
 
 	expect( $e1->signature() )->toBe( $e2->signature() )
 		->and( $e1->signature() )->not->toBe( $e3->signature() )
-		->and( $e1->signature() )->not->toBe( $e4->signature() );
+		->and( $e1->signature() )->not->toBe( $e4->signature() )
+		->and( engine( code_fields: array( 'x', 'y' ) )->signature() )->not->toBe( engine( code_fields: array( 'x|y' ) )->signature() );
 
 	// It is read with one statement, and without a change only the index's revision is written.
 	[ $wpdb, $db ] = site_database();

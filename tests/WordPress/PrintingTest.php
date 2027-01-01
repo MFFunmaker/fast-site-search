@@ -407,6 +407,30 @@ it( 'refuses unsigned cron nudges and refuses printing when cookies arrived at b
 	expect( found( 'walnut' ) )->toBe( array() )->and( found( 'oak' ) )->toBe( array( $id ) );
 } );
 
+// WordPress has less for its plugins while it loads them than it has in the tests above, where it is there already.
+it( 'does what waits when the address on the settings page is opened, and nothing without its token', function ( Closure $token, bool $is_done ) {
+	$pattern = a_post( 'Woods', '<p>Walnut</p>', array( 'post_type' => 'wp_block' ) );
+	$id      = a_post( 'Bench', "Oak <!-- wp:block {\"ref\":$pattern} /-->" );
+	$code    = '$_SERVER = array( "HTTP_HOST" => "example.test", "REQUEST_METHOD" => "GET", "REQUEST_URI" => "/wp-cron.php" ) + $_SERVER;'
+		. '$_GET = array( "ikes_fast_site_search_work" => ' . var_export( $token(), true ) . ' ); require getenv( "WP_TESTS_PATH" ) . "/wp-cron.php";';
+
+	// WordPress itself leaves its events alone then. Some of them would ask its server for updates.
+	set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) ) );
+	exec( escapeshellarg( PHP_BINARY ) . ' -d display_errors=1 -d error_reporting=-1 -r ' . escapeshellarg( $code ) . ' 2>&1', $output, $exit );
+	wp_cache_flush();
+	delete_transient( 'doing_cron' );
+	new_request();
+
+	expect( implode( "\n", $output ) )->not->toContain( 'Fatal error' )->not->toContain( 'ikes-fast-site-search' )
+		->and( $exit )->toBe( 0 )
+		->and( found( 'walnut' ) )->toBe( $is_done ? array( $id ) : array() )
+		->and( SharedTextWatcher::waiting() )->toBe( $is_done ? 0 : 1 );
+} )->with( array(
+	'with its token' => array( fn () => Worker::cron_token(), true ),
+	'with another'   => array( fn () => 'invalid-token', false ),
+	'with a list'    => array( fn () => array( Worker::cron_token() ), false ),
+) );
+
 it( 'makes no new index because a request of the admin has other shortcodes', function () {
 	a_post( 'Bench', 'Oak' );
 	$index = get_option( 'ikes_fast_site_search_index' );

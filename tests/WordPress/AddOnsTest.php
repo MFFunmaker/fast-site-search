@@ -100,6 +100,20 @@ it( 'ranks by what an add-on says its field is worth, without asking for its nam
 		->and( $found( 0 ) )->toBe( array( $plain ) );
 } );
 
+it( 'takes a plain word for no product number in a field of an add-on that has those', function () {
+	$bag   = a_post( 'Down sleeping bag for cold nights', 'Warm.' );
+	$pad   = a_post( 'Sleeping pad', 'Goes under any sleeping bag.' );
+	$codes = fn ( array $fields, array $ids ) => array_replace_recursive( $fields, in_array( $pad, $ids, true ) ? array( $pad => array( 'codes' => 'BAG-104 BAG-105' ) ) : array() );
+	$first = fn ( array $field, string $words ) => with_filter( 'ikes_fast_site_search_batch_fields', $codes, fn () => with_filter( 'ikes_fast_site_search_added_fields', fn () => array( 'codes' => $field + array( 'label' => 'Codes', 'weight' => 5 ) ), function () use ( $words ) {
+		hourly_check();
+		return found( $words )[0];
+	} ) );
+
+	expect( $first( array(), 'bag' ) )->toBe( $pad )
+		->and( $first( array( 'is_code' => true ), 'bag' ) )->toBe( $bag )
+		->and( $first( array( 'is_code' => true ), 'BAG-105' ) )->toBe( $pad );
+} );
+
 it( 'does not mind nonsense from an add-on', function ( mixed $nonsense ) {
 	$id = a_post( 'Oak cabinet' );
 
