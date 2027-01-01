@@ -160,6 +160,33 @@ it( 'changes no option that WordPress reads on every page when a post is saved',
 	expect( $options() )->toBe( $before );
 } );
 
+// WordPress keeps what its own statement has found until a post changes, and here none does.
+it( 'finds by a phrase what another plugin lets visitors find at this moment', function () {
+	$ids    = array( a_post( 'Chair', 'Made of larch.' ), a_post( 'Table', 'Made of larch.' ), a_post( 'Bench', 'Made of larch.' ) );
+	$hidden = array();
+	$hide   = function ( int ...$now_hidden ) use ( &$hidden, $ids ): void {
+		$hidden = $now_hidden;
+		do_action( 'ikes_fast_site_search_reindex', $ids );
+		end_request();
+	};
+
+	with_filter(
+		'ikes_fast_site_search_post_ids',
+		function ( array $post_ids ) use ( &$hidden ): array {
+			return array_diff( $post_ids, $hidden );
+		},
+		function () use ( $hide, $ids ) {
+			foreach ( array( array( $ids[0] ), array( $ids[0], $ids[1] ), array( $ids[1] ) ) as $now_hidden ) {
+				$hide( ...$now_hidden );
+				$expected = array_values( array_diff( $ids, $now_hidden ) );
+
+				expect( found( 'larch' ) )->toEqualCanonicalizing( $expected )
+					->and( found( '"made of larch"' ) )->toEqualCanonicalizing( $expected );
+			}
+		}
+	);
+} );
+
 it( 'keeps few lists of posts, however many conditions visitors think of', function () {
 	$ids    = array( a_post( 'Oak bench' ), a_post( 'Elm bench' ) );
 	$keys   = array();

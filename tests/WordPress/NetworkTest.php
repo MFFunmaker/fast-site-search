@@ -6,6 +6,7 @@
 
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Plugin;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 if ( ! is_multisite() ) {
@@ -120,6 +121,26 @@ it( 'lets each site have settings of its own', function () {
 	expect( on_site( $this->other, fn () => array( get_option( 'ikes_fast_site_search_tuning' ), get_option( 'ikes_fast_site_search_selection' ) ) ) )->toBe( array( false, false ) );
 } );
 
+it( 'leaves out on each site only what its own owner has left out', function () {
+	$here  = array( a_post( 'Oak cabinet' ), a_post( 'Oak page', '', array( 'post_type' => 'page' ) ) );
+	$there = on_site( $this->other, function () {
+		update_option( 'ikes_fast_site_search_tuning', array( 'rules' => array( 'older:2:page' ) ) );
+		hourly_check();
+		$single = a_post( 'Oak bench' );
+		update_post_meta( $single, PostsLeftOut::SINGLE, '1' );
+		a_post( 'Oak guide', '', array( 'post_type' => 'page' ) );
+
+		return a_post( 'Oak chest' );
+	} );
+
+	// By the index, and by WordPress, in the same request.
+	foreach ( array( 'oak', 'oak -elm' ) as $search ) {
+		expect( found( $search ) )->toEqualCanonicalizing( $here )
+			->and( on_site( $this->other, fn () => found( $search ) ) )->toBe( array( $there ) )
+			->and( found( $search ) )->toEqualCanonicalizing( $here );
+	}
+} );
+
 it( 'renames an author on every site', function () {
 	$author = wp_insert_user( array( 'user_login' => 'thessaly', 'user_pass' => 'x', 'display_name' => 'Thessaly' ) );
 	add_user_to_blog( $this->other, $author, 'author' );
@@ -163,13 +184,17 @@ it( 'stops on every site when it is turned off for the network', function ( bool
 } )->with( array( 'for the network' => true, 'for one site' => false ) );
 
 it( 'leaves nothing behind on any site when it is deleted', function () {
-	on_site( $this->other, fn () => hourly_check() );
+	on_site( $this->other, function () {
+		hourly_check();
+		update_post_meta( a_post( 'Oak cabinet' ), PostsLeftOut::SINGLE, '1' );
+	} );
 	take_plugin_away();
 	( new Plugin() )->uninstall();
 
 	foreach ( array( get_main_site_id(), $this->other ) as $site_id ) {
 		$options = on_site( $site_id, fn () => $GLOBALS['wpdb']->get_col( "SELECT option_name FROM {$GLOBALS['wpdb']->options} WHERE option_name LIKE '%ikes\\_fast\\_site\\_search%' OR ( option_name = 'cron' AND option_value LIKE '%ikes\\_fast\\_site\\_search%' )" ) );
 		expect( $options )->toBe( array() )
-			->and( tables_of( $site_id ) )->toBe( array() );
+			->and( tables_of( $site_id ) )->toBe( array() )
+			->and( on_site( $site_id, fn () => $GLOBALS['wpdb']->get_col( "SELECT meta_key FROM {$GLOBALS['wpdb']->postmeta} WHERE meta_key LIKE '%ikes\\_fast\\_site\\_search%'" ) ) )->toBe( array() );
 	}
 } );

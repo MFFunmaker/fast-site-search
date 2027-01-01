@@ -12,6 +12,7 @@ use IkesFastSiteSearch\Searching\Application\SearchPosts;
 use IkesFastSiteSearch\Searching\Application\TuneSearch;
 use IkesFastSiteSearch\Searching\Domain\Engine;
 use IkesFastSiteSearch\Searching\Domain\PostsOfTypes;
+use IkesFastSiteSearch\Searching\Domain\Rule;
 use IkesFastSiteSearch\Searching\Domain\Tuning;
 use IkesFastSiteSearch\Searching\Domain\Tunings;
 use Tests\Fakes\SmallLibrary;
@@ -40,12 +41,48 @@ it( 'follows what a plugin says its fields are worth, until the owner has anothe
 		// No field can be worth more than the page has room for, and nobody else says what a title is worth.
 		->and( $tuning->weights()['extras'] )->toBe( 10.0 )
 		->and( $tuning->untouched()->weights() )->toMatchArray( array( 'barcodes' => 5.0, 'reviews' => 0.5, 'title' => 5.0 ) )
-		->and( $tuning->with( array( 'barcodes' => 5, 'reviews' => 0.5 ), array() )->changed_weights )->toBe( array( 'title' => 9.0 ) );
+		->and( $tuning->with( array( 'barcodes' => 5, 'reviews' => 0.5 ), array(), array() )->changed_weights )->toBe( array( 'title' => 9.0 ) );
 } );
 
 it( 'accepts only weights that its scale has', function ( float $weight ) {
 	expect( fn () => new Tuning( array( 'title' => $weight ) ) )->toThrow( InvalidArgumentException::class );
 } )->with( array( -1, 10.5, INF, NAN ) );
+
+it( 'reads a rule about what is left out', function ( string $written, array $expected ) {
+	$rule = Rule::of( $written );
+
+	expect( array( $rule->kind, $rule->number, $rule->type ) )->toBe( $expected )->and( $rule->written )->toBe( $written );
+} )->with( array(
+	array( 'term:12', array( Rule::TERM, 12, '' ) ),
+	array( 'older:2:post', array( Rule::OLDER, 2, 'post' ) ),
+	array( 'older:10:my-type_2', array( Rule::OLDER, 10, 'my-type_2' ) ),
+	array( 'below:34', array( Rule::BELOW, 34, '' ) ),
+) );
+
+it( 'takes nothing else for a rule, because rules end up in statements', function ( string $written ) {
+	Rule::of( $written );
+} )->throws( InvalidArgumentException::class )->with( array(
+	'',
+	'term',
+	'term:',
+	'term:0',
+	'term:-1',
+	'term:012',
+	'term:1:post',
+	"term:12\n",
+	'term:9999999999999999999',
+	'older:2',
+	'older:0:post',
+	'older:100:post',
+	"older:2:post' OR '1'='1",
+	'older:2:Post',
+	'below:post',
+	'page:34',
+) );
+
+it( 'has each rule once', function () {
+	expect( array_column( Rule::all( array( 'term:12', 'below:3', 'term:12' ) ), 'written' ) )->toBe( array( 'term:12', 'below:3' ) );
+} );
 
 it( 'takes words that mean the same in every direction', function () {
 	$tuning = new Tuning( synonyms: array( array( ' sofa', 'couch ', 'settee' ), array( 'couch', 'daybed' ), array( '410', 'gauge' ), array( 'alone', '', 'alone' ), array() ) );

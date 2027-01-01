@@ -5,6 +5,7 @@
  * number. These tests need that plugin on the test site.
  */
 
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use WPGraphQL\Data\Cursor\PostObjectCursor;
 
 beforeEach( function () {
@@ -235,6 +236,27 @@ it( 'leaves the pages to WordPress when that has to answer', function ( string $
 	'a phrase'                     => array( '"made of walnut"', true ),
 	'a word, without the index'    => array( 'walnut', false ),
 	'two words, without the index' => array( 'walnut table', false ),
+) );
+
+it( 'gives nothing that the owner has left out, on no page', function ( string $search, string $connection ) {
+	$where  = 'search: "' . addslashes( $search ) . '"';
+	$before = graphql_pages( $where, 2, false, $connection );
+	$single = $before[1];
+	update_option( 'ikes_fast_site_search_tuning', array( 'rules' => array( "term:$this->category", 'older:1:page' ) ) );
+	update_post_meta( $single, PostsLeftOut::SINGLE, '1' );
+	end_request();
+
+	$is_shown = fn ( int $id ) => $id !== $single && get_post_type( $id ) === 'post' && ! has_category( $this->category, $id );
+	$expected = array_values( array_filter( $before, $is_shown ) );
+
+	expect( count( $expected ) )->toBeGreaterThan( 0 )->toBeLessThan( count( $before ) - 1 )
+		->and( graphql_pages( $where, 2, false, $connection ) )->toBe( $expected )
+		->and( graphql_pages( $where, 2, true, $connection ) )->toBe( $expected );
+} )->with( array(
+	'words'                     => array( 'walnut', 'posts' ),
+	'words, all kinds'          => array( 'walnut', 'contentNodes' ),
+	'a phrase'                  => array( '"made of walnut"', 'posts' ),
+	'a word that is not wanted' => array( 'walnut -elephant', 'contentNodes' ),
 ) );
 
 it( 'shows WPGraphQL only the title of a post for members when it works out a page', function () {

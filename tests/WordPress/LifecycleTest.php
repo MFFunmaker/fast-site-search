@@ -5,6 +5,7 @@
  */
 
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( fn () => empty_site() );
@@ -111,8 +112,9 @@ it( 'needs next to nothing of the request in which it is turned on', function ()
 
 it( 'leaves nothing behind when it is deleted', function () {
 	give_up_on( a_post( 'Oak cabinet' ) );
-	a_post( 'Oak', '', array( 'post_type' => 'wp_block' ) );
-	update_option( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'title' => 9 ), 'synonyms' => array() ) );
+	$id = a_post( 'Oak', '', array( 'post_type' => 'wp_block' ) );
+	update_post_meta( $id, PostsLeftOut::SINGLE, '1' );
+	update_option( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'title' => 9 ), 'synonyms' => array(), 'rules' => array( 'older:2:post' ) ) );
 	update_option( 'ikes_fast_site_search_selection', array( 'left_out_types' => array(), 'meta_keys' => array( 'colour' ) ) );
 	hourly_check();
 	turn_off();
@@ -124,6 +126,7 @@ it( 'leaves nothing behind when it is deleted', function () {
 	global $wpdb;
 	expect( stored_indexes() )->toBe( array() )
 		->and( $wpdb->get_col( "SELECT option_name FROM $wpdb->options WHERE option_name LIKE '%ikes\\_fast\\_site\\_search%' OR option_value LIKE '%ikes\\_fast\\_site\\_search%'" ) )->toBe( array() )
+		->and( $wpdb->get_col( "SELECT meta_key FROM $wpdb->postmeta WHERE meta_key LIKE '%ikes\\_fast\\_site\\_search%'" ) )->toBe( array() )
 		// It must not start to work only to be deleted.
 		->and( array_diff( array_keys( $GLOBALS['wp_filter'] ), $hooks ) )->toBe( array() );
 } );

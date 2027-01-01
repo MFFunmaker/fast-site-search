@@ -512,15 +512,18 @@ it( 'gives nothing away either of a post that another plugin keeps out of the in
 		'ikes_fast_site_search_post_ids',
 		fn ( array $ids ) => array_diff( $ids, array( $id ) ),
 		function () use ( $id ) {
-			$look = function ( array $by_text ) use ( $id ) {
+			$look = function () {
 				hourly_check();
-				// These two are answered by WordPress, which knows nothing of that other plugin.
-				expect( found( 'handbook' ) )->toBe( array() )->and( found( '"of doors"' ) )->toBe( array( $id ) )->and( found( '"code is zanzibar"' ) )->toBe( $by_text );
+
+				// The last two are answered by WordPress.
+				foreach ( array( 'handbook', '"of doors"', '"code is zanzibar"' ) as $search ) {
+					expect( found( $search ) )->toBe( array() );
+				}
 			};
 
 			check_everything();
-			while_members_only( array( $id ), fn () => $look( array() ) );
-			$look( array( $id ) );
+			while_members_only( array( $id ), $look );
+			$look();
 		}
 	);
 } );

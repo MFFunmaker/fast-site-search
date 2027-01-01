@@ -6,6 +6,7 @@ use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
 use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
 use IkesFastSiteSearch\Plugin;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 
@@ -333,6 +334,24 @@ function found( string $search, array $more = array() ): array {
 }
 
 /**
+ * What the page of results or a feed shows for an address.
+ *
+ * @param array<string, string> $address
+ */
+function page_of_results( array $address ): WP_Query {
+	$before                   = $GLOBALS['wp_the_query'] ?? null;
+	$GLOBALS['wp_the_query'] = new WP_Query();
+
+	try {
+		$GLOBALS['wp_the_query']->query( $address );
+
+		return $GLOBALS['wp_the_query'];
+	} finally {
+		$GLOBALS['wp_the_query'] = $before;
+	}
+}
+
+/**
  * The same, answered by WordPress itself.
  *
  * @template T
@@ -376,7 +395,8 @@ function is_answered( array $query ): bool {
 function own_statements( Closure $work ): array {
 	$statements = array();
 	$listen     = function ( string $sql ) use ( &$statements ) {
-		if ( str_contains( $sql, 'ikes_fast_site_search' ) ) {
+		// A post that was left out by itself has a custom field of this plugin, which is not in the index.
+		if ( str_contains( $sql, 'ikes_fast_site_search' ) && ! str_contains( $sql, PostsLeftOut::SINGLE ) ) {
 			$statements[] = $sql;
 		}
 
