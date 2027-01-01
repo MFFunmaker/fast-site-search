@@ -90,7 +90,8 @@ it( 'keeps nothing right after a change when a copy of the database may be behin
 	$GLOBALS['wpdb'] = new class( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST ) extends wpdb {
 		public function send_reads_to_masters(): void {}
 	};
-	$GLOBALS['wpdb']->set_prefix( $wpdb->prefix );
+	$GLOBALS['wpdb']->set_prefix( $wpdb->base_prefix );
+	$GLOBALS['wpdb']->set_blog_id( get_current_blog_id() );
 	$was  = wp_using_ext_object_cache( true );
 	$read = function () use ( $id ) {
 		new_request();

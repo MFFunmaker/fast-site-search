@@ -87,11 +87,12 @@ function background_work(): void {
 }
 
 /**
- * Runs the events that are due, as WP-Cron does, each in a request of its own.
+ * Runs the events that are due, as WP-Cron does, each in a request of its own. Also those of the next second, because the clock
+ * of a virtual machine may have been put back a little since somebody asked for them.
  */
 function run_events(): void {
 	foreach ( _get_cron_array() as $time => $hooks ) {
-		foreach ( $time > time() ? array() : $hooks as $hook => $events ) {
+		foreach ( $time > time() + 1 ? array() : $hooks as $hook => $events ) {
 			foreach ( str_starts_with( $hook, 'ikes_fast_site_search' ) && $hook !== 'ikes_fast_site_search_check' ? $events : array() as $event ) {
 				wp_unschedule_event( $time, $hook, $event['args'] );
 				new_request();
