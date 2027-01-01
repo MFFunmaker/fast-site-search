@@ -55,6 +55,9 @@ add_filter( 'ikes_fast_site_search_batch_fields', function ( $fields, $post_ids 
 }, 10, 2 );
 ```
 
+If the field has product numbers such as BAG-104, add `'is_code' => true`. Then "BAG-104" and "104" count with the whole weight, but
+"bag" finds the product only after those that have the word in their name or text.
+
 A plugin that keeps posts for its members says which they are. It is asked about some posts at a time, while nobody is logged in
 and no page is shown. [`Membership/`](../src/Indexing/Infrastructure/Membership) has the plugins that need not do this. MemberPress,
 WooCommerce Memberships, s2Member and Memberful are not among them.
