@@ -2,8 +2,10 @@
 
 namespace IkesFastSiteSearch\Searching\Infrastructure;
 
+use IkesFastSiteSearch\Searching\Domain\Rule;
 use IkesFastSiteSearch\Searching\Domain\Tuning;
 use IkesFastSiteSearch\Searching\Domain\Tunings;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -31,12 +33,37 @@ final readonly class OptionTunings implements Tunings {
 	public function current(): Tuning {
 		$saved = get_option( self::OPTION );
 
-		try {
-			return is_array( $saved ) ? new Tuning( $saved['weights'] ?? array(), $saved['synonyms'] ?? array(), $this->usual ) : new Tuning( usual: $this->usual );
-		} catch ( Throwable ) {
-			// Something else has written to it. Searching goes on as if nothing was set.
+		if ( ! is_array( $saved ) ) {
 			return new Tuning( usual: $this->usual );
 		}
+
+		$rules = self::rules();
+
+		try {
+			return new Tuning( $saved['weights'] ?? array(), $saved['synonyms'] ?? array(), $this->usual, $rules );
+		} catch ( Throwable ) {
+			// Something else has written to it. Searching goes on as if the rest was not set.
+			return new Tuning( usual: $this->usual, rules: $rules );
+		}
+	}
+
+	/**
+	 * @return list<Rule> All that can be read. If something else has written to one of them, the others still count. Settings that
+	 *     were saved by an older version have none.
+	 */
+	public static function rules(): array {
+		$saved = get_option( self::OPTION );
+		$rules = array();
+
+		foreach ( array_filter( (array) ( is_array( $saved ) ? $saved['rules'] ?? array() : array() ), is_string( ... ) ) as $written ) {
+			try {
+				$rules[] = Rule::of( $written );
+			} catch ( InvalidArgumentException ) {
+				continue;
+			}
+		}
+
+		return $rules;
 	}
 
 	public function save( Tuning $tuning ): void {
@@ -45,6 +72,7 @@ final readonly class OptionTunings implements Tunings {
 			array(
 				'weights'  => $tuning->changed_weights,
 				'synonyms' => $tuning->synonyms,
+				'rules'    => array_column( $tuning->rules, 'written' ),
 			),
 			true
 		);

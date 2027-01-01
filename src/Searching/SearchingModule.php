@@ -5,17 +5,21 @@ namespace IkesFastSiteSearch\Searching;
 use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use IkesFastSiteSearch\Indexing\IndexingModule;
 use IkesFastSiteSearch\Language\LanguageModule;
+use IkesFastSiteSearch\Searching\Application\Contracts\LeftOut;
 use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 use IkesFastSiteSearch\Searching\Application\CountPosts;
 use IkesFastSiteSearch\Searching\Application\FindContenders;
 use IkesFastSiteSearch\Searching\Application\PreviewSearch;
 use IkesFastSiteSearch\Searching\Application\SearchPosts;
 use IkesFastSiteSearch\Searching\Application\TuneSearch;
+use IkesFastSiteSearch\Searching\Domain\Rule;
 use IkesFastSiteSearch\Searching\Infrastructure\IndexDictionary;
 use IkesFastSiteSearch\Searching\Infrastructure\IndexOccurrences;
 use IkesFastSiteSearch\Searching\Infrastructure\OptionTunings;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Searching\WordPress\SearchReplacement;
 use IkesFastSiteSearch\Searching\WordPress\SiteEngine;
+use IkesFastSiteSearch\Searching\WordPress\SiteLeftOut;
 use IkesFastSiteSearch\Searching\WordPress\SiteSearch;
 use IkesFastSiteSearch\Searching\WordPress\SiteTuning;
 use IkesFastSiteSearch\Searching\WordPress\TablePressSearch;
@@ -45,7 +49,7 @@ final class SearchingModule {
 		$tables = new TablePressSearch();
 
 		$tables->boot();
-		( new SearchReplacement( $this->site( ... ), $this->database( ... ), $tables, $this->indexing->has_membership_protection( ... ) ) )->boot();
+		( new SearchReplacement( $this->site( ... ), $this->database( ... ), $tables, fn () => $this->posts_left_out( OptionTunings::rules() ), $this->indexing->has_membership_protection( ... ) ) )->boot();
 	}
 
 	private function database(): Database {
@@ -90,6 +94,20 @@ final class SearchingModule {
 
 	private function tunings(): OptionTunings {
 		return new OptionTunings( array_column( $this->indexing->added_fields(), 'usual_weight', 'name' ) );
+	}
+
+	/**
+	 * @param list<Rule> $rules
+	 */
+	private function posts_left_out( array $rules, bool $has_single_posts = true ): PostsLeftOut {
+		return new PostsLeftOut( $this->database(), $GLOBALS['wpdb'], $rules, current_datetime(), $has_single_posts );
+	}
+
+	/**
+	 * What the owner of the current site has left out of its search.
+	 */
+	public function left_out(): LeftOut {
+		return new SiteLeftOut( $this->posts_left_out( ... ) );
 	}
 
 	/**
@@ -139,6 +157,7 @@ final class SearchingModule {
 			fn () => $setup()[1],
 			fn () => $setup()[2],
 			fn () => $setup()[3],
+			$this->posts_left_out( ... ),
 			$this->code_fields(),
 		);
 	}
@@ -148,5 +167,6 @@ final class SearchingModule {
 	 */
 	public function uninstall(): void {
 		delete_option( OptionTunings::OPTION );
+		delete_post_meta_by_key( PostsLeftOut::SINGLE );
 	}
 }

@@ -43,6 +43,15 @@ interface IndexReader {
 	public function is_members_only( int $post_id ): bool;
 
 	/**
+	 * The posts that are in the index without a word, because another plugin keeps them out. Nobody finds them here, but WordPress
+	 * would when it answers a search itself.
+	 *
+	 * @return string|null A SELECT of their IDs, for a condition in another statement, because there can be too many to write them
+	 *     down. Null when there are none.
+	 */
+	public function kept_out(): ?string;
+
+	/**
 	 * @return array<int, IndexedField> By the number that occurrences have.
 	 */
 	public function fields(): array;

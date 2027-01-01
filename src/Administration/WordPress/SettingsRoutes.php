@@ -67,7 +67,9 @@ final readonly class SettingsRoutes {
 			'maxItems' => 50,
 			'required' => true,
 		);
-		$choices     = array(
+		// A page that was open while the plugin was updated knows nothing of rules. Then those that are saved stay.
+		$rules   = array( 'required' => false ) + $names;
+		$choices = array(
 			'weights'        => array(
 				'type'                 => 'object',
 				'maxProperties'        => 200,
@@ -76,6 +78,7 @@ final readonly class SettingsRoutes {
 			),
 			'synonyms'       => array( 'items' => $synonym_set ) + $names,
 			'left_out_types' => $names,
+			'rules'          => $rules,
 		);
 
 		$words = array(
@@ -148,7 +151,7 @@ final readonly class SettingsRoutes {
 		$tuning = ( $this->tuning )();
 		$types  = array_values( array_diff( array_keys( $index->types() ), $request['left_out_types'] ) );
 
-		return ( $this->settings )( $index, $tuning )->shown( $tuning->preview( $request['search'], $request['weights'], $request['synonyms'], $types, $request['thorough'] ) );
+		return ( $this->settings )( $index, $tuning )->shown( $tuning->preview( $request['search'], $request['weights'], $request['synonyms'], $types, $request['rules'] ?? $tuning->rules(), $request['thorough'] ) );
 	}
 
 	/**
@@ -173,7 +176,7 @@ final readonly class SettingsRoutes {
 			return new WP_Error( 'ikes_fast_site_search_nothing_found', __( 'Choose at least one kind of content.', 'ikes-fast-site-search' ), array( 'status' => 400 ) );
 		}
 
-		$unusable = $tuning->save( $request['weights'], $request['synonyms'] );
+		$unusable = $tuning->save( $request['weights'], $request['synonyms'], $request['rules'] ?? $tuning->rules() );
 
 		if ( $unusable ) {
 			return new WP_Error(

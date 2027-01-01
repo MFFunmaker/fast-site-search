@@ -34,6 +34,9 @@ final readonly class Tuning {
 	/** @var list<list<string>> Sets of words that mean the same, as the owner wrote them. */
 	public array $synonyms;
 
+	/** @var list<Rule> What visitors don't find. */
+	public array $rules;
+
 	/** @var array<string, float> What fields are worth as long as the owner hasn't changed it. */
 	private array $usual;
 
@@ -42,9 +45,11 @@ final readonly class Tuning {
 	 * @param array<array<string>>     $synonyms Sets of words that mean the same. A word alone in its set means nothing.
 	 * @param array<string, float>     $usual    What the fields are worth that other plugins add, as long as the owner hasn't
 	 *     changed it.
+	 * @param list<Rule>               $rules    What visitors don't find.
 	 */
-	public function __construct( array $weights = array(), array $synonyms = array(), array $usual = array() ) {
+	public function __construct( array $weights = array(), array $synonyms = array(), array $usual = array(), array $rules = array() ) {
 		$this->usual = self::WEIGHTS + array_map( self::normalize_usual( ... ), $usual );
+		$this->rules = $rules;
 		$normalized  = array();
 
 		foreach ( $weights as $field => $weight ) {
@@ -77,9 +82,10 @@ final readonly class Tuning {
 	 *
 	 * @param array<string, float|int> $weights
 	 * @param array<array<string>>     $synonyms
+	 * @param list<Rule>               $rules
 	 */
-	public function with( array $weights, array $synonyms ): self {
-		return new self( $weights + $this->changed_weights, $synonyms, $this->usual );
+	public function with( array $weights, array $synonyms, array $rules ): self {
+		return new self( $weights + $this->changed_weights, $synonyms, $this->usual, $rules );
 	}
 
 	/**

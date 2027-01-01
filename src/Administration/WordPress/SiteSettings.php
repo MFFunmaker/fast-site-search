@@ -42,7 +42,7 @@ final class SiteSettings {
 		$found    = array_column( array_filter( $types, fn ( array $type ) => $type['is_found'] ), 'name' );
 		// Here already, so that the page doesn't start with an empty space.
 		$preview = $status['searchable'] && $search !== ''
-			? $this->shown( $this->tuning->preview( $search, array_column( $fields, 'weight', 'name' ), $synonyms, $found ) )
+			? $this->shown( $this->tuning->preview( $search, array_column( $fields, 'weight', 'name' ), $synonyms, $found, $this->tuning->rules() ) )
 			: null;
 
 		return array(

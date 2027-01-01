@@ -3,12 +3,13 @@
 namespace IkesFastSiteSearch\Searching\WordPress;
 
 use Closure;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use Throwable;
 use WP_Query;
 
 /**
- * Protects members-only posts and respects left-out post types whenever WordPress answers a search itself
+ * Protects members-only posts and leaves out what the owner has left out whenever WordPress answers a search itself
  * (including exact phrases, negated words, comment search feeds, and fallback on index errors).
  */
 final readonly class WordPressFallback {
@@ -16,11 +17,13 @@ final readonly class WordPressFallback {
 	/**
 	 * @param Closure(): ?SiteSearch $site                      The current site's index, if it has one.
 	 * @param Closure(): Database    $database
+	 * @param Closure(): PostsLeftOut $left_out                 What the owner has left out of the current site's search.
 	 * @param Closure(): bool|null   $has_membership_protection Whether membership protection is active on this site.
 	 */
 	public function __construct(
 		private Closure $site,
 		private Closure $database,
+		private Closure $left_out,
 		private ?Closure $has_membership_protection = null,
 	) {}
 
@@ -29,13 +32,14 @@ final readonly class WordPressFallback {
 	 * finding the post, from not finding it when they leave a word out, and from its place in the order. So WordPress only gets
 	 * to see its title.
 	 *
-	 * It also looks at all types of posts, though the owner may have left some out of what visitors can find.
+	 * It also looks at all posts, though the owner or another plugin may have left some out of what visitors can find.
 	 *
 	 * @param array<string, string> $clauses Of a statement that WordPress answers.
+	 * @param WordPressSearch|null  $search  Null when somebody searches for nothing. Then there are no words that could tell something.
 	 *
 	 * @return array<string, string>
 	 */
-	public function apply( array $clauses, WP_Query $query, WordPressSearch $search ): array {
+	public function apply( array $clauses, WP_Query $query, ?WordPressSearch $search ): array {
 		$posts = $GLOBALS['wpdb']->posts;
 		$site  = null;
 
@@ -45,7 +49,7 @@ final readonly class WordPressFallback {
 			$site = null;
 		}
 
-		if ( ! self::can_read_members_only() ) {
+		if ( $search && ! self::can_read_members_only() ) {
 			try {
 				if ( $site !== null ) {
 					$ids = implode( ',', $site->members_only() );
@@ -67,26 +71,50 @@ final readonly class WordPressFallback {
 
 		// WordPress leaves posts with a password out only for visitors who aren't logged in, unless code asks for these posts.
 		// Contributors and Authors (edit_posts only) must not search other users' password-protected posts without elevated rights.
-		if ( is_user_logged_in() && ! self::can_read_members_only() && ! isset( $query->query_vars['has_password'] ) && empty( $query->query_vars['post_password'] ) ) {
+		if ( $search && is_user_logged_in() && ! self::can_read_members_only() && ! isset( $query->query_vars['has_password'] ) && empty( $query->query_vars['post_password'] ) ) {
 			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_password = ''";
 		}
 
-		if ( $site !== null && ! self::is_for_editors() ) {
-			// Media are never in the index, and only found by a query that asks for them.
-			$types = array_diff( $site->left_out_types( $query ), array( 'attachment' ) );
+		$left_out = self::is_for_editors() ? '' : $this->left_out( $query, $site );
 
-			if ( $types ) {
-				$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_type NOT IN ('" . implode( "','", array_map( esc_sql( ... ), $types ) ) . "')";
-			}
+		if ( $left_out !== '' ) {
+			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " )$left_out";
 		}
 
 		return $clauses;
 	}
 
 	/**
+	 * @return string What the statement needs so that it gives none of the posts that nobody should find. Empty when all may be
+	 *     found.
+	 */
+	private function left_out( WP_Query $query, ?SiteSearch $site ): string {
+		$posts      = $GLOBALS['wpdb']->posts;
+		$conditions = '';
+
+		if ( $site !== null ) {
+			// Media are never in the index, and only found by a query that asks for them.
+			$types      = array_diff( $site->left_out_types( $query ), array( 'attachment' ) );
+			$conditions = $types ? " AND $posts.post_type NOT IN ('" . implode( "','", array_map( esc_sql( ... ), $types ) ) . "')" : '';
+		}
+
+		try {
+			$kept_out    = $site?->kept_out();
+			$conditions .= $kept_out === null ? '' : " AND $posts.ID NOT IN ( $kept_out )";
+			$by_owner    = ( $this->left_out )()->condition();
+			// It is only long for a category with thousands of others below it. Some hosts would throw the whole search away.
+			$conditions .= ( $this->database )()->accepts( $by_owner ) ? $by_owner : '';
+		} catch ( Throwable $error ) {
+			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+		}
+
+		return $conditions;
+	}
+
+	/**
 	 * Masks members-only post bodies when WordPress builds the WHERE clause of a search's comment feed.
 	 */
-	public function limit_comments( mixed $where, WP_Query $query, WordPressSearch $search ): mixed {
+	public function limit_comments( mixed $where, WP_Query $query, ?WordPressSearch $search ): mixed {
 		if ( ! is_string( $where ) || $query->is_singular ) {
 			return $where;
 		}

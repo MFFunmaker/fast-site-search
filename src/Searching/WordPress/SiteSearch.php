@@ -92,6 +92,13 @@ final readonly class SiteSearch {
 		return $this->index->members_only();
 	}
 
+	/**
+	 * @return string|null A SELECT of the posts that another plugin keeps out of the index, or null when there are none.
+	 */
+	public function kept_out(): ?string {
+		return $this->index->kept_out();
+	}
+
 	public function is_members_only( int $post_id ): bool {
 		return $this->index->is_members_only( $post_id );
 	}
