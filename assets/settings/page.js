@@ -22,6 +22,7 @@
 	/* The parts. They only talk to one another through here. */
 
 	let preview = null;
+	const tabs = app.tabs();
 	const form = find( '[data-settings]' );
 	const typesList = find( '[data-types]' );
 	const typeInputs = () => [ ...typesList.querySelectorAll( 'input' ) ];
@@ -114,8 +115,13 @@
 		reveal( find( '[data-types-error]' ), '' );
 	};
 
+	/** Where each of the settings is on the page. */
+	const places = { weights: '[data-fields]', meta_keys: '[data-fields]', synonyms: '[data-synonyms]', left_out_types: '[data-types]' };
+
 	const goTo = ( place ) => {
 		if ( past[ place ] ) {
+			// Nobody should undo something without seeing it.
+			tabs.open( find( places[ Object.keys( places ).find( ( name ) => ! isSame( past[ place ][ name ], past[ at ][ name ] ) ) ] ) );
 			at = place;
 			recorded = 0;
 			write( past[ at ] );
@@ -199,10 +205,10 @@
 		}
 	};
 
-	/** The bar goes away, and the keyboard shouldn't be left with nothing. */
+	/** The bar goes away, and the keyboard shouldn't be left with nothing. What was used last can be on another tab by now. */
 	const leaveBar = () => {
 		if ( bar.contains( document.activeElement ) ) {
-			( lastControl?.isConnected ? lastControl : find( 'input', form ) ).focus( { preventScroll: true } );
+			( lastControl?.getClientRects().length ? lastControl : find( '[data-tab][aria-current]' ) ).focus( { preventScroll: true } );
 		}
 	};
 
@@ -225,6 +231,13 @@
 		preview.update();
 	};
 
+	const goToWrong = ( control ) => {
+		if ( control ) {
+			tabs.open( control );
+			control.focus();
+		}
+	};
+
 	const save = async () => {
 		if ( mode === 'saving' ) {
 			return;
@@ -234,7 +247,7 @@
 
 		if ( ! isChanged() ) {
 			if ( words.isTyping() ) {
-				words.check()?.focus();
+				goToWrong( words.check() );
 			}
 
 			return;
@@ -243,7 +256,7 @@
 		const wrong = [ fields.check(), words.check(), checkTypes() ].find( Boolean );
 
 		if ( wrong ) {
-			wrong.focus();
+			goToWrong( wrong );
 			return;
 		}
 
@@ -281,7 +294,7 @@
 			}
 
 			if ( error.data?.words ) {
-				words.check( error.data.words )?.focus();
+				goToWrong( words.check( error.data.words ) );
 			}
 		}
 	};

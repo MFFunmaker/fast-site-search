@@ -3,7 +3,9 @@
  * The settings page, as SettingsPage shows it.
  *
  * @package IkesFastSiteSearch
- * @var array<string, mixed> $settings From SiteSettings::all().
+ * @var array<string, mixed>  $settings From SiteSettings::all().
+ * @var array<string, string> $tabs     The name and the label of each tab.
+ * @var string                $tab      The one that is shown.
  */
 
 namespace IkesFastSiteSearch\Administration\WordPress;
@@ -11,6 +13,13 @@ namespace IkesFastSiteSearch\Administration\WordPress;
 defined( 'ABSPATH' ) || exit;
 
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- SettingsPage::show() includes this file, so nothing here is global.
+
+/**
+ * Which tab a section is on. Those of the other tabs are on the page too, so what isn't saved yet stays when somebody goes there.
+ */
+$on = static function ( string $name ) use ( $tab ): void {
+	printf( 'data-on="%s"%s', esc_attr( $name ), $name === $tab ? '' : ' hidden' );
+};
 
 /**
  * One field with its slider. An empty one is the template for custom fields that are added on the page.
@@ -74,6 +83,11 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 		<progress class="fss-progress" data-progress hidden aria-label="<?php esc_attr_e( 'The new index', 'ikes-fast-site-search' ); ?>"></progress>
 	</div>
 	<hr class="wp-header-end">
+	<nav class="fss-tabs" data-tabs aria-label="<?php esc_attr_e( "Ike's Fast Site Search", 'ikes-fast-site-search' ); ?>">
+		<?php foreach ( $tabs as $name => $label ) : ?>
+			<a href="<?php echo esc_url( self::address( $name ) ); ?>" data-tab="<?php echo esc_attr( $name ); ?>" data-label="<?php echo esc_attr( $label ); ?>"<?php echo $name === $tab ? ' aria-current="page"' : ''; ?>><?php echo esc_html( $label ); ?></a>
+		<?php endforeach; ?>
+	</nav>
 	<details class="fss-failures" data-failures hidden>
 		<summary></summary>
 		<ul></ul>
@@ -86,7 +100,7 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 
 	<div class="fss-columns">
 		<form class="fss-settings" data-settings novalidate autocomplete="off">
-			<section aria-labelledby="fss-fields">
+			<section aria-labelledby="fss-fields" <?php $on( 'ranking' ); ?>>
 				<div class="fss-title">
 					<h2 id="fss-fields"><?php esc_html_e( 'What counts most', 'ikes-fast-site-search' ); ?></h2>
 					<button type="button" class="fss-quiet" data-usual-weights hidden><?php esc_html_e( 'Reset to defaults', 'ikes-fast-site-search' ); ?></button>
@@ -117,7 +131,7 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 				</div>
 			</section>
 
-			<section aria-labelledby="fss-synonyms">
+			<section aria-labelledby="fss-synonyms" <?php $on( 'ranking' ); ?>>
 				<h2 id="fss-synonyms"><?php esc_html_e( 'Synonyms', 'ikes-fast-site-search' ); ?></h2>
 				<p><?php esc_html_e( 'With “sofa” and “couch” on one line, whoever types one of them finds both.', 'ikes-fast-site-search' ); ?></p>
 				<ul class="fss-synonyms" data-synonyms><?php array_map( $show_words, $settings['synonyms'] ); ?></ul>
@@ -126,7 +140,7 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 				<p class="screen-reader-text" id="fss-words-help"><?php esc_html_e( 'Type a comma after each word. The arrow keys go back to the words before. There, Enter changes a word and Delete removes it.', 'ikes-fast-site-search' ); ?></p>
 			</section>
 
-			<section aria-labelledby="fss-types">
+			<section aria-labelledby="fss-types" <?php $on( 'content' ); ?>>
 				<h2 id="fss-types"><?php esc_html_e( 'What visitors can find', 'ikes-fast-site-search' ); ?></h2>
 				<?php if ( $settings['has_other_contents'] ) : ?>
 					<p class="fss-note"><?php esc_html_e( 'Your theme or another plugin decides this too, so less or more may be found.', 'ikes-fast-site-search' ); ?></p>
