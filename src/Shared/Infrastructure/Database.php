@@ -341,7 +341,7 @@ final class Database {
 	 */
 	private function insert_native( string $into, array $args, string $row, array $placeholders, bool $has_binary, iterable $rows, string $after ): void {
 		// What is read is asked for again, but a statement that writes may have been done.
-		if ( $this->transaction === null && microtime( true ) - self::$last_used > self::IDLE ) {
+		if ( $this->transaction === null && hrtime( true ) / 1e9 - self::$last_used > self::IDLE ) {
 			$this->value( 'SELECT 1' );
 		}
 
@@ -518,7 +518,7 @@ final class Database {
 
 			$flush( false );
 		} finally {
-			self::$last_used = microtime( true );
+			self::$last_used = hrtime( true ) / 1e9;
 
 			foreach ( $stmts as $stmt ) {
 				$stmt->close();
@@ -555,7 +555,7 @@ final class Database {
 			$this->fail_native( $mysqli instanceof mysqli ? $mysqli->error : '' );
 		}
 
-		self::$last_used = microtime( true );
+		self::$last_used = hrtime( true ) / 1e9;
 		$rows            = array();
 
 		if ( $result instanceof mysqli_result ) {

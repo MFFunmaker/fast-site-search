@@ -89,7 +89,7 @@ final class IndexChanges {
 	private function index( array $changes, bool $takes_parts ): void {
 		$entries = array();
 		$size    = 0;
-		$start   = microtime( true );
+		$start   = hrtime( true ) / 1e9;
 
 		foreach ( $this->documents->read( array_keys( $changes ), $this->only_open ) as $document ) {
 			if ( ! $document->is_complete ) {
@@ -107,12 +107,12 @@ final class IndexChanges {
 			$entries[ $entry->post_id ] = $entry;
 			$size                      += $entry->size();
 
-			if ( $size >= self::MOST_TERMS || microtime( true ) - $start >= self::MOST_SECONDS ) {
+			if ( $size >= self::MOST_TERMS || hrtime( true ) / 1e9 - $start >= self::MOST_SECONDS ) {
 				$this->index->apply( array_intersect_key( $changes, $entries ), array_values( $entries ) );
 				$changes = array_diff_key( $changes, $entries );
 				$entries = array();
 				$size    = 0;
-				$start   = microtime( true );
+				$start   = hrtime( true ) / 1e9;
 			}
 		}
 

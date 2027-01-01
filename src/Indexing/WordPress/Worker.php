@@ -186,10 +186,10 @@ final readonly class Worker {
 					return;
 				}
 
-				$end = microtime( true ) + self::AFTER_RESPONSE;
+				$end = hrtime( true ) / 1e9 + self::AFTER_RESPONSE;
 
 				foreach ( array_chunk( $post_ids, 50 ) as $chunk ) {
-					if ( microtime( true ) >= $end ) {
+					if ( hrtime( true ) / 1e9 >= $end ) {
 						$this->continue_later();
 						return;
 					}
@@ -216,15 +216,15 @@ final readonly class Worker {
 			function () use ( $report ): void {
 				$wanted  = ( $this->wanted )();
 				$lock    = ( $this->lock )();
-				$renewed = microtime( true );
+				$renewed = hrtime( true ) / 1e9;
 
 				( $this->rebuild_index )()( $wanted );
 				( $this->keep_index )()(
 					$wanted,
 					function () use ( $report, $lock, &$renewed ): bool {
-						if ( microtime( true ) - $renewed >= 60 ) {
+						if ( hrtime( true ) / 1e9 - $renewed >= 60 ) {
 							$lock->renew();
-							$renewed = microtime( true );
+							$renewed = hrtime( true ) / 1e9;
 						}
 
 						$this->free_memory();
@@ -357,15 +357,15 @@ final readonly class Worker {
 	 * @return Closure(): bool Whether there still is time. It is asked after each step.
 	 */
 	private function for_some_time( float $seconds = self::AT_ONCE ): Closure {
-		// Servers often stop PHP after 30 seconds.
+		// Servers often stop PHP after 30 seconds. This clock goes on evenly, also when somebody sets the other one.
 		$limit  = (int) ini_get( 'max_execution_time' );
-		$end    = microtime( true ) + ( $limit > 0 ? min( $seconds, $limit / 2 ) : $seconds );
+		$end    = hrtime( true ) / 1e9 + ( $limit > 0 ? min( $seconds, $limit / 2 ) : $seconds );
 		$memory = self::most_memory();
 
 		return function () use ( $end, $memory ): bool {
 			$this->free_memory();
 
-			return microtime( true ) < $end && memory_get_usage() < $memory;
+			return hrtime( true ) / 1e9 < $end && memory_get_usage() < $memory;
 		};
 	}
 

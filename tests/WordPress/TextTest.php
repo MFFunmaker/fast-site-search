@@ -46,11 +46,11 @@ it( 'reads very long texts', function () {
 
 it( 'takes twice as long for twice the text, whatever is in it', function ( string $again, string $end ) {
 	$text  = new PostText( array( 'gallery' ) );
-	$start = microtime( true );
+	$start = hrtime( true ) / 1e9;
 	$text->of( str_repeat( $again, 100_000 ) . $end );
 
 	// Otherwise it takes minutes.
-	expect( microtime( true ) - $start )->toBeLessThan( 2 );
+	expect( hrtime( true ) / 1e9 - $start )->toBeLessThan( 2 );
 } )->with( array(
 	'shortcodes that end in quotes only' => array( '[gallery ', '" ] "' ),
 	'tags that end in quotes only'       => array( '<a ', '" > "' ),

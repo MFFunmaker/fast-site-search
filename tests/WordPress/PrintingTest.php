@@ -613,7 +613,7 @@ describe( 'a shortcode that ends PHP', function () {
 	function another_process( string $shortcode, string $first = '', string $before = '' ): bool {
 		$code = $before . '$_SERVER["HTTP_HOST"] = "example.test"; define( "DISABLE_WP_CRON", true ); require getenv( "WP_TESTS_PATH" ) . "/wp-load.php";' . $first
 			. "add_shortcode( 'opening_hours', fn () => 'Monday until noon' ); add_shortcode( 'bad', function ( \$attributes ) { $shortcode } );"
-			. 'foreach ( array_merge( ...array_column( wp_get_ready_cron_jobs(), "ikes_fast_site_search_find" ) ) as $event ) { wp_clear_scheduled_hook( "ikes_fast_site_search_find", $event["args"] ); do_action_ref_array( "ikes_fast_site_search_find", $event["args"] ); }'
+			. 'foreach ( array_merge( ...array_column( _get_cron_array(), "ikes_fast_site_search_find" ) ) as $event ) { wp_clear_scheduled_hook( "ikes_fast_site_search_find", $event["args"] ); do_action_ref_array( "ikes_fast_site_search_find", $event["args"] ); }'
 			. 'wp_clear_scheduled_hook( "ikes_fast_site_search_work" ); do_action( "ikes_fast_site_search_work" ); echo "The end";';
 
 		// Without a limit, a shortcode that wants too much would get all the memory of this computer.

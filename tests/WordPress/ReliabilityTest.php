@@ -206,9 +206,9 @@ it( 'waits while another process is indexing', function () {
 	$other = index_lock( new Database( another_connection() ) );
 	expect( $other->acquire() )->toBeTrue();
 
-	$start = microtime( true );
+	$start = hrtime( true ) / 1e9;
 	$id    = a_post( 'Walnut cabinet' );
-	expect( microtime( true ) - $start )->toBeLessThan( 1 )
+	expect( hrtime( true ) / 1e9 - $start )->toBeLessThan( 1 )
 		->and( found( 'walnut' ) )->toBe( array() )
 		->and( index()->waiting )->toBe( 1 )
 		// The other one needs time, so there is no use in trying again at once.

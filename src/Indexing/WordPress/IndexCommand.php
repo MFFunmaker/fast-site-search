@@ -32,16 +32,16 @@ final readonly class IndexCommand {
 			WP_CLI::error( __( 'Run this command without --user. The index has what visitors see who are not logged in.', 'ikes-fast-site-search' ) );
 		}
 
-		$start = microtime( true );
+		$start = hrtime( true ) / 1e9;
 		$shown = $start;
 
 		$is_alone = $this->worker->rebuild(
 			function () use ( &$shown ): void {
-				if ( microtime( true ) - $shown < 5 ) {
+				if ( hrtime( true ) / 1e9 - $shown < 5 ) {
 					return;
 				}
 
-				$shown = microtime( true );
+				$shown = hrtime( true ) / 1e9;
 				$index = ( $this->describe_index )()();
 				/* translators: 1: number of posts, 2: number of posts */
 				WP_CLI::log( sprintf( __( 'Read %1$s of about %2$s posts', 'ikes-fast-site-search' ), number_format_i18n( $index->posts_read ), number_format_i18n( $index->posts_expected ) ) );
@@ -64,7 +64,7 @@ final readonly class IndexCommand {
 		}
 
 		/* translators: 1: number of posts, 2: number of seconds */
-		WP_CLI::success( sprintf( __( 'Indexed %1$s posts in %2$s seconds.', 'ikes-fast-site-search' ), number_format_i18n( $index->posts ), number_format_i18n( microtime( true ) - $start, 1 ) ) );
+		WP_CLI::success( sprintf( __( 'Indexed %1$s posts in %2$s seconds.', 'ikes-fast-site-search' ), number_format_i18n( $index->posts ), number_format_i18n( hrtime( true ) / 1e9 - $start, 1 ) ) );
 	}
 
 	/**
