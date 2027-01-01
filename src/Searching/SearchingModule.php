@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Searching;
 
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use IkesFastSiteSearch\Indexing\IndexingModule;
 use IkesFastSiteSearch\Language\LanguageModule;
 use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
@@ -78,7 +79,7 @@ final class SearchingModule {
 			return $this->cached_site[3];
 		}
 
-		$site = new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine( $this->tunings()->current() ) );
+		$site = new SiteSearch( $index, new SearchPosts( $analysis, new IndexDictionary( $index ), new IndexOccurrences( $index ) ), $analysis, new SiteEngine( $this->tunings()->current(), $this->code_fields() ) );
 
 		if ( ! $has_addon_hook ) {
 			$this->cached_site = array( $index, $saved_tuning, $analysis->signature(), $site );
@@ -89,6 +90,13 @@ final class SearchingModule {
 
 	private function tunings(): OptionTunings {
 		return new OptionTunings( array_column( $this->indexing->added_fields(), 'usual_weight', 'name' ) );
+	}
+
+	/**
+	 * @return list<string> The fields with product numbers.
+	 */
+	private function code_fields(): array {
+		return array( Field::SKU, ...array_map( strval( ... ), array_keys( array_filter( array_column( $this->indexing->added_fields(), 'is_code', 'name' ) ) ) ) );
 	}
 
 	/**
@@ -131,6 +139,7 @@ final class SearchingModule {
 			fn () => $setup()[1],
 			fn () => $setup()[2],
 			fn () => $setup()[3],
+			$this->code_fields(),
 		);
 	}
 

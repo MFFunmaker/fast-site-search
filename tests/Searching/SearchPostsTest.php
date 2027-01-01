@@ -12,8 +12,8 @@ use Tests\Fakes\SomePosts;
 /**
  * An engine with these weights, synonyms and optional words.
  */
-function engine( array $weights = array( 'title' => 5, 'content' => 1 ), array $synonyms = array(), array $optional = array() ): Engine {
-	return new Engine( $weights, Synonyms::of( $synonyms, analysis()->tokenizer, analysis()->stemmer ), $optional );
+function engine( array $weights = array( 'title' => 5, 'content' => 1 ), array $synonyms = array(), array $optional = array(), array $code_fields = array() ): Engine {
+	return new Engine( $weights, Synonyms::of( $synonyms, analysis()->tokenizer, analysis()->stemmer ), $optional, $code_fields );
 }
 
 function ranking( string $search, array $posts, ?Engine $engine = null, ?Eligibility $eligibility = null, Breadth $breadth = Breadth::BEST_FIRST ): ?Ranking {
@@ -74,6 +74,69 @@ it( 'puts the better post first', function ( string $search, array $better, arra
 	'the word itself, not one that starts so'  => array( 'cab', array( 'content' => 'cab' ), array( 'content' => 'cabinet' ) ),
 	'the word in the text, not a longer one in the title' => array( 'oak', array( 'title' => 'wood', 'content' => 'oak' ), array( 'title' => 'oakley', 'content' => 'wood' ) ),
 	'another form, not a longer word'          => array( 'cabinet', array( 'content' => 'cabinets' ), array( 'content' => 'cabinetry' ) ),
+) );
+
+it( 'tells a plain word from a product number', function ( string $search, array $better, array $worse ) {
+	$engine = engine( array( 'title' => 5, 'content' => 1, 'meta:_sku' => 5 ), code_fields: array( 'meta:_sku' ) );
+
+	expect( array_slice( results( $search, array( 1 => $better, 2 => $worse ) + others( 20 ), $engine ), 0, 2 ) )->toBe( array( 1, 2 ) )
+		->and( array_slice( results( $search, array( 1 => $worse, 2 => $better ) + others( 20 ), $engine ), 0, 2 ) )->toBe( array( 2, 1 ) );
+} )->with( array(
+	'a word that is a part of one'         => array(
+		'sleeping bag',
+		array( 'title' => 'Down sleeping bag for cold nights', 'content' => 'Warm.', 'meta:_sku' => 'DWN-201' ),
+		array( 'title' => 'Sleeping pad', 'content' => 'Goes under any sleeping bag.', 'meta:_sku' => 'BAG-104' ),
+	),
+	'a word that a hundred of them have'   => array(
+		'bag',
+		array( 'title' => 'Duffel', 'content' => 'A waterproof bag for boats, and for everything else that should stay dry on a long trip.', 'meta:_sku' => 'DFL-7' ),
+		array( 'title' => 'Pad', 'meta:_sku' => implode( ' ', array_map( fn ( int $i ) => "BAG-104-C$i BAG$i", range( 1, 100 ) ) ) ),
+	),
+	'a size'                               => array(
+		'boots 42',
+		array( 'title' => 'Boots in size 42', 'meta:_sku' => 'BTS-900' ),
+		array( 'title' => 'Boots', 'meta:_sku' => 'BTS-42' ),
+	),
+	'a whole one'                          => array(
+		'BAG-104',
+		array( 'title' => 'Sleeping pad', 'meta:_sku' => 'BAG-104' ),
+		array( 'title' => 'Duffel bag', 'content' => 'It holds 104 litres.', 'meta:_sku' => 'DFL-7' ),
+	),
+	'a whole one without its dash'         => array(
+		'bag104',
+		array( 'title' => 'Sleeping pad', 'meta:_sku' => 'BAG-104' ),
+		array( 'title' => 'Duffel', 'content' => 'Better than the bag104.', 'meta:_sku' => 'DFL-7' ),
+	),
+	'a whole one with many parts'          => array(
+		'BAG-1-RED-XL-UK',
+		array( 'title' => 'Sleeping pad', 'meta:_sku' => 'BAG-1-RED-XL-UK' ),
+		array( 'title' => 'Duffel', 'content' => 'This red bag in size XL is number 1 in the UK.', 'meta:_sku' => 'DFL-7' ),
+	),
+	'a whole one in Japanese'              => array(
+		'茶12',
+		array( 'title' => '湯呑', 'meta:_sku' => '茶12' ),
+		array( 'title' => '急須', 'content' => '茶 12', 'meta:_sku' => 'DFL-7' ),
+	),
+	'a whole one in Arabic digits'         => array(
+		'١٢/٧٠',
+		array( 'title' => 'Sleeping pad', 'meta:_sku' => '١٢/٧٠' ),
+		array( 'title' => 'Duffel', 'content' => '١٢ ٧٠', 'meta:_sku' => 'DFL-7' ),
+	),
+	'the number in one'                    => array(
+		'104',
+		array( 'title' => 'Sleeping pad', 'meta:_sku' => 'BAG-104' ),
+		array( 'title' => 'Duffel', 'content' => '104 litres', 'meta:_sku' => 'DFL-7' ),
+	),
+	'one that is not typed to its end yet' => array(
+		'bag-10',
+		array( 'title' => 'Sleeping pad', 'meta:_sku' => 'BAG-104' ),
+		array( 'title' => 'Duffel bag', 'meta:_sku' => 'DFL-7' ),
+	),
+	'a whole one that has no digits'       => array(
+		'woo-hoodie',
+		array( 'title' => 'Sweater', 'meta:_sku' => 'woo-hoodie' ),
+		array( 'title' => 'Hoodie', 'meta:_sku' => 'woo-hoodie-logo' ),
+	),
 ) );
 
 it( 'puts the rarer of two words first', function () {

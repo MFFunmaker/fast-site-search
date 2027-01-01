@@ -16,11 +16,12 @@ final readonly class Findings {
 	 * its best reading, and in a reading the nearest term that a searched field has decides how near it is.
 	 *
 	 * @param list<int> $post_ids Some of the posts in the ranking.
+	 * @param Engine    $engine   With any weights.
 	 *
 	 * @return array<int, array<int, array<int, array<string, array<string, float>>>>> By post, clause, reading, closeness
 	 *     of the terms and field: how much of them there is. Also in fields that are worth nothing now.
 	 */
-	public function evidence( Ranking $ranking, array $post_ids ): array {
+	public function evidence( Ranking $ranking, array $post_ids, Engine $engine ): array {
 		if ( ! $post_ids || ! $ranking->clauses ) {
 			return array_fill_keys( $post_ids, array() );
 		}
@@ -34,6 +35,8 @@ final readonly class Findings {
 				$weights = $reading->weights();
 
 				foreach ( $this->occurrences->of( array_map( strval( ... ), array_keys( $weights ) ), $evidence ) as $term => [ $post_id, $steps, $numbers, $codes ] ) {
+					$is_plain = $reading->is_plain_word( (string) $term );
+
 					foreach ( $steps as $i => $step ) {
 						$post_id += $step;
 
@@ -50,7 +53,7 @@ final readonly class Findings {
 
 						[ $field, $worth ] = $amounts[ $code ];
 						$amount            = &$evidence[ $post_id ][ $c ][ $r ][ (string) $weights[ $term ] ][ $field ];
-						$amount            = ( $amount ?? 0 ) + $worth;
+						$amount            = ( $amount ?? 0 ) + $worth * ( $is_plain ? $engine->share_of_plain_word( $field ) : 1 );
 						unset( $amount );
 					}
 				}

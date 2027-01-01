@@ -24,18 +24,18 @@ function judged_searches(): array {
 	$posts = array();
 
 	for ( $id = 1; $id <= 70; $id++ ) {
-		$posts[ $id ] = array( 'title' => $some( 4 ), 'content' => $some( 40 ), 'excerpt' => mt_rand( 0, 2 ) ? '' : $some( 8 ), 'taxonomy:category' => $some( 2 ), 'type' => mt_rand( 0, 3 ) ? 'post' : 'page' );
+		$posts[ $id ] = array( 'title' => $some( 4 ), 'content' => $some( 40 ), 'excerpt' => mt_rand( 0, 2 ) ? '' : $some( 8 ), 'taxonomy:category' => $some( 2 ), 'meta:_sku' => mt_rand( 0, 1 ) ? '' : strtoupper( $words[ mt_rand( 0, 14 ) ] ) . '-' . mt_rand( 100, 110 ), 'type' => mt_rand( 0, 3 ) ? 'post' : 'page' );
 	}
 
-	$usual   = array( 'title' => 5, 'content' => 1, 'excerpt' => 0, 'taxonomy:category' => 3 );
+	$usual   = array( 'title' => 5, 'content' => 1, 'excerpt' => 0, 'taxonomy:category' => 3, 'meta:_sku' => 5 );
 	$library = new SmallLibrary( $posts, analysis() );
 	$search  = new SearchPosts( analysis(), $library, $library );
 	$preview = new PreviewSearch( $search, new FindContenders( $search ), $library );
 	$all     = new PostsOfTypes( array( 'post', 'page' ) );
-	$engine  = fn ( array $weights ) => engine( $weights, array( 'sofa' => array( 'couch' ), 'couch' => array( 'sofa' ) ), array( 'and' ) );
+	$engine  = fn ( array $weights ) => engine( $weights, array( 'sofa' => array( 'couch' ), 'couch' => array( 'sofa' ) ), array( 'and' ), array( 'meta:_sku' ) );
 	$cases   = array();
 
-	foreach ( array( 'oak', 'sofa', 'oak cabinet', 'walnut table and chair', 'walnot lamp', 'pin', 'wi-fi table' ) as $typed ) {
+	foreach ( array( 'oak', 'sofa', 'oak cabinet', 'walnut table and chair', 'walnot lamp', 'pin', 'wi-fi table', 'lamp-10', 'oak 105' ) as $typed ) {
 		$found = $preview( $typed, $engine( $usual ), $engine( $usual ), $all, $all, 8, array_keys( $usual ) );
 		$tries = array();
 
@@ -43,6 +43,12 @@ function judged_searches(): array {
 			// Mostly one slider away, and sometimes all of them somewhere else.
 			$weights = $i < 10 ? array( array_rand( $usual ) => $i < 3 ? 0 : mt_rand( 0, 10 ) ) + $usual : array_map( fn () => mt_rand( 0, 10 ), $usual );
 			$types   = $i % 5 === 4 ? array( 'post' ) : array( 'post', 'page' );
+
+			// Without product numbers nothing has such a number, so the server reads the search in another way, and the page asks it.
+			if ( preg_match( '/\d/', $typed ) ) {
+				$weights['meta:_sku'] = max( 1, $weights['meta:_sku'] );
+			}
+
 			$tries[] = array(
 				'weights'  => $weights,
 				'left_out' => array_values( array_diff( array( 'post', 'page' ), $types ) ),

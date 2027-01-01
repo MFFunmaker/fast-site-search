@@ -30,6 +30,7 @@ final readonly class SiteTuning implements SearchTuning {
 	 * @param Closure(): ?PreviewSearch $preview_search Gives null as long as the site has no index.
 	 * @param Closure(): ?CountPosts    $count_posts    The same.
 	 * @param Closure(): list<string>   $types          The post types that visitors can find now.
+	 * @param list<string>              $code_fields    Those with product numbers.
 	 */
 	public function __construct(
 		private Tunings $tunings,
@@ -38,6 +39,7 @@ final readonly class SiteTuning implements SearchTuning {
 		private Closure $preview_search,
 		private Closure $count_posts,
 		private Closure $types,
+		private array $code_fields,
 	) {}
 
 	public function weights( array $fields ): array {
@@ -74,8 +76,8 @@ final readonly class SiteTuning implements SearchTuning {
 
 		$analysis = ( $this->analysis )();
 		$current  = $this->tunings->current();
-		$tried    = ( new SiteEngine( $current->with( $weights, $synonyms ) ) )->for( $query, $analysis );
-		$live     = ( new SiteEngine( $current ) )->for( $query, $analysis );
+		$tried    = ( new SiteEngine( $current->with( $weights, $synonyms ), $this->code_fields ) )->for( $query, $analysis );
+		$live     = ( new SiteEngine( $current, $this->code_fields ) )->for( $query, $analysis );
 
 		return $preview_search( $search, $tried, $live, new PostsOfTypes( $types ), new PostsOfTypes( ( $this->types )() ), self::PREVIEWED, $is_thorough ? array_map( strval( ... ), array_keys( $weights ) ) : null );
 	}

@@ -474,6 +474,21 @@ content is not counted twice at full value. What was changed because it measured
 | First version | .294 | .635 | .187 | .545 |
 | A title worth 5 and less preference for short ones, terms marked down for being less near after saturation, 20 words, all words only if 30 posts have them, unknown words ignored | .310 | .702 | .264 | .598 |
 
+In a product number a plain word says little. "BAG-104" may be a sleeping pad, and with the weight of a SKU its "bag" put the
+pad before all sleeping bags. So what was typed decides what the number is worth:
+
+| Typed | In a field with product numbers |
+|---|---|
+| Three characters or more with a digit: "bag104", "BAG-104", "104", "bag-1", and all parts of "BAG-1-RED-XL-UK" | the whole weight |
+| Exactly all of a number without digits, with its dashes: "woo-hoodie" | the whole weight |
+| Any other word: "bag", "42" | next to nothing (1/4096), so the product is found, but after those that have the word elsewhere |
+
+It is that little because numbers add up: a product with a hundred variations has "bag" a hundred times, and a hundred words that
+begin with it.
+
+The index needs nothing for that. `Reading` knows what was typed, and `Engine` which fields have product numbers: `meta:_sku`, and
+those that an add-on announces with `is_code`.
+
 Measured and not used:
 
 - **Porter's second stemmer** ranks .001 to .009 worse than his first, which is within chance.

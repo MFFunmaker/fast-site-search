@@ -16,8 +16,12 @@ final class SiteEngine {
 	/** @var array<string, Engine> Memoized unfiltered Engine keyed by analysis signature. */
 	private array $default_engines = array();
 
+	/**
+	 * @param list<string> $code_fields Those with product numbers.
+	 */
 	public function __construct(
 		private readonly Tuning $tuning,
+		private readonly array $code_fields,
 	) {}
 
 	public function for( WP_Query $query, Analysis $analysis ): Engine {
@@ -51,7 +55,7 @@ final class SiteEngine {
 		$synonyms = (array) apply_filters( 'ikes_fast_site_search_synonyms', $this->tuning->others(), $query );
 		$synonyms = array_map( fn ( mixed $others ) => array_filter( (array) $others, is_string( ... ) ), $synonyms );
 
-		$engine = new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ) );
+		$engine = new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ), $this->code_fields );
 
 		if ( $is_unfiltered ) {
 			$this->default_engines[ $sig ] = $engine;

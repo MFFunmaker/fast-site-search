@@ -170,6 +170,18 @@ it( 'finds in a shop what it has there', function () {
 		->and( found( 'red dress' )[0] )->toBe( $dress );
 } );
 
+it( 'puts what has a word in its name before what has it only in its product number', function () {
+	$product = fn ( string $name, string $text, string $sku ) => a_post( $name, $text, array( 'meta_input' => array( '_sku' => $sku ) ) );
+	$bag     = $product( 'Down sleeping bag for cold nights', 'Warm.', 'DWN-201' );
+	$pad     = $product( 'Sleeping pad', 'Goes under any sleeping bag.', 'BAG-104' );
+	$mat     = $product( 'Foam mat', 'For those who have no sleeping bag.', 'BAG-105' );
+
+	expect( found( 'sleeping bag' )[0] )->toBe( $bag )
+		->and( found( 'bag' )[0] )->toBe( $bag )
+		->and( found( 'BAG-104' )[0] )->toBe( $pad )
+		->and( found( 'bag105' )[0] )->toBe( $mat );
+} );
+
 it( 'keeps an answer in a persistent cache until something changes', function () {
 	$oak  = a_post( 'Oak cabinet' );
 	$pine = a_post( 'Pine cabinet' );

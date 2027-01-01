@@ -197,7 +197,7 @@ it( 'combines metadata into one query, point-seeks sparse candidates, binary-sea
 	expect( $ranking->total() )->toBe( $ref_ranking->total() )
 		->and( $ranking->best( 0, 10 ) )->toBe( $ref_ranking->best( 0, 10 ) );
 
-	$evidence = ( new Findings( new IndexOccurrences( $full_reader ) ) )->evidence( $ranking, array( 5, 1195 ) );
+	$evidence = ( new Findings( new IndexOccurrences( $full_reader ) ) )->evidence( $ranking, array( 5, 1195 ), $engine );
 	expect( array_keys( $evidence[5][0][0]['1'] ) )->toBe( array( 'title' ) )
 		->and( array_keys( $evidence[5][1][0]['1'] ) )->toBe( array( 'title', 'content' ) );
 
