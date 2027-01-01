@@ -273,6 +273,7 @@ final class ChangeWatcher {
 			try {
 				$noted_next = false;
 				$matched    = ( $this->notes )()->posts( array_keys( $post_ids ), null, $noted_next );
+				Cache::forget_posts( $matched );
 
 				if ( $is_elsewhere ) {
 					if ( $matched || $noted_next ) {

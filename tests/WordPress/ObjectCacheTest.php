@@ -116,6 +116,23 @@ it( 'keeps nothing right after a change when a copy of the database may be behin
 	}
 } );
 
+it( 'shows the new title also when somebody has read the post right before it was saved', function () {
+	$id  = a_post( 'Oak bench' );
+	$was = wp_using_ext_object_cache( true );
+	get_post( $id );
+	$read = clone wp_cache_get( $id, 'posts' );
+
+	try {
+		wp_update_post( array( 'ID' => $id, 'post_title' => 'Walnut bench' ) );
+		wp_cache_set( $id, $read, 'posts' );
+		end_request();
+
+		expect( array_column( ( new WP_Query( array( 's' => 'walnut' ) ) )->posts, 'post_title' ) )->toBe( array( 'Walnut bench' ) );
+	} finally {
+		wp_using_ext_object_cache( (bool) $was );
+	}
+} );
+
 it( 'leaves the text of a post that is in the cache alone', function () {
 	$id = a_post( 'Oak bench' );
 	get_post( $id );

@@ -411,6 +411,10 @@ statement took minutes. So a test reads the database's plan.
   in the same transaction. A search reads it first, together with the fields and the kinds of posts, and a kept page counts only
   with the same number. The state of the index itself is an option, and WordPress may have an old one in its cache. A search that
   meets an index that is gone asks the database, and so does everybody who writes to the index.
+- **A post that was saved is taken out of an object cache twice.** WordPress does it while it saves the post. But each query puts its
+  posts back at its end, so one that began a moment before brings the old title back, and it stays until the next change. So the
+  plugin does it once more at the end of the request. With 170 searches a second for a post that is saved again and again, 2 % of the
+  edits left an old title in Redis before, and 0 to .5 % do now. With WordPress alone it is .6 to 1.8 %.
 - **Words and postings are not kept in an object cache.** With Redis, a search was not quicker when they were there (2.8 ms and 2.6
   for a rare word, 4.0 and 4.2 for a usual one), and the first search for a word took twice as long, because it had to put them
   there. InnoDB has them in memory as well.

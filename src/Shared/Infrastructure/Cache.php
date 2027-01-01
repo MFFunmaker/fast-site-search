@@ -74,6 +74,18 @@ final readonly class Cache {
 		return (string) wp_cache_get_last_changed( self::GROUP );
 	}
 
+	/**
+	 * Takes posts out of an object cache once more, at the end of the request that has changed them. WordPress does that when it
+	 * saves one. But somebody who has read it right before puts the old text into the cache right after, and there it stays.
+	 *
+	 * @param list<int> $post_ids
+	 */
+	public static function forget_posts( array $post_ids ): void {
+		if ( $post_ids && self::using_external() ) {
+			wp_cache_delete_multiple( $post_ids, 'posts' );
+		}
+	}
+
 	/** Changes with every term that a post gets or loses, but also whenever WordPress saves any post, even a draft. */
 	public static function terms_version(): string {
 		return function_exists( 'wp_cache_get_last_changed' ) ? (string) wp_cache_get_last_changed( 'terms' ) : '';
