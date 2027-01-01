@@ -149,7 +149,7 @@ A plugin may add its shortcodes only while a page is shown. Then the index has t
 
 Tick "Leave this out of the search" where you edit it. It is near the date and the status, and in quick edit too. To leave out many at once, choose "Bulk edit" in the list of posts or pages, or make a rule under Settings > Fast Site Search > Content. Both work right away. A rule also counts for what you add later.
 
-Visitors don't find these in any search that WordPress or this plugin answers. Whoever may edit posts still finds them in the admin. But this only takes them out of the search. Anybody who has the address can still read them, so it's not a way to keep something secret.
+Visitors don't find these in any search that WordPress or this plugin answers. Whoever may edit posts still finds them in the admin, and with an app that manages the site. But this only takes them out of the search. Anybody who has the address can still read them, so it's not a way to keep something secret.
 
 = Can a search give away what only members may read? =
 

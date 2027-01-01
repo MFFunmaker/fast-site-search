@@ -440,6 +440,12 @@ single posts. Visitors don't find these in any search. Whoever may edit posts st
   `ikes_fast_site_search_post_ids` leaves out. Before, a quoted phrase, an -excluded word or the feed of a search found those.
 - **Who searches for nothing doesn't see it either.** Then WordPress shows everything on its page of results. A list that only hands
   over what was typed is no search as long as that is nothing, so it stays as it is, such as the posts of the REST API.
+- **A plugin can want all of its posts.** With `ikes_fast_site_search_answers` it has WordPress answer, as the add-on for WooCommerce
+  does for apps that manage a shop, and for blocks with products that an owner has chosen by a keyword. Then the posts that plugins
+  leave out of the index are found. What the owner has left out still isn't, except by who may edit posts and asks with an app.
+- **An app that manages the site finds everything,** as the admin does, for one word and for a phrase alike. WordPress answers it. It is
+  known by naming no page that it asks from. Browsers name one, so on a page of the site everybody finds the same. Only where a
+  site tells browsers to name no page, who works on it also finds there what is left out, in results while somebody types.
 - **A rule about a category that was deleted leaves nothing out,** and its line on the settings page says that it is gone.
 - **Single posts have a custom field,** `_ikes_fast_site_search_left_out`. So it goes where the post goes, in an export too, and
   there is no list to keep. Asking for all of them takes .1 ms.
@@ -462,9 +468,13 @@ is kept until a post or a category changes. Saving rules takes 20 ms, and counti
 
 It can't help in these cases:
 
+- To WordPress, a block that lists posts by a keyword is a search as well. So what is left out is missing there, though the editor
+  shows it.
 - While there is no index, nobody can tell which posts `ikes_fast_site_search_post_ids` leaves out. Rules and single posts are left out
   then too.
 - `get_posts()` turns all filters off unless it is told not to, so a live search that uses it finds everything.
+- WooCommerce's Store API looks through names and SKUs by itself, without a search of WordPress. So it finds everything, unless the
+  add-on for WooCommerce answers it.
 - Some hosts throw long statements away. If a rule is about a category with thousands of others below it, WordPress's own statement
   would get too long there, and goes without the rules. Then a quoted phrase finds these posts. The index still leaves them out.
 
@@ -495,7 +505,7 @@ results are the same posts, except:
   result, count or correction can give away what is in them. Where WordPress has to answer, somebody who is logged in doesn't find
   posts with a password either.
 - What the owner has left out is not found, and neither are posts that filters leave out of the index. That is so when WordPress
-  has to answer, too.
+  has to answer, too, unless a plugin wants it to.
 - Post types that the owner leaves out are not found unless a query names them, not even when WordPress has to answer.
 - Nobody finds a post by a word that only members may read in it, not even a member. WordPress finds it, and so tells everybody
   what is in the text.
@@ -503,7 +513,7 @@ results are the same posts, except:
   synced pattern. With this plugin it is the other way round.
 
 WordPress still answers what the index can't: searches in the admin and from the editor, for drafts or media, for a "quoted
-phrase", with an -excluded word, and for post types that are not indexed.
+phrase", with an -excluded word, for post types that are not indexed, and for an app of somebody who may edit posts.
 
 TablePress goes through all its tables on each search, and adds a condition when a word is in one. With that condition the index
 could not answer, and it has the text of the tables already. So this now happens only for searches that WordPress answers. Before
