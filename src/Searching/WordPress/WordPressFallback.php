@@ -75,7 +75,7 @@ final readonly class WordPressFallback {
 			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_password = ''";
 		}
 
-		$left_out = self::is_for_editors() ? '' : $this->left_out( $query, $site );
+		$left_out = self::is_for_editors() || self::is_for_known_app( $search ) ? '' : $this->left_out( $query, $site, $search );
 
 		if ( $left_out !== '' ) {
 			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " )$left_out";
@@ -88,7 +88,7 @@ final readonly class WordPressFallback {
 	 * @return string What the statement needs so that it gives none of the posts that nobody should find. Empty when all may be
 	 *     found.
 	 */
-	private function left_out( WP_Query $query, ?SiteSearch $site ): string {
+	private function left_out( WP_Query $query, ?SiteSearch $site, ?WordPressSearch $search ): string {
 		$posts      = $GLOBALS['wpdb']->posts;
 		$conditions = '';
 
@@ -99,7 +99,7 @@ final readonly class WordPressFallback {
 		}
 
 		try {
-			$kept_out    = $site?->kept_out();
+			$kept_out    = $search?->is_for_wordpress ? null : $site?->kept_out();
 			$conditions .= $kept_out === null ? '' : " AND $posts.ID NOT IN ( $kept_out )";
 			$by_owner    = ( $this->left_out )()->condition();
 			// It is only long for a category with thousands of others below it. Some hosts would throw the whole search away.
@@ -128,8 +128,9 @@ final readonly class WordPressFallback {
 
 	/**
 	 * Who works on the site also looks for private posts and posts with a password, for example to link to them. Such
-	 * requests come from a page of the admin. Those of visitors come from other pages, though WordPress counts their Ajax
-	 * requests as the admin too.
+	 * requests come from a page of the admin, or from an app that manages the site and names no page. All others come from a
+	 * page of the site, for example for results while somebody types, though WordPress counts Ajax requests as the admin too.
+	 * There who works on the site finds what visitors find.
 	 */
 	public static function is_for_editors(): bool {
 		if ( wp_doing_ajax() || wp_is_serving_rest_request() ) {
@@ -140,7 +141,7 @@ final readonly class WordPressFallback {
 			$referer = (string) wp_get_raw_referer();
 			$admin   = rtrim( admin_url(), '/' );
 
-			if ( $referer === $admin || str_starts_with( $referer, "$admin/" ) ) {
+			if ( $referer === '' || $referer === $admin || str_starts_with( $referer, "$admin/" ) ) {
 				return true;
 			}
 
@@ -152,6 +153,13 @@ final readonly class WordPressFallback {
 		// Anybody can call an address of the admin, and other plugins may search there before WordPress asks who it is, or in
 		// admin-post.php, where it never does.
 		return is_admin() && current_user_can( 'edit_posts' );
+	}
+
+	/**
+	 * An app can also name a page of its own. Then a plugin may know its addresses and have WordPress answer.
+	 */
+	private static function is_for_known_app( ?WordPressSearch $search ): bool {
+		return $search?->is_for_wordpress && ( wp_doing_ajax() || wp_is_serving_rest_request() ) && current_user_can( 'edit_posts' );
 	}
 
 	/**

@@ -42,6 +42,9 @@ final class WordPressSearch {
 	/** Whether Fast Site Search answered this query's clauses (preventing competing search plugins from overwriting it). */
 	public bool $is_answered = false;
 
+	/** Whether another plugin wants WordPress to answer. Then it finds what plugins keep out of the index, too. */
+	public bool $is_for_wordpress = false;
+
 	/** Memoized SQL conditions with string literals and comments emptied. */
 	private ?string $stripped = null;
 

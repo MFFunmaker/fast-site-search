@@ -273,13 +273,24 @@ final class SearchReplacement {
 	private function answers( WP_Query $query, WordPressSearch $search, SiteSearch $site, QueryEligibility $eligibility ): bool {
 		$answers = ! WordPressFallback::is_for_editors() && ! $search->needs_exact_text( $query ) && $site->covers( $query, $eligibility );
 
+		// When the index can't answer, nobody has to say no to it. Whether somebody would have said no is asked first, so that whoever
+		// listens hears the true answer last.
+		$may_answer = $answers ? null : (bool) apply_filters( 'ikes_fast_site_search_answers', true, $query );
+
 		/**
-		 * Filters whether the index answers a search. Otherwise WordPress does.
+		 * Filters whether the index answers a search. Otherwise WordPress does. Say no, and it also finds the posts that
+		 * ikes_fast_site_search_post_ids keeps out of the index. What the owner has left out is then only found by who works on
+		 * the site.
+		 *
+		 * When the index can't answer a search, this runs twice: with true, to learn whether you would say no, and then with false.
 		 *
 		 * @param bool     $answers Whether it does.
 		 * @param WP_Query $query   The search.
 		 */
-		return (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
+		$is_answered              = (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
+		$search->is_for_wordpress = ! ( $may_answer ?? $is_answered );
+
+		return $is_answered;
 	}
 
 	private static function has_balanced_parens( string $sql ): bool {
