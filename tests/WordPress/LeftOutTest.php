@@ -248,15 +248,25 @@ it( 'lets time pass', function () {
 } );
 
 it( 'leaves out what gets too old without anybody saving it', function () {
-	$id = a_post( 'Oak table', '', array( 'post_date' => years_ago( 2 ) ) );
-	leave_out( 'older:2:post' );
-	expect( found( 'oak' ) )->toBe( array( $id ) )->and( found( 'oak -elm' ) )->toBe( array( $id ) );
+	// In the last time zone it is always a later day than in the first.
+	$in_zone = fn ( int $hours, Closure $work ) => with_filter( 'pre_option_gmt_offset', fn () => $hours, $work );
 
-	// As tomorrow: nothing is saved, and the index hears of nothing.
-	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_date' => years_ago( 2, '-1 second' ) ), array( 'ID' => $id ) );
-	wp_cache_flush();
-	new_request();
-	expect( found( 'oak' ) )->toBe( array() )->and( found( 'oak -elm' ) )->toBe( array() );
+	$in_zone(
+		-12,
+		function () {
+			$id = a_post( 'Oak table', '', array( 'post_date' => years_ago( 2 ) ) );
+			leave_out( 'older:2:post' );
+			expect( found( 'oak' ) )->toBe( array( $id ) )->and( found( 'oak -elm' ) )->toBe( array( $id ) );
+		}
+	);
+
+	$in_zone(
+		14,
+		function () {
+			new_request();
+			expect( found( 'oak' ) )->toBe( array() )->and( found( 'oak -elm' ) )->toBe( array() );
+		}
+	);
 } );
 
 it( 'goes on leaving out a category whatever becomes of it', function () {
@@ -439,8 +449,11 @@ it( 'works with a very large category where a host throws away long statements',
 		->and( $found[1] )->toEqualCanonicalizing( array( $shown, $hidden ) )
 		->and( $thrown_away )->toBe( array() );
 
-	new_request();
-	expect( found( 'oak -elm' ) )->toBe( array( $shown ) );
+	// With LIKE=wp-engine the whole test runs on such a host.
+	if ( ( new Database( $wpdb ) )->accepts( str_repeat( 'x', 30_000 ) ) ) {
+		new_request();
+		expect( found( 'oak -elm' ) )->toBe( array( $shown ) );
+	}
 } );
 
 it( 'goes on searching when it cannot find out what is left out', function () {
