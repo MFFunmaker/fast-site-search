@@ -24,7 +24,7 @@ function analysis( string $locale = 'en_US' ): Analysis {
 }
 
 /**
- * @param iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> $lists As the index gives them.
+ * @param iterable<int|string, array{int, array<int, int>, array<int, int>|null, array<int, int>}> $lists As the index gives them.
  *
  * @return list<array{int, int}> The post and the code of each occurrence, in the same order.
  */
@@ -34,7 +34,7 @@ function occurrences_in( iterable $lists ): array {
 	foreach ( $lists as [ $post_id, $steps, $numbers, $codes ] ) {
 		foreach ( $steps as $i => $step ) {
 			$post_id += $step;
-			$all[]    = array( $post_id, $codes[ $numbers[ $i ] ] );
+			$all[]    = array( $post_id, $numbers === null ? $codes[ $i ] : $codes[ $numbers[ $i ] ] );
 		}
 	}
 

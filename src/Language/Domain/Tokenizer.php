@@ -27,6 +27,21 @@ final readonly class Tokenizer {
 		'ca' => '[dlmnst]',
 	);
 
+	/** Common UTF-8 punctuation from HTML entities and editors folded to ASCII before re-checking the ASCII fast path. */
+	private const array ASCII_PUNCTUATION = array(
+		"\xC2\xA0" => ' ',
+		'’'        => "'",
+		'ʼ'        => "'",
+		'‘'        => ' ',
+		'“'        => ' ',
+		'”'        => ' ',
+		'—'        => ' ',
+		'–'        => ' ',
+		'…'        => ' ',
+		'‐'        => '-',
+		'‑'        => '-',
+	);
+
 	/** Letters that many people write in either of two ways. */
 	private const array SAME_LETTERS = array(
 		'ά' => 'α',
@@ -99,27 +114,29 @@ final readonly class Tokenizer {
 		$counts = array();
 		$length = 0;
 
-		foreach ( $this->written_words( $text ) as $written ) {
-			// Most words are like this, and need no more work.
-			if ( strspn( $written, 'abcdefghijklmnopqrstuvwxyz0123456789' ) === strlen( $written ) ) {
-				if ( strlen( $written ) <= self::LONGEST ) {
-					$counts[ $written ] = ( $counts[ $written ] ?? 0 ) + 1;
-					++$length;
+		foreach ( array_count_values( $this->written_words( $text ) ) as $written => $occurrences ) {
+			$word_str = (string) $written;
+
+			// Most words are plain lowercase ASCII and need no splitting.
+			if ( strspn( $word_str, 'abcdefghijklmnopqrstuvwxyz0123456789' ) === strlen( $word_str ) ) {
+				if ( strlen( $word_str ) <= self::LONGEST ) {
+					$counts[ $word_str ] = ( $counts[ $word_str ] ?? 0 ) + $occurrences;
+					$length             += $occurrences;
 				}
 
 				continue;
 			}
 
-			foreach ( $this->split( $written, false ) as $word ) {
+			foreach ( $this->split( $word_str, false ) as $word ) {
 				foreach ( $word->terms as $term ) {
 					if ( $this->is_word_length( $term ) ) {
-						$counts[ $term ] = ( $counts[ $term ] ?? 0 ) + 1;
-						++$length;
+						$counts[ $term ] = ( $counts[ $term ] ?? 0 ) + $occurrences;
+						$length         += $occurrences;
 					}
 				}
 
 				if ( $word->whole !== null && $this->is_word_length( $word->whole ) ) {
-					$counts[ $word->whole ] = ( $counts[ $word->whole ] ?? 0 ) + 1;
+					$counts[ $word->whole ] = ( $counts[ $word->whole ] ?? 0 ) + $occurrences;
 				}
 			}
 		}
@@ -136,6 +153,15 @@ final readonly class Tokenizer {
 		$words = array();
 
 		foreach ( $this->written_words( $text ) as $written ) {
+			// Fast path for plain ASCII query words (avoids preg_split + Unicode CJK regexes per word).
+			if ( strspn( $written, 'abcdefghijklmnopqrstuvwxyz0123456789' ) === strlen( $written ) ) {
+				if ( strlen( $written ) <= self::LONGEST ) {
+					$words[] = new Word( array( $written ) );
+				}
+
+				continue;
+			}
+
 			foreach ( $this->split( $written, true ) as $word ) {
 				$terms = array_values( array_filter( $word->terms, $this->is_word_length( ... ) ) );
 
@@ -157,14 +183,25 @@ final readonly class Tokenizer {
 	 * @return list<string> Letters and digits, with single - _ . / between them.
 	 */
 	private function written_words( string $text ): array {
-		if ( ! preg_match( '/[\x80-\xFF]/', $text ) ) {
+		$has_non_ascii = preg_match( '/[\x80-\xFF]/', $text ) === 1;
+
+		if ( $has_non_ascii ) {
+			$folded        = strtr( $text, self::ASCII_PUNCTUATION );
+			$has_non_ascii = preg_match( '/[\x80-\xFF]/', $folded ) === 1;
+
+			if ( ! $has_non_ascii ) {
+				$text = $folded;
+			}
+		}
+
+		if ( ! $has_non_ascii ) {
 			$text = strtolower( $text );
 
 			if ( strpbrk( $text, "'," ) !== false ) {
 				$text = preg_replace( array_keys( $this->ascii_rules ), array_values( $this->ascii_rules ), $text ) ?? $text;
 			}
 
-			preg_match_all( '~[a-z0-9]+(?:[-_./][a-z0-9]+)*~', $text, $matches );
+			preg_match_all( '~[a-z0-9]++(?:[-_./][a-z0-9]++)*+~', $text, $matches );
 
 			return $matches[0];
 		}
@@ -175,11 +212,22 @@ final readonly class Tokenizer {
 			$text = strtr( preg_replace( self::UNWRITTEN, '', $text ) ?? $text, self::SAME_LETTERS );
 		}
 
+		// Re-enter pure ASCII fast path if accent folding & diacritic stripping made the text pure ASCII.
+		if ( ! preg_match( '/[\x80-\xFF]/', $text ) ) {
+			if ( strpbrk( $text, "'," ) !== false ) {
+				$text = preg_replace( array_keys( $this->ascii_rules ), array_values( $this->ascii_rules ), $text ) ?? $text;
+			}
+
+			preg_match_all( '~[a-z0-9]++(?:[-_./][a-z0-9]++)*+~', $text, $matches );
+
+			return $matches[0];
+		}
+
 		if ( strpbrk( $text, "'’ʼ," ) !== false ) {
 			$text = preg_replace( array_keys( $this->rules ), array_values( $this->rules ), $text ) ?? $text;
 		}
 
-		preg_match_all( '~[\p{L}\p{N}\p{M}]+(?:[-_./][\p{L}\p{N}\p{M}]+)*~u', $text, $matches );
+		preg_match_all( '~[\p{L}\p{N}\p{M}]++(?:[-_./][\p{L}\p{N}\p{M}]++)*+~u', $text, $matches );
 
 		return $matches[0];
 	}

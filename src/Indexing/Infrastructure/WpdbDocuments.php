@@ -286,7 +286,8 @@ final class WpdbDocuments implements Documents {
 		}
 
 		$members_only = array_fill_keys( $this->members_only->among( $post_ids ), true );
-		$fields       = $wanted ? array_replace_recursive( array_fill_keys( $wanted, array() ), $this->taxonomy_terms( $wanted ), $this->meta( $wanted ) ) : array();
+		$open_wanted  = array_values( array_diff( $wanted, array_keys( $members_only ) ) );
+		$fields       = $wanted ? array_replace_recursive( array_fill_keys( $wanted, array() ), $this->taxonomy_terms( $wanted ), $open_wanted ? $this->meta( $open_wanted ) : array() ) : array();
 
 		/**
 		 * Filters text to index beside what WordPress has of some posts. With this a plugin can load its own data for all
@@ -304,17 +305,21 @@ final class WpdbDocuments implements Documents {
 				continue;
 			}
 
-			$author = $authors !== false
+			$is_restricted = isset( $members_only[ $id ] );
+			$author        = $authors !== false
 				? ( $authors[ (int) $post['post_author'] ] ?? '' )
 				: ( array_key_exists( 'display_name', $post ) ? (string) $post['display_name'] : ( $batch_authors[ (int) ( $post['post_author'] ?? 0 ) ] ?? '' ) );
-			$text   = array_replace(
+			$post_fields   = $is_restricted
+				? array_filter( (array) ( $fields[ $id ] ?? array() ), fn ( int|string $field ) => Field::is_open( (string) $field ), ARRAY_FILTER_USE_KEY )
+				: (array) ( $fields[ $id ] ?? array() );
+			$text          = array_replace(
 				array(
 					Field::TITLE   => (string) $post['post_title'],
-					Field::CONTENT => (string) $post['post_content'],
-					Field::EXCERPT => (string) $post['post_excerpt'],
+					Field::CONTENT => $is_restricted ? '' : (string) $post['post_content'],
+					Field::EXCERPT => $is_restricted ? '' : (string) $post['post_excerpt'],
 					Field::AUTHOR  => $author,
 				),
-				(array) ( $fields[ $id ] ?? array() )
+				$post_fields
 			);
 
 			/**
@@ -327,7 +332,7 @@ final class WpdbDocuments implements Documents {
 			$text = $asks_others ? array_filter( (array) apply_filters( 'ikes_fast_site_search_fields', $text, $id ), is_scalar( ... ) ) : $text;
 
 			// Of a post for members only what everybody sees, so its blocks and shortcodes are not printed either.
-			$texts[ $id ] = isset( $members_only[ $id ] ) ? array_filter( $text, fn ( int|string $field ) => Field::is_open( (string) $field ), ARRAY_FILTER_USE_KEY ) : $text;
+			$texts[ $id ] = $is_restricted ? array_filter( $text, fn ( int|string $field ) => Field::is_open( (string) $field ), ARRAY_FILTER_USE_KEY ) : $text;
 		}
 
 		foreach ( $this->text->of( $texts ) as $id => [ $text, $is_complete ] ) {

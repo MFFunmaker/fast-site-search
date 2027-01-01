@@ -9,8 +9,9 @@ use IkesFastSiteSearch\Indexing\Application\KeepIndex;
 use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
 use IkesFastSiteSearch\Indexing\Domain\Blueprint;
 use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
+use IkesFastSiteSearch\Indexing\Domain\IndexStates;
 use IkesFastSiteSearch\Indexing\Domain\TakenOver;
-use IkesFastSiteSearch\Indexing\Infrastructure\PostPrinter;
+use IkesFastSiteSearch\Indexing\Infrastructure\WordPressSandbox;
 use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use IkesFastSiteSearch\Shared\Infrastructure\LostLock;
@@ -48,6 +49,9 @@ final readonly class Worker {
 	/** Bytes that it may use in any case. On some sites WordPress and its plugins take nearly all memory from the start. */
 	private const int SOME_MEMORY = 16_000_000;
 
+	/** Seconds per signed cron-trigger bucket (current and previous bucket are accepted). */
+	private const int CRON_TOKEN_WINDOW = 600;
+
 	/**
 	 * The services are for the current site, and made only when there is work.
 	 *
@@ -81,12 +85,44 @@ final readonly class Worker {
 		add_action( 'init', $this->schedule_checks( ... ) );
 
 		// The settings page asks WP-Cron for this. On a site that can't call itself WordPress never gets WP-Cron started, but
-		// with each try it keeps all others out for a minute.
-		if ( wp_doing_cron() && isset( $_GET[ self::WORK ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Anybody may start WP-Cron.
+		// with each try it keeps all others out for a minute. Gate with a short-lived non-user HMAC token so unauthenticated
+		// requests cannot trigger lock acquisition or memory-limit raises while preserving cookie-less fetches.
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Authenticated via time-bounded HMAC token without cookies.
+		if ( wp_doing_cron() && isset( $_GET[ self::WORK ] ) && self::is_valid_cron_token( sanitize_text_field( wp_unslash( $_GET[ self::WORK ] ) ) ) ) {
 			// The owner of the site has sent it, and posts are printed for nobody in particular.
-			PostPrinter::forget_sender();
+			WordPressSandbox::forget_sender();
 			add_action( 'wp_loaded', $this->run_events( ... ), PHP_INT_MAX );
 		}
+	}
+
+	/**
+	 * Signed URL the settings page calls to nudge background indexing without user cookies.
+	 */
+	public function cron_url(): string {
+		return site_url( 'wp-cron.php?' . self::WORK . '=' . rawurlencode( self::cron_token() ) );
+	}
+
+	/**
+	 * Short-lived non-user HMAC token authenticating settings-page WP-Cron nudges.
+	 */
+	public static function cron_token( ?int $now = null ): string {
+		$bucket = intdiv( $now ?? time(), self::CRON_TOKEN_WINDOW );
+
+		return hash_hmac( 'sha256', self::WORK . ':' . $bucket, wp_salt( 'nonce' ) );
+	}
+
+	/**
+	 * Verifies a cron trigger token against the current and previous time buckets.
+	 */
+	public static function is_valid_cron_token( mixed $token, ?int $now = null ): bool {
+		if ( ! is_string( $token ) || $token === '' ) {
+			return false;
+		}
+
+		$now ??= time();
+
+		return hash_equals( self::cron_token( $now ), $token )
+			|| hash_equals( self::cron_token( $now - self::CRON_TOKEN_WINDOW ), $token );
 	}
 
 	/**
@@ -199,13 +235,71 @@ final readonly class Worker {
 	}
 
 	/**
+	 * Unschedules all background events and marks the site's index state as no longer watched, retrying transient CAS conflicts.
+	 *
+	 * @param Closure(): IndexStates $states
+	 */
+	public function stop( Closure $states ): void {
+		$this->unschedule();
+
+		for ( $tries = 0; $tries < 3; $tries++ ) {
+			try {
+				$repo  = $states();
+				$state = $repo->latest();
+
+				$state->stop_watching();
+				$repo->save( $state );
+
+				return;
+			} catch ( DatabaseError $error ) {
+				if ( $tries === 2 ) {
+					throw $error;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Hands work off to a fresh background process after a block or shortcode terminates PHP mid-print.
+	 */
+	public function recover_after_crash(): void {
+		( $this->lock )()->release();
+		// Somebody may have asked WordPress for an event since that post was begun, see SharedTextWatcher::find().
+		$this->free_memory();
+		$this->continue_later();
+
+		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
+			\WP_CLI::error( __( 'A block or shortcode has stopped this command. Run it again: it reads that post only as it is stored. "wp ikes-fast-site-search status" says which one it is.', 'ikes-fast-site-search' ), false );
+			// Whatever else happens at the end of a process comes first.
+			register_shutdown_function( fn () => exit( 1 ) );
+		}
+	}
+
+	/**
 	 * Does all that waits for WP-Cron and is about the index.
 	 */
 	private function run_events(): void {
+		$ready         = wp_get_ready_cron_jobs();
+		$has_scheduled = wp_next_scheduled( self::WORK ) !== false
+			|| wp_next_scheduled( self::COMPARE ) !== false
+			|| wp_next_scheduled( self::FIND ) !== false;
+		$has_ready     = false;
+
+		foreach ( $ready as $events ) {
+			if ( isset( $events[ self::COMPARE ] ) || isset( $events[ self::FIND ] ) || isset( $events[ self::WORK ] ) ) {
+				$has_ready = true;
+				break;
+			}
+		}
+
+		if ( ! $has_ready && ! $has_scheduled ) {
+			return;
+		}
+
 		// Otherwise WordPress does this right after it has loaded.
 		wp_raise_memory_limit( 'cron' );
 
-		foreach ( wp_get_ready_cron_jobs() as $time => $events ) {
+		foreach ( $ready as $time => $events ) {
 			foreach ( array( self::COMPARE, self::FIND ) as $hook ) {
 				foreach ( $events[ $hook ] ?? array() as $event ) {
 					wp_unschedule_event( $time, $hook, $event['args'] );

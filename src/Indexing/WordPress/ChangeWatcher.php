@@ -35,11 +35,13 @@ final class ChangeWatcher {
 	private array $term_names = array();
 
 	/**
-	 * @param Closure(): ChangeNotes $notes For the current site.
+	 * @param Closure(): ChangeNotes $notes                     For the current site.
+	 * @param Closure(): bool|null   $has_membership_protection Whether membership protection is active on this site.
 	 */
 	public function __construct(
 		private readonly Closure $notes,
 		private readonly Worker $worker,
+		private readonly ?Closure $has_membership_protection = null,
 	) {}
 
 	public function boot(): void {
@@ -133,7 +135,7 @@ final class ChangeWatcher {
 	 * @param int|list<int> $term_taxonomy_ids
 	 */
 	private function terms_changed( int $post_id, int|array $term_taxonomy_ids, string $taxonomy ): void {
-		if ( ( $this->notes )()->has_taxonomy( $taxonomy ) ) {
+		if ( ( $this->notes )()->has_taxonomy( $taxonomy ) || ( $this->has_membership_protection !== null && ( $this->has_membership_protection )() ) ) {
 			$this->note( array( $post_id ) );
 		}
 	}
@@ -254,6 +256,8 @@ final class ChangeWatcher {
 		$this->counting_comments = array();
 		$changed                 = $this->changed;
 		$this->changed           = array();
+		$here                    = array();
+		$noted_next_here         = false;
 
 		foreach ( $changed as $site_id => $post_ids ) {
 			$is_elsewhere = $site_id !== get_current_blog_id();
@@ -263,10 +267,16 @@ final class ChangeWatcher {
 			}
 
 			try {
-				( $this->notes )()->posts( array_keys( $post_ids ) );
+				$noted_next = false;
+				$matched    = ( $this->notes )()->posts( array_keys( $post_ids ), null, $noted_next );
 
 				if ( $is_elsewhere ) {
-					$this->worker->continue_later();
+					if ( $matched || $noted_next ) {
+						$this->worker->continue_later();
+					}
+				} else {
+					$here            = $matched;
+					$noted_next_here = $noted_next;
 				}
 			} finally {
 				if ( $is_elsewhere ) {
@@ -275,9 +285,17 @@ final class ChangeWatcher {
 			}
 		}
 
-		$here = array_keys( $changed[ get_current_blog_id() ] ?? array() );
-
 		if ( ! $here ) {
+			if ( $noted_next_here ) {
+				$this->worker->continue_later();
+			}
+
+			return;
+		}
+
+		// Membership plugins may short-circuit protection when is_admin() is true; defer admin saves to background WP-Cron.
+		if ( is_admin() && $this->has_membership_protection !== null && ( $this->has_membership_protection )() ) {
+			$this->worker->continue_later();
 			return;
 		}
 

@@ -33,15 +33,16 @@ const CONTEXTS = array(
  * @return list<string> What it uses and must not.
  */
 function forbidden_uses( string $path, string $code ): array {
-	$parts    = explode( '/', $path );
-	$context  = count( $parts ) > 1 ? $parts[0] : null;
-	$layer    = count( $parts ) > 2 ? $parts[1] : null;
-	$is_inner = $layer === 'Domain' || $layer === 'Application';
+	$parts       = explode( '/', $path );
+	$context     = count( $parts ) > 1 ? $parts[0] : null;
+	$layer       = count( $parts ) > 2 ? $parts[1] : null;
+	$is_inner    = $layer === 'Domain' || $layer === 'Application';
+	$is_contract = $layer === 'Application' && ( $parts[2] ?? '' ) === 'Contracts';
 
 	return array_values(
 		array_filter(
 			UsedNames::in( $code ),
-			function ( string $name ) use ( $context, $layer, $is_inner ) {
+			function ( string $name ) use ( $context, $layer, $is_inner, $is_contract ) {
 				if ( ! str_starts_with( $name, ROOT ) ) {
 					return $is_inner && ! UsedNames::is_native( $name );
 				}
@@ -51,14 +52,16 @@ function forbidden_uses( string $path, string $code ): array {
 				$is_upstream = $context !== null && in_array( $other, CONTEXTS[ $context ] ?? array(), true );
 
 				// src/Plugin.php puts the modules together, and a module puts its context together.
+				// Published Contracts must not leak internal Domain or non-Contract Application types.
 				$is_allowed = match ( true ) {
-					$context === null                                                      => $other_layer === "{$other}Module",
-					$other === $context                                                    => $layer === null || in_array( $other_layer, LAYERS[ $layer ] ?? array(), true ),
-					! $is_upstream                                                         => false,
-					$other === 'Language' && $other_layer === 'Domain'                     => true,
-					$other === 'Shared'                                                    => ! $is_inner,
-					str_starts_with( "$other_layer\\$rest", 'Application\\Contracts\\' )   => ! $is_inner,
-					default                                                                => $layer === null && $other_layer === "{$other}Module",
+					$context === null                                                    => $other_layer === "{$other}Module",
+					$other === $context && $is_contract                                  => str_starts_with( "$other_layer\\$rest", 'Application\\Contracts\\' ),
+					$other === $context                                                  => $layer === null || in_array( $other_layer, LAYERS[ $layer ] ?? array(), true ),
+					! $is_upstream                                                       => false,
+					$other === 'Language' && $other_layer === 'Domain'                   => true,
+					$other === 'Shared'                                                  => ! $is_inner,
+					str_starts_with( "$other_layer\\$rest", 'Application\\Contracts\\' ) => ! $is_inner,
+					default                                                              => $layer === null && $other_layer === "{$other}Module",
 				};
 
 				return ! $is_allowed;
@@ -101,6 +104,8 @@ it( 'notices what an inner layer must not use', function ( string $code, string 
 	'the same, as text'                   => array( 'array_map( \'get_post\', $ids );', 'get_post' ),
 	'the same, through leading backslash' => array( '\array_map( \'get_post\', $ids );', 'get_post' ),
 	'the same, through an aliased caller' => array( "use function array_map as m;\nm( 'get_post', \$ids );", 'get_post' ),
+	'a function via Closure::fromCallable' => array( "use Closure;\nClosure::fromCallable( 'get_post' );", 'get_post' ),
+	'a class via Closure::fromCallable'   => array( "use Closure;\nClosure::fromCallable( array( 'WP_Query', 'x' ) );", 'WP_Query' ),
 	'a class in an array callable'        => array( 'call_user_func( array( \'WP_Query\', \'x\' ) );', 'WP_Query' ),
 	'a WordPress translation function'    => array( '__( \'Oak\', \'ikes-fast-site-search\' );', '__' ),
 	'asking whether it exists'            => array( 'if ( function_exists( "get_post" ) ) {}', 'get_post' ),
@@ -168,4 +173,45 @@ it( 'notices when a context goes past the doors of another', function ( string $
 	'downstream module, from upstream'   => array( 'Indexing/IndexingModule.php', 'Searching\SearchingModule', false ),
 	'a module, from the plugin'          => array( 'Plugin.php', 'Indexing\IndexingModule', true ),
 	'more than a module, from the plugin' => array( 'Plugin.php', 'Indexing\Infrastructure\Tables', false ),
+	'internal domain, from a contract'   => array( 'Indexing/Application/Contracts/Bad.php', 'Indexing\Domain\Entry', false ),
+	'sibling contract, from a contract'  => array( 'Indexing/Application/Contracts/Good.php', 'Indexing\Application\Contracts\Field', true ),
 ) );
+
+it( 'keeps module public return types on contracts, shared language, or builtins', function () {
+	$modules = array(
+		IkesFastSiteSearch\Language\LanguageModule::class,
+		IkesFastSiteSearch\Indexing\IndexingModule::class,
+		IkesFastSiteSearch\Searching\SearchingModule::class,
+		IkesFastSiteSearch\Administration\AdministrationModule::class,
+	);
+	$leaks   = array();
+
+	foreach ( $modules as $class ) {
+		foreach ( ( new ReflectionClass( $class ) )->getMethods( ReflectionMethod::IS_PUBLIC ) as $method ) {
+			if ( $method->isConstructor() ) {
+				continue;
+			}
+
+			$return = $method->getReturnType();
+			$types  = $return instanceof ReflectionUnionType || $return instanceof ReflectionIntersectionType
+				? $return->getTypes()
+				: ( $return instanceof ReflectionNamedType ? array( $return ) : array() );
+
+			foreach ( $types as $type ) {
+				if ( ! $type instanceof ReflectionNamedType || $type->isBuiltin() ) {
+					continue;
+				}
+
+				$name    = $type->getName();
+				$allowed = str_starts_with( $name, ROOT . 'Language\\Domain\\' )
+					|| ( str_starts_with( $name, ROOT ) && str_contains( $name, '\\Application\\Contracts\\' ) );
+
+				if ( ! $allowed ) {
+					$leaks[] = "$class::{$method->getName()}() returns $name";
+				}
+			}
+		}
+	}
+
+	expect( $leaks )->toBe( array() );
+} );

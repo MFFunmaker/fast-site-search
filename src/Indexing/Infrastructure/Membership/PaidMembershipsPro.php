@@ -4,7 +4,7 @@ namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
-final readonly class PaidMembershipsPro extends MembershipPlugin {
+final class PaidMembershipsPro extends MembershipPlugin {
 
 	public const array RULES = array( 'pmpro_memberships_pages', 'pmpro_memberships_categories', 'pmpro_membership_levels' );
 

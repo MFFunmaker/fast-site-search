@@ -65,7 +65,7 @@
 
 	/* What was there before */
 
-	const labels = fields.labels();
+	const labels = Object.assign( Object.create( null ), fields.labels() );
 	const past = [ read() ];
 	let at = 0;
 	let saved = past[ 0 ];
@@ -151,13 +151,13 @@
 		const typeLabel = ( input ) => find( '.fss-label', input.closest( 'label' ) ).textContent;
 
 		return [
-			...Object.entries( now.weights ).filter( ( [ name, weight ] ) => weight !== saved.weights[ name ] ).map( ( [ name, weight ] ) => name in saved.weights
+			...Object.entries( now.weights ).filter( ( [ name, weight ] ) => weight !== saved.weights[ name ] ).map( ( [ name, weight ] ) => Object.hasOwn( saved.weights, name )
 				/* translators: 1: name of a field, 2: its value before, 3: its value now */
 				? sprintf( __( '%1$s %2$s → %3$s', 'ikes-fast-site-search' ), labels[ name ], amount( saved.weights[ name ] ), amount( weight ) )
 				/* translators: %s: name of a custom field */
 				: sprintf( __( '%s added', 'ikes-fast-site-search' ), labels[ name ] ) ),
 			/* translators: %s: name of a custom field */
-			...Object.keys( saved.weights ).filter( ( name ) => ! ( name in now.weights ) ).map( ( name ) => sprintf( __( '%s removed', 'ikes-fast-site-search' ), labels[ name ] ) ),
+			...Object.keys( saved.weights ).filter( ( name ) => ! Object.hasOwn( now.weights, name ) ).map( ( name ) => sprintf( __( '%s removed', 'ikes-fast-site-search' ), labels[ name ] ) ),
 			...( isSame( now.synonyms, saved.synonyms ) ? [] : [ __( 'Synonyms changed', 'ikes-fast-site-search' ) ] ),
 			...typeInputs().filter( ( input ) => input.checked === saved.left_out_types.includes( input.value ) ).map( ( input ) => input.checked
 				/* translators: %s: a kind of content, such as "Products" */

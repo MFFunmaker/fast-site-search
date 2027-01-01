@@ -28,7 +28,7 @@
 		const heard = find( '[data-heard]' );
 		const { say, show, number, tenths, plain, mark, safeUrl } = app.text;
 		const rows = new Map();
-		const labels = {};
+		const labels = Object.create( null );
 
 		let shown = [];
 		let shownFor = null;
@@ -300,7 +300,9 @@
 
 		const learn = ( found ) => {
 			found.termSet = new Set( found.terms );
-			Object.assign( labels, found.labels );
+			for ( const [ key, value ] of Object.entries( found.labels ?? {} ) ) {
+				labels[ key ] = value;
+			}
 		};
 
 		/** What the server says. */

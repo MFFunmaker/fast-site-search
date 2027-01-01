@@ -12,10 +12,11 @@ use WP_Query;
 final class WordPressSearch {
 
 	/**
-	 * A text in SQL, as a pattern. What somebody typed may look like SQL itself, and be 100 KB long there. WordPress puts it in
-	 * single quotes, but other plugins may use double ones.
+	 * A text or comment in SQL, as a pattern. What somebody typed may look like SQL itself, and be 100 KB long there.
+	 * WordPress puts it in single quotes, other plugins may use double ones, and plugins may inject SQL comments containing
+	 * stray quotes that would otherwise desynchronize literal parsing.
 	 */
-	private const string LITERAL = "'(?:[^'\\\\]++|\\\\.|'')*+'" . '|"(?:[^"\\\\]++|\\\\.|"")*+"';
+	private const string LITERAL = "'(?:[^'\\\\]++|\\\\.|'')*+'" . '|"(?:[^"\\\\]++|\\\\.|"")*+"|/\*.*?\*/|--(?:[ \t\r]|$)[^\n]*|#[^\n]*';
 
 	/** The conditions on the words, exactly as WordPress wrote them. */
 	public readonly string $conditions;
@@ -34,6 +35,12 @@ final class WordPressSearch {
 
 	/** Whether the original query had a LIMIT clause. */
 	public bool $has_limits = false;
+
+	/** Whether found_posts_query was short-circuited to avoid a database round-trip. */
+	public bool $skipped_found_query = false;
+
+	/** Memoized SQL conditions with string literals and comments emptied. */
+	private ?string $stripped = null;
 
 	public function __construct( string $conditions ) {
 		$this->conditions = $conditions;
@@ -100,24 +107,24 @@ final class WordPressSearch {
 	 */
 	private static function on_title( string $sql, string $which ): string {
 		$text   = self::LITERAL;
-		$match  = "\bMATCH\b[^'\"]*?\bAGAINST\s*(\((?:$text|[^()'\"]|(?1))*+\))";
-		$column = '(?:(?:\w+|`[^`]+`)\.)*`?\bpost_(?:content|excerpt)\b`?';
+		$match  = '\bMATCH\b[^\'"]*?\bAGAINST\s*(\((?:(?:' . $text . ')|[^()\'"]|(?1))*+\))';
+		$column = '(?:(?:\w+|`[^`]+`)\.)*`?\bpost_(?:content(?:_filtered)?|excerpt)\b`?';
 
 		return preg_replace_callback(
-			"/$text|$match|$column/i",
+			"~$text|$match|$column~is",
 			fn ( array $found ) => match ( true ) {
-				str_contains( '\'"', $found[0][0] ) => $found[0],
-				isset( $found[1] )                  => "IF( $which, 1, $found[0] )",
-				default                             => "IF( $which, '', $found[0] )",
+				str_contains( '\'"/-#', $found[0][0] ) => $found[0],
+				isset( $found[1] )                     => "IF( $which, 1, $found[0] )",
+				default                                => "IF( $which, '', $found[0] )",
 			},
 			$sql
 		) ?? ' AND 1 = 0'; // Rather nothing at all than a condition less.
 	}
 
 	/**
-	 * Conditions with quoted literals emptied so user search text can't mimic SQL fragments.
+	 * Conditions with quoted literals and comments emptied so user search text or plugin comments can't mimic SQL fragments.
 	 */
 	private function without_literals(): string {
-		return (string) preg_replace( '/' . self::LITERAL . '/', "''", $this->conditions );
+		return $this->stripped ??= (string) preg_replace( '~' . self::LITERAL . '~s', "''", $this->conditions );
 	}
 }

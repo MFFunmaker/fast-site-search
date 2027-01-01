@@ -28,42 +28,42 @@ final readonly class ShownText {
 
 	/** Settings of blocks that keep nobody from seeing them. */
 	private const array HARMLESS = array(
-		'align',
-		'alt',
-		'aspectRatio',
-		'backgroundColor',
-		'borderColor',
-		'categories',
-		'columns',
-		'dimRatio',
-		'dropCap',
-		'fontFamily',
-		'fontSize',
-		'gradient',
-		'height',
-		'id',
-		'isStackedOnMobile',
-		'layout',
-		'level',
-		'linkDestination',
-		'linkTo',
-		'mediaId',
-		'mediaLink',
-		'mediaType',
-		'metadata',
-		'minHeight',
-		'name',
-		'ordered',
-		'overlayColor',
-		'patternName',
-		'sizeSlug',
-		'style',
-		'tagName',
-		'textAlign',
-		'textColor',
-		'url',
-		'verticalAlignment',
-		'width',
+		'align'             => true,
+		'alt'               => true,
+		'aspectRatio'       => true,
+		'backgroundColor'   => true,
+		'borderColor'       => true,
+		'categories'        => true,
+		'columns'           => true,
+		'dimRatio'          => true,
+		'dropCap'           => true,
+		'fontFamily'        => true,
+		'fontSize'          => true,
+		'gradient'          => true,
+		'height'            => true,
+		'id'                => true,
+		'isStackedOnMobile' => true,
+		'layout'            => true,
+		'level'             => true,
+		'linkDestination'   => true,
+		'linkTo'            => true,
+		'mediaId'           => true,
+		'mediaLink'         => true,
+		'mediaType'         => true,
+		'metadata'          => true,
+		'minHeight'         => true,
+		'name'              => true,
+		'ordered'           => true,
+		'overlayColor'      => true,
+		'patternName'       => true,
+		'sizeSlug'          => true,
+		'style'             => true,
+		'tagName'           => true,
+		'textAlign'         => true,
+		'textColor'         => true,
+		'url'               => true,
+		'verticalAlignment' => true,
+		'width'             => true,
 	);
 
 	private PostText $stored;
@@ -164,9 +164,9 @@ final readonly class ShownText {
 			$html = $this->surely_seen_in( parse_blocks( $html ), $names );
 		}
 
-		// Only the tag stays, with its attributes.
+		// Strip enclosing shortcodes completely (including attributes) so hidden attributes cannot leak before background printing.
 		return $names
-			? (string) preg_replace_callback( '/' . get_shortcode_regex( $names ) . '/s', fn ( array $found ) => $found[1] . $found[6] === '[]' ? $found[0] : "[$found[2]$found[3]]", $html )
+			? (string) preg_replace_callback( '/' . get_shortcode_regex( $names ) . '/s', fn ( array $found ) => $found[1] . $found[6] === '[]' ? $found[0] : ' ', $html )
 			: $html;
 	}
 
@@ -184,7 +184,7 @@ final readonly class ShownText {
 			// What stands between two blocks has no name.
 			$is_of_a_plugin = $name !== '' && ! PrintedNames::is_stored( $name );
 
-			if ( isset( $all['bindings'] ) || isset( $all['blockVisibility'] ) || ( $this->hides_blocks && ( $is_of_a_plugin || array_diff_key( $all, array_flip( self::HARMLESS ) ) ) ) ) {
+			if ( isset( $all['bindings'] ) || isset( $all['blockVisibility'] ) || ( $this->hides_blocks && ( $is_of_a_plugin || array_diff_key( $all, self::HARMLESS ) ) ) ) {
 				$html .= self::tags_in( $block, $names );
 				continue;
 			}

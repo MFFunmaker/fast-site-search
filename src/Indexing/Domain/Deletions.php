@@ -27,6 +27,28 @@ final readonly class Deletions {
 	 * @return list<string> What the term's beginning leaves when up to so many letters are taken out.
 	 */
 	public static function of( string $term, int $edits ): array {
+		if ( ! preg_match( '/[\x80-\xFF]/', $term ) ) {
+			$prefix = strlen( $term ) > self::LETTERS ? substr( $term, 0, self::LETTERS ) : $term;
+			$length = strlen( $prefix );
+			$all    = array( $prefix => true );
+
+			if ( $edits >= 1 ) {
+				for ( $i = 0; $i < $length; $i++ ) {
+					$one         = substr( $prefix, 0, $i ) . substr( $prefix, $i + 1 );
+					$all[ $one ] = true;
+
+					if ( $edits >= 2 ) {
+						for ( $j = $i + 1; $j < $length; $j++ ) {
+							$two         = substr( $prefix, 0, $i ) . substr( $prefix, $i + 1, $j - $i - 1 ) . substr( $prefix, $j + 1 );
+							$all[ $two ] = true;
+						}
+					}
+				}
+			}
+
+			return array_map( strval( ... ), array_keys( $all ) );
+		}
+
 		$prefix  = mb_substr( $term, 0, self::LETTERS );
 		$all     = array( $prefix => true );
 		$letters = mb_str_split( $prefix );

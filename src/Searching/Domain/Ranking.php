@@ -162,15 +162,64 @@ final readonly class Ranking {
 	}
 
 	/**
+	 * Sorts by descending score, breaking equal-score ties by descending post ID in a single arsort() plus linear tie pass.
+	 *
 	 * @param array<int, float> $scores
 	 *
 	 * @return array<int, float>
 	 */
 	private static function sorted( array $scores ): array {
-		// Sorting keeps the order of those that are equal.
-		krsort( $scores );
+		if ( count( $scores ) < 2 ) {
+			return $scores;
+		}
+
 		arsort( $scores );
 
-		return $scores;
+		// Fast linear check: if no equal-score tie has an ascending post ID, skip tie-group re-sorting completely.
+		$has_inversion = false;
+		$prev_score    = null;
+		$prev_id       = PHP_INT_MAX;
+
+		foreach ( $scores as $post_id => $score ) {
+			if ( $score === $prev_score && $post_id > $prev_id ) {
+				$has_inversion = true;
+				break;
+			}
+
+			$prev_score = $score;
+			$prev_id    = $post_id;
+		}
+
+		if ( ! $has_inversion ) {
+			return $scores;
+		}
+
+		$sorted    = array();
+		$tie_group = array();
+		$group_val = null;
+
+		foreach ( $scores as $post_id => $score ) {
+			if ( $tie_group && $score !== $group_val ) {
+				if ( count( $tie_group ) > 1 ) {
+					krsort( $tie_group );
+				}
+
+				$sorted   += $tie_group;
+				$tie_group = array();
+			}
+
+			$group_val             = $score;
+			$tie_group[ $post_id ] = $score;
+		}
+
+		if ( $tie_group ) {
+			if ( count( $tie_group ) > 1 ) {
+				krsort( $tie_group );
+			}
+
+			$sorted += $tie_group;
+		}
+
+		return $sorted;
 	}
 }

@@ -25,10 +25,26 @@ final readonly class Entry {
 	) {}
 
 	public static function of( Document $document, Tokenizer $tokenizer ): self {
-		$fields = array_filter( array_map( $tokenizer->count( ... ), $document->fields ), fn ( TermCounts $terms ) => $terms->length > 0 );
-		$prints = array_map( fn ( TermCounts $terms ) => array( $terms->length, $terms->counts ), $fields );
+		$fields = array();
+		$hash   = hash_init( 'xxh128' );
+		hash_update( $hash, $document->type . "\0" . $document->status . "\0" . ( $document->is_members_only ? '1' : '0' ) );
 
-		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, $document->is_members_only, hash( 'xxh128', serialize( array( $document->type, $document->status, $document->is_members_only, $prints ) ), true ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Only to make the fingerprint. It is never unserialized.
+		foreach ( $document->fields as $name => $value ) {
+			$terms = $tokenizer->count( $value );
+
+			if ( $terms->length <= 0 ) {
+				continue;
+			}
+
+			$fields[ $name ] = $terms;
+			hash_update( $hash, "\x01" . $name . "\0" . $terms->length );
+
+			foreach ( $terms->counts as $term => $count ) {
+				hash_update( $hash, "\x02" . $term . "\0" . $count );
+			}
+		}
+
+		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, $document->is_members_only, hash_final( $hash, true ) );
 	}
 
 	/**

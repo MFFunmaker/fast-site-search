@@ -41,6 +41,30 @@ final class PostingReader {
 	) {}
 
 	/**
+	 * Pre-populates complete block maps for multiple terms from a fused dictionary+postings query in one batched cache write.
+	 *
+	 * @param array<int, array<int, string>> $blocks_by_term Raw posting blocks keyed by term_id => [first_post => blob].
+	 */
+	public function prime_many( array $blocks_by_term ): void {
+		$to_cache = array();
+
+		foreach ( $blocks_by_term as $term_id => $blocks ) {
+			if ( ! $blocks || $this->has( $term_id, 0, PHP_INT_MAX ) ) {
+				continue;
+			}
+
+			ksort( $blocks, SORT_NUMERIC );
+			$this->blocks[ $term_id ] = $blocks;
+			$this->range[ $term_id ]  = array( 0, PHP_INT_MAX );
+			$to_cache[ $term_id ]     = $blocks;
+		}
+
+		if ( $to_cache ) {
+			$this->cache->set_postings( $to_cache );
+		}
+	}
+
+	/**
 	 * @param array<int|string, array{int, int}> $terms The number of each, and how many posts it is in.
 	 * @param int                                $most
 	 *
@@ -53,12 +77,33 @@ final class PostingReader {
 		$size  = 0;
 
 		if ( array_sum( $posts ) > $most ) {
-			$ids  = array_keys( $posts );
-			$rows = $this->db->rows( 'SELECT term_id, first_post FROM %i WHERE term_id IN (' . Database::marks( $ids, '%d' ) . ') ORDER BY first_post', array( $this->table, ...$ids ) );
+			$entries   = array();
+			$query_ids = array();
 
-			foreach ( $rows as $row ) {
-				$first = (int) $row['first_post'];
+			foreach ( $posts as $id => $count ) {
+				if ( $this->has( $id, 0, PHP_INT_MAX ) ) {
+					foreach ( array_keys( $this->blocks[ $id ] ) as $first ) {
+						$entries[] = array( $first, $id );
+					}
+				} elseif ( $count <= Blocks::MOST_POSTINGS ) {
+					// Single-block terms cannot span multiple partitions; avoid scanning _postings for them.
+					$entries[] = array( 0, $id );
+				} else {
+					$query_ids[] = $id;
+				}
+			}
 
+			if ( $query_ids ) {
+				$rows = $this->db->rows( 'SELECT term_id, first_post FROM %i WHERE term_id IN (' . Database::marks( $query_ids, '%d' ) . ') ORDER BY first_post', array( $this->table, ...$query_ids ) );
+
+				foreach ( $rows as $row ) {
+					$entries[] = array( (int) $row['first_post'], (int) $row['term_id'] );
+				}
+			}
+
+			usort( $entries, static fn ( array $a, array $b ): int => $a[0] <=> $b[0] );
+
+			foreach ( $entries as [ $first, $term_id ] ) {
 				// There can't be more posts than IDs. So as long as those are few, it doesn't matter how often the terms occur.
 				if ( $size >= $most && $first - $start >= $most ) {
 					$parts[] = array( $start, $first - 1 );
@@ -66,7 +111,7 @@ final class PostingReader {
 					$size    = 0;
 				}
 
-				$size += min( Blocks::MOST_POSTINGS, $posts[ (int) $row['term_id'] ] );
+				$size += min( Blocks::MOST_POSTINGS, $posts[ $term_id ] );
 			}
 		}
 
@@ -97,8 +142,17 @@ final class PostingReader {
 			$common = array_filter( $missing, fn ( int $posts ) => $posts > Blocks::MOST_POSTINGS );
 
 			if ( $common && count( $common ) * count( $only ) <= self::MOST_LOOKUPS ) {
-				$this->look_up( array_keys( $common ), $only );
-				$missing = array_diff_key( $missing, $common );
+				// Check persistent cache before issuing point-lookup SQL.
+				foreach ( $this->cache->get_postings( array_keys( $common ) ) as $id => $blocks ) {
+					$this->blocks[ $id ] = $blocks;
+					$this->range[ $id ]  = array( 0, PHP_INT_MAX );
+					unset( $common[ $id ], $missing[ $id ] );
+				}
+
+				if ( $common ) {
+					$this->look_up( array_keys( $common ), $only );
+					$missing = array_diff_key( $missing, $common );
+				}
 			}
 		}
 
@@ -113,7 +167,7 @@ final class PostingReader {
 	 * @param int                                $first
 	 * @param int                                $last
 	 *
-	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>, array<int, int>}> See IndexReader.
+	 * @return iterable<int|string, array{int, array<int, int>, array<int, int>|null, array<int, int>}> See IndexReader.
 	 */
 	public function of( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable {
 		$this->load( $terms, $only, $first, $last );
@@ -295,9 +349,9 @@ final class PostingReader {
 	/**
 	 * Takes only the posts from one to another out of a list.
 	 *
-	 * @param array{int, array<int, int>, array<int, int>, array<int, int>} $of_block
+	 * @param array{int, array<int, int>, array<int, int>|null, array<int, int>} $of_block
 	 *
-	 * @return array{int, array<int, int>, array<int, int>, array<int, int>}
+	 * @return array{int, array<int, int>, array<int, int>|null, array<int, int>}
 	 */
 	private static function cut( array $of_block, int $first, int $last ): array {
 		[ $post_id, $steps, $numbers, $codes ] = $of_block;

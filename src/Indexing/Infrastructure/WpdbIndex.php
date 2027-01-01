@@ -26,10 +26,12 @@ final readonly class WpdbIndex implements Index {
 		}
 
 		$changed = false;
+		$catalog = null;
 
 		( $this->transaction )(
-			function () use ( $changes, $entries, &$changed ): void {
-				$changed = $this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
+			function () use ( $changes, $entries, &$changed, &$catalog ): void {
+				$catalog = $this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
+				$changed = $catalog !== null;
 
 				// Last, because a request that notes one of these posts meanwhile waits from here on.
 				foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
@@ -42,6 +44,7 @@ final readonly class WpdbIndex implements Index {
 		);
 
 		if ( $changed ) {
+			$catalog->save_snapshot();
 			Cache::bump_index();
 		}
 	}
@@ -53,8 +56,10 @@ final readonly class WpdbIndex implements Index {
 	/**
 	 * @param non-empty-list<int> $post_ids
 	 * @param array<int, Entry>   $entries  By post.
+	 *
+	 * @return Catalog|null Updated catalog when index tables changed, or null when nothing changed.
 	 */
-	private function replace( array $post_ids, array $entries ): bool {
+	private function replace( array $post_ids, array $entries ): ?Catalog {
 		$catalog       = new Catalog( $this->db, $this->tables );
 		$stored        = $this->stored( $post_ids );
 		$gone          = array();
@@ -73,6 +78,36 @@ final readonly class WpdbIndex implements Index {
 				}
 
 				continue;
+			}
+
+			if ( $before && $after ) {
+				$before_codes = PackedEntry::term_codes( $before['terms'] );
+
+				if ( $before_codes !== null ) {
+					$catalog->count( (int) $before['kind_id'], PackedEntry::lengths( $before['lengths'] ), -1 );
+					$entry  = PackedEntry::of( $after, $catalog );
+					$rows[] = $entry->row();
+					$catalog->count( $entry->kind, $entry->lengths, 1 );
+
+					// Diff per-term 4-byte codes so unchanged terms skip _terms and _postings I/O completely.
+					foreach ( $before_codes as $term => $old_codes ) {
+						if ( ! isset( $entry->codes[ $term ] ) ) {
+							$postings[ $term ][ $post_id ] = '';
+							$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) - 1;
+						} elseif ( $entry->codes[ $term ] !== $old_codes ) {
+							$postings[ $term ][ $post_id ] = $entry->postings[ $term ];
+						}
+					}
+
+					foreach ( $entry->codes as $term => $new_codes ) {
+						if ( ! isset( $before_codes[ $term ] ) ) {
+							$postings[ $term ][ $post_id ] = $entry->postings[ $term ];
+							$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) + 1;
+						}
+					}
+
+					continue;
+				}
 			}
 
 			if ( $before ) {
@@ -101,7 +136,7 @@ final readonly class WpdbIndex implements Index {
 		$this->update_modified_dates( $modified_only );
 
 		if ( ! $postings && ! $rows && ! $gone ) {
-			return false;
+			return null;
 		}
 
 		$this->sync_terms_and_blocks( $postings, $counts );
@@ -113,7 +148,7 @@ final readonly class WpdbIndex implements Index {
 
 		$catalog->save();
 
-		return true;
+		return $catalog;
 	}
 
 	/**

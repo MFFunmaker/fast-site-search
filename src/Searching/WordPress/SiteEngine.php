@@ -11,13 +11,25 @@ use WP_Query;
 /**
  * The search engine for a query: as the owner has set it, and as other plugins change it.
  */
-final readonly class SiteEngine {
+final class SiteEngine {
+
+	/** @var array<string, Engine> Memoized unfiltered Engine keyed by analysis signature. */
+	private array $default_engines = array();
 
 	public function __construct(
-		private Tuning $tuning,
+		private readonly Tuning $tuning,
 	) {}
 
 	public function for( WP_Query $query, Analysis $analysis ): Engine {
+		$is_unfiltered = ! has_filter( 'ikes_fast_site_search_weights' )
+			&& ! has_filter( 'ikes_fast_site_search_synonyms' )
+			&& ! has_filter( 'wp_search_stopwords' );
+		$sig           = $is_unfiltered ? $analysis->signature() : '';
+
+		if ( $is_unfiltered && isset( $this->default_engines[ $sig ] ) ) {
+			return $this->default_engines[ $sig ];
+		}
+
 		/**
 		 * Filters what each field is worth. A change works at once: the index stays as it is.
 		 *
@@ -39,7 +51,13 @@ final readonly class SiteEngine {
 		$synonyms = (array) apply_filters( 'ikes_fast_site_search_synonyms', $this->tuning->others(), $query );
 		$synonyms = array_map( fn ( mixed $others ) => array_filter( (array) $others, is_string( ... ) ), $synonyms );
 
-		return new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ) );
+		$engine = new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ) );
+
+		if ( $is_unfiltered ) {
+			$this->default_engines[ $sig ] = $engine;
+		}
+
+		return $engine;
 	}
 
 	/**

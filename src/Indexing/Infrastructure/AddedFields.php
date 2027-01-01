@@ -45,7 +45,7 @@ final readonly class AddedFields {
 			$fields[] = new AddedField(
 				$name,
 				self::label( $field['label'] ?? '', $name ),
-				is_numeric( $weight ) && is_finite( (float) $weight ) ? self::whole( (float) $weight ) : 1.0,
+				is_numeric( $weight ) && is_finite( (float) $weight ) ? (float) $weight : 1.0,
 				is_numeric( $field['version'] ?? 1 ) ? (int) ( $field['version'] ?? 1 ) : 1,
 			);
 		}
@@ -53,19 +53,22 @@ final readonly class AddedFields {
 		return $fields;
 	}
 
-	/**
-	 * The sliders on the settings page have only whole numbers. With another one, the page would show and save something
-	 * else than what the search uses. A field that is worth little is still searched.
-	 */
-	private static function whole( float $weight ): float {
-		return $weight > 0 ? max( 1.0, round( $weight ) ) : 0.0;
-	}
+	/** Reserved JavaScript object prototype keys forbidden as custom field names. */
+	private const array FORBIDDEN_JS_KEYS = array( '__proto__', 'constructor', 'prototype' );
 
 	/**
 	 * Whether a plugin may call a field of its own this.
 	 */
 	private static function is_free( string $name ): bool {
-		return $name !== '' && $name !== '*' && mb_check_encoding( $name, 'UTF-8' ) && ! in_array( $name, self::OWN, true ) && ! Field::is_meta( $name ) && ! Field::is_taxonomy( $name );
+		return $name !== ''
+			&& $name !== '*'
+			&& ! str_contains( $name, ':' )
+			&& mb_check_encoding( $name, 'UTF-8' )
+			&& mb_strlen( $name, 'UTF-8' ) <= 300
+			&& ! in_array( $name, self::OWN, true )
+			&& ! in_array( $name, self::FORBIDDEN_JS_KEYS, true )
+			&& ! Field::is_meta( $name )
+			&& ! Field::is_taxonomy( $name );
 	}
 
 	/**

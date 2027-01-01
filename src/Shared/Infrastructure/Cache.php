@@ -57,7 +57,25 @@ final readonly class Cache {
 			return '';
 		}
 
-		if ( wp_cache_get( self::FOLLOWED, self::RESULTS_GROUP ) !== wp_cache_get_last_changed( 'posts' ) ) {
+		$posts_changed = wp_cache_get_last_changed( 'posts' );
+
+		if ( function_exists( 'wp_cache_get_multiple' ) ) {
+			$values = wp_cache_get_multiple( array( self::FOLLOWED, 'last_changed' ), self::RESULTS_GROUP );
+
+			if ( ( $values[ self::FOLLOWED ] ?? false ) !== $posts_changed ) {
+				self::bump_results();
+
+				return (string) wp_cache_get_last_changed( self::RESULTS_GROUP );
+			}
+
+			if ( isset( $values['last_changed'] ) && $values['last_changed'] !== false ) {
+				return (string) $values['last_changed'];
+			}
+
+			return (string) wp_cache_get_last_changed( self::RESULTS_GROUP );
+		}
+
+		if ( wp_cache_get( self::FOLLOWED, self::RESULTS_GROUP ) !== $posts_changed ) {
 			self::bump_results();
 		}
 
@@ -71,5 +89,12 @@ final readonly class Cache {
 
 	public static function using_external(): bool {
 		return function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
+	}
+
+	/**
+	 * Whether process-shared APCu is available for single-host L1 caching when no external object cache is active.
+	 */
+	public static function apcu_available(): bool {
+		return ! self::using_external() && function_exists( 'apcu_enabled' ) && apcu_enabled();
 	}
 }

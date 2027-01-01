@@ -84,7 +84,7 @@ it( 'replaces a post completely or not at all, also where its rows go past WordP
 
 	try {
 		rename_post( $id, 'Oak cabinet' );
-		expect( index()->failures )->toBe( array( $id => 'Fast Site Search: The disk is full' ) )
+		expect( index()->failures )->toBe( array( $id => "Ike's Fast Site Search: The disk is full" ) )
 			->and( found( 'walnut' ) )->toBe( array( $id ) )
 			->and( found( 'oak' ) )->toBe( array() );
 	} finally {
@@ -159,7 +159,7 @@ it( 'does not break a request because the index is damaged', function () {
 
 it( 'finds everything again after a statement has failed, in the same request and in later ones', function () {
 	$ids = array( a_post( 'Oak cabinet' ), a_post( 'Cherry cabinet' ), a_post( 'Oak table' ) );
-	while_failing( '/SELECT term_id, first_post, postings/', fn () => found( 'oak cabinet' ) );
+	while_failing( '/first_post, (?:p\.)?postings/', fn () => found( 'oak cabinet' ) );
 
 	expect( found( 'oak cabinet' ) )->toBe( array( $ids[0], $ids[2], $ids[1] ) );
 	new_request();

@@ -8,7 +8,7 @@ use IkesFastSiteSearch\Indexing\Application\DescribeIndex;
 use WP_CLI;
 
 /**
- * Manages the Fast Site Search index.
+ * Manages the Ike's Fast Site Search index.
  */
 final readonly class IndexCommand {
 

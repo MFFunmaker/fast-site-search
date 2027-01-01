@@ -44,7 +44,7 @@ final readonly class Tuning {
 	 *     changed it.
 	 */
 	public function __construct( array $weights = array(), array $synonyms = array(), array $usual = array() ) {
-		$this->usual = self::WEIGHTS + array_map( fn ( float $weight ) => min( $weight, (float) self::MOST ), $usual );
+		$this->usual = self::WEIGHTS + array_map( self::normalize_usual( ... ), $usual );
 		$normalized  = array();
 
 		foreach ( $weights as $field => $weight ) {
@@ -109,6 +109,17 @@ final readonly class Tuning {
 		}
 
 		return $others;
+	}
+
+	/**
+	 * Clamps a default field weight to the valid range [0, MOST], keeping non-finite/negative values at 0.0.
+	 */
+	private static function normalize_usual( float $weight ): float {
+		if ( ! is_finite( $weight ) || $weight <= 0.0 ) {
+			return 0.0;
+		}
+
+		return min( (float) self::MOST, $weight );
 	}
 
 	/**

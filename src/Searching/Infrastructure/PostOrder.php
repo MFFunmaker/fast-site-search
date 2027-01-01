@@ -63,7 +63,13 @@ final readonly class PostOrder {
 		$group = trim( $this->groupby ) === '' ? '' : "GROUP BY {$this->groupby}";
 		$order = trim( $this->orderby ) === '' ? $id : "{$this->orderby}, $id DESC";
 		$limit = $count === null && $skipped === 0 ? '' : "LIMIT $skipped, " . ( $count ?? PHP_INT_MAX );
-		$sql   = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 $where ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
+
+		if ( count( $post_ids ) > self::MANY && $this->db->supports_json_table() ) {
+			$json = '[' . implode( ',', array_map( intval( ... ), $post_ids ) ) . ']';
+			$sql  = "SELECT $id FROM {$this->posts} $hint INNER JOIN JSON_TABLE( '$json', '\$[*]' COLUMNS ( id BIGINT UNSIGNED PATH '\$' ) ) AS fss_ids ON fss_ids.id = $id {$this->join} WHERE ( 1 = 1 $where ) $group ORDER BY $order $limit";
+		} else {
+			$sql = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 $where ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
+		}
 
 		return $this->db->accepts( $sql ) ? array_map( intval( ... ), $this->db->column( $sql ) ) : null;
 	}

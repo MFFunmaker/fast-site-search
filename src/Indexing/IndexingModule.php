@@ -16,6 +16,7 @@ use IkesFastSiteSearch\Indexing\Domain\Blueprint;
 use IkesFastSiteSearch\Indexing\Domain\IndexStates;
 use IkesFastSiteSearch\Indexing\Domain\Storage;
 use IkesFastSiteSearch\Indexing\Infrastructure\AddedFields;
+use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
 use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
 use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
 use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
@@ -36,7 +37,6 @@ use IkesFastSiteSearch\Language\Domain\Tokenizer;
 use IkesFastSiteSearch\Language\LanguageModule;
 use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
-use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use WeakMap;
@@ -61,6 +61,9 @@ final class IndexingModule {
 	/** @var WeakMap<wpdb, Database> One write wrapper per connection so locks and transactions share transaction state. */
 	private WeakMap $write_databases;
 
+	/** Whether this request carried cookies, auth headers, an active session, or a logged-in user before boot(). */
+	private bool $had_credentials_at_boot = false;
+
 	public function __construct(
 		private readonly LanguageModule $language,
 	) {
@@ -68,10 +71,11 @@ final class IndexingModule {
 	}
 
 	public function boot(): void {
-		$worker = $this->worker();
+		$this->had_credentials_at_boot = self::request_has_credentials();
+		$worker                        = $this->worker();
 
 		$worker->boot();
-		( new ChangeWatcher( $this->notes( ... ), $worker ) )->boot();
+		( new ChangeWatcher( $this->notes( ... ), $worker, $this->has_membership_protection( ... ) ) )->boot();
 		( new SharedTextWatcher( $this->notes( ... ), $worker ) )->boot();
 
 		$is_cli = defined( 'WP_CLI' ) && \WP_CLI;
@@ -135,6 +139,13 @@ final class IndexingModule {
 	}
 
 	/**
+	 * Whether any known membership plugin or custom members-only filter is active on this site.
+	 */
+	public function has_membership_protection(): bool {
+		return MembersOnly::is_active();
+	}
+
+	/**
 	 * Has somebody look soon whether the current site needs another index, because its code has changed, and whether others
 	 * may read its posts than before. Otherwise that happens every hour.
 	 *
@@ -145,7 +156,7 @@ final class IndexingModule {
 		$this->worker()->continue_later();
 		$this->worker()->compare_later();
 		// What ended PHP may be repaired now.
-		wp_schedule_single_event( time(), Worker::FIND, array( array() ) );
+		SharedTextWatcher::retry_unprinted_later();
 	}
 
 	/**
@@ -161,23 +172,7 @@ final class IndexingModule {
 	 * Prepares the current site for a time in which nobody watches its posts change.
 	 */
 	public function stop(): void {
-		$this->worker()->unschedule();
-
-		for ( $tries = 0; $tries < 3; $tries++ ) {
-			try {
-				$states = $this->states();
-				$state  = $states->latest();
-
-				$state->stop_watching();
-				$states->save( $state );
-
-				return;
-			} catch ( DatabaseError $error ) {
-				if ( $tries === 2 ) {
-					throw $error;
-				}
-			}
-		}
+		$this->worker()->stop( $this->states( ... ) );
 	}
 
 	/**
@@ -187,14 +182,14 @@ final class IndexingModule {
 		$this->worker()->unschedule();
 		$this->printing()->forget();
 		Tables::drop_all( $this->database(), $GLOBALS['wpdb']->prefix );
-		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, self::LOCK_OPTION ) );
+		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, Catalog::SNAPSHOT_OPTION, self::LOCK_OPTION ) );
 	}
 
 	private function worker(): Worker {
 		return new Worker(
 			fn () => $this->lock(),
 			fn () => $this->wanted( $this->printed_names() ),
-			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? $this->go_on_elsewhere( ... ) : null ), $this->tokenizer( ... ), 500 ),
+			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? fn () => $this->worker()->recover_after_crash() : null ), $this->tokenizer( ... ), 500 ),
 			fn () => new CheckIndex( $this->states(), $this->storage() ),
 			fn () => new RebuildIndex( $this->states(), $this->storage() ),
 			$this->index_changes( ... ),
@@ -245,33 +240,45 @@ final class IndexingModule {
 	 * if it has cookies, plugins may have unlocked something for it long before a post is printed.
 	 */
 	private function is_for_visitors(): bool {
-		return ! is_admin() && ! is_user_logged_in() && ! isset( $_SERVER['HTTP_COOKIE'] );
+		return ! $this->had_credentials_at_boot
+			&& ! is_admin()
+			&& ! is_user_logged_in()
+			&& ! isset( $_SERVER['HTTP_COOKIE'] )
+			&& ! isset( $_SERVER['HTTP_AUTHORIZATION'] )
+			&& ! isset( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] );
+	}
+
+	/**
+	 * Captures at boot, before forget_sender() can strip superglobals, whether any earlier plugin could have observed
+	 * HTTP cookie/authorization headers, a client certificate, an active PHP session, or an already-authenticated user.
+	 */
+	private static function request_has_credentials(): bool {
+		foreach ( array( 'HTTP_COOKIE', 'HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION' ) as $header ) {
+			if ( isset( $_SERVER[ $header ] ) && $_SERVER[ $header ] !== '' ) {
+				return true;
+			}
+		}
+
+		if ( isset( $_SERVER['SSL_CLIENT_VERIFY'] ) && ! in_array( strtoupper( (string) $_SERVER['SSL_CLIENT_VERIFY'] ), array( '', 'NONE' ), true ) ) {
+			return true;
+		}
+
+		if ( session_status() === PHP_SESSION_ACTIVE ) {
+			return true;
+		}
+
+		return isset( $GLOBALS['current_user'] ) && $GLOBALS['current_user'] instanceof \WP_User && $GLOBALS['current_user']->ID > 0;
 	}
 
 	/**
 	 * @return list<string> What decides which blocks and shortcodes are printed, as influences on the index.
 	 */
 	private function printed_names(): array {
-		$state = $this->states()->latest();
-		$known = PrintedNames::known( ( $state->next() ?? $state->live() )?->blueprint->corpus->influences ?? array() );
+		$state   = $this->states()->latest();
+		$known   = PrintedNames::known( ( $state->next() ?? $state->live() )?->blueprint->corpus->influences ?? array() );
+		$channel = defined( 'WP_CLI' ) && \WP_CLI ? 'cli' : 'cron';
 
-		return $known && ! $this->is_for_visitors() ? $known : ( new PrintedNames() )->influences( $known );
-	}
-
-	/**
-	 * A block or shortcode has ended this process while it was at work.
-	 */
-	private function go_on_elsewhere(): void {
-		$this->lock()->release();
-		// Somebody may have asked WordPress for an event since that post was begun, see SharedTextWatcher::find().
-		$this->worker()->free_memory();
-		$this->worker()->continue_later();
-
-		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
-			\WP_CLI::error( __( 'A block or shortcode has stopped this command. Run it again: it reads that post only as it is stored. "wp ikes-fast-site-search status" says which one it is.', 'ikes-fast-site-search' ), false );
-			// Whatever else happens at the end of a process comes first.
-			register_shutdown_function( fn () => exit( 1 ) );
-		}
+		return $known && ! $this->is_for_visitors() ? $known : ( new PrintedNames() )->influences( $known, $channel );
 	}
 
 	private function matches_analysis( Blueprint $blueprint ): bool {

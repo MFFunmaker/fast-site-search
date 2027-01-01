@@ -82,39 +82,74 @@ final readonly class PostingBlock {
 	}
 
 	/**
-	 * @return array{int, non-empty-array<int, int>, array<int, int>, non-empty-array<int, int>} The first post, the steps, the
-	 *     numbers and the codes, as IndexReader::occurrences() gives them.
+	 * @return array{int, non-empty-array<int, int>, array<int, int>|null, non-empty-array<int, int>} The first post, the
+	 *     steps, the palette numbers (or null when unnumbered so each step index matches its code index), and the codes.
 	 */
 	public static function unpack( string $block ): array {
 		$length = strlen( $block ) - self::CHECKSUM;
 
-		if ( $length < 1 || crc32( substr( $block, 0, $length ) ) !== unpack( 'V', $block, $length )[1] ) {
+		if ( $length < 5 || crc32( substr( $block, 0, $length ) ) !== unpack( 'V', $block, $length )[1] ) {
 			throw new RuntimeException( 'A part of the index is damaged.' );
 		}
 
 		$form        = ord( $block[0] );
 		$is_numbered = $form >= self::NUMBERED;
 		$of_step     = $is_numbered ? $form - self::NUMBERED : $form;
-		$known       = $is_numbered ? ord( $block[5] ) : 0;
-		$at          = $is_numbered ? 6 + 4 * $known : 5;
-		$count       = intdiv( $length - $at, $of_step + ( $is_numbered ? 1 : 4 ) );
-		$post_id     = unpack( 'V', $block, 1 )[1];
 
-		if ( $is_numbered ) {
-			return array(
-				$post_id,
-				unpack( self::FORMATS[ $of_step ] . $count, $block, $at ),
-				unpack( "C$count", $block, $at + $count * $of_step ),
-				unpack( "V$known", $block, 6 ),
-			);
+		if ( ! isset( self::FORMATS[ $of_step ] ) ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
 		}
 
-		return array(
-			$post_id,
-			unpack( self::FORMATS[ $of_step ] . $count, $block, $at + 4 * $count ),
-			range( 0, $count ),
-			unpack( "V$count", $block, $at ),
-		);
+		if ( $is_numbered ) {
+			if ( $length < 6 ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
+			$known = ord( $block[5] );
+
+			if ( $known < 1 ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
+			$at      = 6 + 4 * $known;
+			$stride  = $of_step + 1;
+			$payload = $length - $at;
+
+			if ( $payload <= 0 || $payload % $stride !== 0 ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
+			$count   = intdiv( $payload, $stride );
+			$post_id = unpack( 'V', $block, 1 )[1];
+			$steps   = unpack( self::FORMATS[ $of_step ] . $count, $block, $at );
+			$numbers = unpack( "C$count", $block, $at + $count * $of_step );
+			$codes   = unpack( "V$known", $block, 6 );
+
+			if ( ! $steps || ! $numbers || ! $codes || min( $numbers ) < 1 || max( $numbers ) > $known ) {
+				throw new RuntimeException( 'A part of the index is damaged.' );
+			}
+
+			return array( $post_id, $steps, $numbers, $codes );
+		}
+
+		$at      = 5;
+		$stride  = $of_step + 4;
+		$payload = $length - $at;
+
+		if ( $payload <= 0 || $payload % $stride !== 0 ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		$count   = intdiv( $payload, $stride );
+		$post_id = unpack( 'V', $block, 1 )[1];
+		$steps   = unpack( self::FORMATS[ $of_step ] . $count, $block, $at + 4 * $count );
+		$codes   = unpack( "V$count", $block, $at );
+
+		if ( ! $steps || ! $codes ) {
+			throw new RuntimeException( 'A part of the index is damaged.' );
+		}
+
+		return array( $post_id, $steps, null, $codes );
 	}
 
 	/**
@@ -124,10 +159,18 @@ final readonly class PostingBlock {
 		[ $post_id, $steps, $numbers, $codes ] = self::unpack( $block );
 		$parts                                 = array();
 
-		foreach ( $steps as $i => $step ) {
-			$post_id += $step;
-			$parts[]  = $post_id;
-			$parts[]  = $codes[ $numbers[ $i ] ];
+		if ( $numbers === null ) {
+			foreach ( $steps as $i => $step ) {
+				$post_id += $step;
+				$parts[]  = $post_id;
+				$parts[]  = $codes[ $i ];
+			}
+		} else {
+			foreach ( $steps as $i => $step ) {
+				$post_id += $step;
+				$parts[]  = $post_id;
+				$parts[]  = $codes[ $numbers[ $i ] ];
+			}
 		}
 
 		return pack( 'V*', ...$parts );

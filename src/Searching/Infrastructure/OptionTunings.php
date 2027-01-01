@@ -13,13 +13,20 @@ final readonly class OptionTunings implements Tunings {
 
 	public const string OPTION = 'ikes_fast_site_search_tuning';
 
+	/** @var array<string, float> Normalized add-on default weights aligned to the whole-number settings slider scale. */
+	private array $usual;
+
 	/**
 	 * @param array<string, float> $usual What the fields are worth that other plugins add, as long as the owner hasn't
 	 *     changed it.
 	 */
-	public function __construct(
-		private array $usual,
-	) {}
+	public function __construct( array $usual ) {
+		// The settings page sliders only show whole numbers; keep positive fractional add-on weights searchable (>= 1.0).
+		$this->usual = array_map(
+			static fn ( float $weight ): float => is_finite( $weight ) && $weight > 0.0 ? min( (float) Tuning::MOST, max( 1.0, round( $weight ) ) ) : 0.0,
+			$usual
+		);
+	}
 
 	public function current(): Tuning {
 		$saved = get_option( self::OPTION );

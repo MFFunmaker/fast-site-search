@@ -35,16 +35,28 @@ final readonly class ChangeNotes {
 	) {}
 
 	/**
-	 * @param list<int> $post_ids Any posts, also of kinds that are not indexed.
-	 * @param int|null  $revision The time, if it is not given.
+	 * @param list<int> $post_ids   Any posts, also of kinds that are not indexed.
+	 * @param int|null  $revision   The time, if it is not given.
+	 * @param bool      $noted_next Set to true when a building next generation also received changes.
 	 *
-	 * @return bool Whether searches find any of them, or did.
+	 * @return list<int> Post IDs that matched the live index (or searchable corpus) and were queued.
 	 */
-	public function posts( array $post_ids, ?int $revision = null ): bool {
-		$are_found  = false;
-		$revision ??= time();
-		$this->printing->try_again( $post_ids );
+	public function posts( array $post_ids, ?int $revision = null, bool &$noted_next = false ): array {
+		$noted_next = false;
+
+		if ( ! $post_ids ) {
+			return array();
+		}
+
 		$state = $this->states->latest();
+
+		if ( ! $state->live() && ! $state->next() ) {
+			return array();
+		}
+
+		$revision ??= time();
+		$all_found = array();
+		$try_again = array();
 
 		sort( $post_ids );
 
@@ -67,18 +79,25 @@ final readonly class ChangeNotes {
 				);
 
 				if ( $matched ) {
-					$are_found = true;
+					array_push( $all_found, ...$matched );
+					array_push( $try_again, ...$matched );
 					$this->note( $state->live(), 'VALUES ' . Database::marks( $matched, "(%d,$revision)" ), $matched );
 				}
 			}
 
 			if ( $state->next() ) {
 				// Whatever is being read into the new index is not in its tables yet, so nothing can be left out.
+				$noted_next = true;
+				array_push( $try_again, ...$chunk );
 				$this->note( $state->next(), 'VALUES ' . Database::marks( $chunk, "(%d,$revision)" ), $chunk );
 			}
 		}
 
-		return $are_found;
+		if ( $try_again ) {
+			$this->printing->try_again( array_values( array_unique( $try_again ) ) );
+		}
+
+		return $all_found;
 	}
 
 	/**
@@ -133,23 +152,64 @@ final readonly class ChangeNotes {
 	}
 
 	/**
-	 * Notes all posts with one of these texts, and those that show such a post as a synced pattern. This one is slow, because
-	 * it reads the text of all posts.
+	 * Notes all posts with one of these texts, and those that show such a post as a synced pattern. Narrowed to indexed
+	 * post types/statuses plus synced patterns (wp_block) and scanned in ID-keyset chunks to avoid scanning unrelated
+	 * post types (orders, actions, attachments) or holding long table locks.
 	 *
 	 * @param list<string> $texts
 	 */
 	public function with_text( array $texts ): void {
-		$types = array();
+		$kept = $this->states->latest()->kept();
+
+		if ( ! $texts || ! $kept ) {
+			return;
+		}
+
+		$post_types    = array( 'wp_block' );
+		$post_statuses = array( 'publish' );
+
+		foreach ( $kept as $generation ) {
+			array_push( $post_types, ...$generation->blueprint->corpus->types );
+			array_push( $post_statuses, ...$generation->blueprint->corpus->statuses );
+		}
+
+		$post_types    = array_values( array_unique( $post_types ) );
+		$post_statuses = array_values( array_unique( $post_statuses ) );
+		$type_marks    = Database::marks( $post_types, '%s' );
+		$status_marks  = Database::marks( $post_statuses, '%s' );
+		$types         = array();
+		$chunk_size    = 5000;
 
 		while ( $texts ) {
-			$likes  = array_map( fn ( string $text ) => '%' . addcslashes( $text, '_%\\' ) . '%', $texts );
-			$found  = $this->db->rows(
-				"SELECT ID, post_type FROM %i WHERE post_type <> 'revision' AND (" . implode( ' OR ', array_fill( 0, count( $likes ), 'post_content LIKE %s OR post_excerpt LIKE %s' ) ) . ')',
-				array( $this->wpdb->posts, ...array_merge( ...array_map( fn ( string $like ) => array( $like, $like ), $likes ) ) )
-			);
-			$new    = array_diff_key( array_column( $found, 'post_type', 'ID' ), $types );
-			$types += $new;
-			$texts  = array_merge( ...array_map( self::of_pattern( ... ), array_keys( $new, 'wp_block', true ) ) );
+			$likes      = array_map( fn ( string $text ) => '%' . addcslashes( $text, '_%\\' ) . '%', $texts );
+			$like_args  = array_merge( ...array_map( fn ( string $like ) => array( $like, $like ), $likes ) );
+			$like_sql   = implode( ' OR ', array_fill( 0, count( $likes ), 'post_content LIKE %s OR post_excerpt LIKE %s' ) );
+			$last_id    = 0;
+			$new_blocks = array();
+
+			do {
+				$found       = $this->db->rows(
+					"SELECT ID, post_type FROM %i WHERE ID > %d AND post_type IN ($type_marks) AND post_status IN ($status_marks) AND ($like_sql) ORDER BY ID LIMIT %d",
+					array( $this->wpdb->posts, $last_id, ...$post_types, ...$post_statuses, ...$like_args, $chunk_size )
+				);
+				$found_count = count( $found );
+
+				foreach ( $found as $row ) {
+					$id        = (int) $row['ID'];
+					$post_type = (string) $row['post_type'];
+					$last_id   = $id;
+
+					if ( ! isset( $types[ $id ] ) ) {
+						$types[ $id ] = $post_type;
+
+						if ( $post_type === 'wp_block' ) {
+							$new_blocks[] = $id;
+						}
+					}
+				}
+			} while ( $found_count === $chunk_size );
+
+			$texts = $new_blocks ? array_merge( ...array_map( self::of_pattern( ... ), $new_blocks ) ) : array();
 		}
 
 		$this->posts( array_keys( $types ), self::SHOWS_A_CHANGE );
@@ -169,7 +229,12 @@ final readonly class ChangeNotes {
 	 */
 	public function unprinted(): array {
 		$given_up = $this->printing->given_up();
-		$this->posts( array_keys( $given_up ), self::SHOWS_A_CHANGE );
+
+		if ( $given_up ) {
+			$ids = array_keys( $given_up );
+			$this->printing->try_again( $ids );
+			$this->posts( $ids, self::SHOWS_A_CHANGE );
+		}
 
 		return array_merge( ...array_map( fn ( string $name ) => array( "[$name", '<!-- wp:' . strip_core_block_namespace( $name ) ), PostPrinter::dangerous( $given_up ) ) );
 	}

@@ -21,5 +21,6 @@ final readonly class RebuildIndex {
 
 		$this->storage->create( $state->start_build( $wanted ) );
 		$this->states->save( $state );
+		$this->storage->clean_up( $state->kept() );
 	}
 }

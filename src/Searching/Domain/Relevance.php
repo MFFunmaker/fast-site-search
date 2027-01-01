@@ -204,12 +204,23 @@ final class Relevance {
 	 * @return array<int, float>
 	 */
 	private static function promising( array $scores, array $best, int $most, float $rest ): array {
+		$has_best   = count( $best ) >= $most;
+		$has_scores = count( $scores ) >= $most;
+
+		if ( ! $has_best && ! $has_scores ) {
+			return $scores;
+		}
+
 		$lowest = -INF;
 
-		foreach ( array( $best, Ranking::top( $scores, $most ) ) as $some ) {
-			if ( count( $some ) >= $most ) {
-				$lowest = max( $lowest, min( $some ) );
-			}
+		if ( $has_best ) {
+			// $best is already maintained in descending score order by Ranking::top().
+			$lowest = (float) end( $best );
+		}
+
+		if ( $has_scores ) {
+			$top    = Ranking::top( $scores, $most );
+			$lowest = max( $lowest, (float) end( $top ) );
 		}
 
 		// A little less, because the last digits depend on the order in which numbers are added up.
@@ -256,8 +267,11 @@ final class Relevance {
 	 * @return array<int, float> By post.
 	 */
 	private function score( Clause $clause, float $rarity, array $part, ?array $only = null ): array {
-		$best   = array();
-		$values = &$this->values;
+		$best = array();
+
+		if ( count( $clause->readings ) > 1 ) {
+			$this->occurrences->load( $clause->terms(), $only, ...$part );
+		}
 
 		foreach ( $clause->readings as $reading ) {
 			$weights = $reading->weights();
@@ -268,37 +282,132 @@ final class Relevance {
 			$scores  = array();
 
 			foreach ( $this->occurrences->of( array_map( strval( ... ), array_keys( $weights ) ), $only, ...$part ) as $term => [ $post_id, $steps, $numbers, $codes ] ) {
-				$is_farther = $weights[ $term ] < $nearest;
+				$term_weight = $weights[ $term ];
+				$is_farther  = $term_weight < $nearest;
 
-				// When all posts matter, it is quicker to find out first what each code is worth.
+				// When all posts matter, evaluate the block's unique code palette once in bulk via algebraic partial evaluation.
 				if ( $only === null ) {
-					foreach ( $codes as $number => $code ) {
-						$codes[ $number ] = $values[ $code ] ??= $this->value( $code );
+					$unknown = array();
+
+					foreach ( $codes as $code ) {
+						if ( ! isset( $this->values[ $code ] ) ) {
+							$unknown[ $code ] = $code;
+						}
 					}
+
+					if ( $unknown ) {
+						$this->values += $this->occurrences->evaluate_codes( array_values( $unknown ), $this->engine, $this->eligibility );
+					}
+
+					$block_values = array();
+					$has_positive = false;
+
+					foreach ( $codes as $number => $code ) {
+						$val                     = $this->values[ $code ];
+						$block_values[ $number ] = $val;
+
+						if ( $val > 0.0 ) {
+							$has_positive = true;
+						}
+					}
+
+					// Whole-block skip when every code in the palette scores zero for the current query.
+					if ( ! $has_positive ) {
+						continue;
+					}
+
+					$cur_id = $post_id;
+					$acc    = 0.0;
+
+					if ( $numbers === null ) {
+						foreach ( $steps as $i => $step ) {
+							if ( $step !== 0 ) {
+								if ( $acc > 0.0 ) {
+									if ( $is_farther && ! isset( $scores[ $cur_id ] ) ) {
+										$farther[ $cur_id ] = $term_weight;
+									}
+
+									$scores[ $cur_id ] = ( $scores[ $cur_id ] ?? 0.0 ) + $acc;
+									$acc               = 0.0;
+								}
+
+								$cur_id += $step;
+							}
+
+							$acc += $block_values[ $i ];
+						}
+					} else {
+						foreach ( $steps as $i => $step ) {
+							if ( $step !== 0 ) {
+								if ( $acc > 0.0 ) {
+									if ( $is_farther && ! isset( $scores[ $cur_id ] ) ) {
+										$farther[ $cur_id ] = $term_weight;
+									}
+
+									$scores[ $cur_id ] = ( $scores[ $cur_id ] ?? 0.0 ) + $acc;
+									$acc               = 0.0;
+								}
+
+								$cur_id += $step;
+							}
+
+							$acc += $block_values[ $numbers[ $i ] ];
+						}
+					}
+
+					if ( $acc > 0.0 ) {
+						if ( $is_farther && ! isset( $scores[ $cur_id ] ) ) {
+							$farther[ $cur_id ] = $term_weight;
+						}
+
+						$scores[ $cur_id ] = ( $scores[ $cur_id ] ?? 0.0 ) + $acc;
+					}
+
+					continue;
 				}
 
-				foreach ( $steps as $i => $step ) {
-					$post_id += $step;
+				if ( $numbers === null ) {
+					foreach ( $steps as $i => $step ) {
+						$post_id += $step;
 
-					if ( $only === null ) {
-						$value = $codes[ $numbers[ $i ] ];
-					} elseif ( isset( $only[ $post_id ] ) ) {
+						if ( ! isset( $only[ $post_id ] ) ) {
+							continue;
+						}
+
+						$code  = $codes[ $i ];
+						$value = $this->values[ $code ] ??= $this->value( $code );
+
+						if ( $value <= 0.0 ) {
+							continue;
+						}
+
+						if ( $is_farther && ! isset( $scores[ $post_id ] ) ) {
+							$farther[ $post_id ] = $term_weight;
+						}
+
+						$scores[ $post_id ] = ( $scores[ $post_id ] ?? 0.0 ) + $value;
+					}
+				} else {
+					foreach ( $steps as $i => $step ) {
+						$post_id += $step;
+
+						if ( ! isset( $only[ $post_id ] ) ) {
+							continue;
+						}
+
 						$code  = $codes[ $numbers[ $i ] ];
-						$value = $values[ $code ] ??= $this->value( $code );
-					} else {
-						continue;
-					}
+						$value = $this->values[ $code ] ??= $this->value( $code );
 
-					if ( $value <= 0 ) {
-						continue;
-					}
+						if ( $value <= 0.0 ) {
+							continue;
+						}
 
-					// The nearest terms come first, so the first one that a post has is its nearest.
-					if ( $is_farther && ! isset( $scores[ $post_id ] ) ) {
-						$farther[ $post_id ] = $weights[ $term ];
-					}
+						if ( $is_farther && ! isset( $scores[ $post_id ] ) ) {
+							$farther[ $post_id ] = $term_weight;
+						}
 
-					$scores[ $post_id ] = ( $scores[ $post_id ] ?? 0.0 ) + $value;
+						$scores[ $post_id ] = ( $scores[ $post_id ] ?? 0.0 ) + $value;
+					}
 				}
 			}
 
@@ -328,9 +437,9 @@ final class Relevance {
 	}
 
 	private function value( int $code ): float {
-		$occurrence = $this->occurrences->meaning( $code );
+		$evaluated = $this->occurrences->evaluate_codes( array( $code ), $this->engine, $this->eligibility );
 
-		return $this->eligibility->allows( $occurrence->type, $occurrence->status ) ? $this->engine->value( $occurrence ) : 0.0;
+		return $evaluated[ $code ] ?? 0.0;
 	}
 
 	/**

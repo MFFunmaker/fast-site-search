@@ -66,4 +66,9 @@ interface IndexManagement {
 	 * @param float $seconds About how long.
 	 */
 	public function work( float $seconds ): void;
+
+	/**
+	 * Signed WP-Cron trigger URL that lets the settings page poke background indexing without cookies.
+	 */
+	public function cron_url(): string;
 }

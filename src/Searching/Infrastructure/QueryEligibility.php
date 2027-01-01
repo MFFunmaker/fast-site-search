@@ -26,6 +26,9 @@ final class QueryEligibility implements Eligibility {
 	/** @var array<string, array<string, bool>> By type and status, because a search asks for the same ones very often. */
 	private array $allowed = array();
 
+	/** @var array<string, bool> Memoized uses_only_tables() answers by allowlist+order key. */
+	private array $only_tables_cache = array();
+
 	/**
 	 * @param Database     $db
 	 * @param string       $posts            The posts table.
@@ -92,6 +95,21 @@ final class QueryEligibility implements Eligibility {
 	 * @return list<int> Those that meet all conditions at this moment, whatever the index says, in the same order.
 	 */
 	public function among( array $post_ids ): array {
+		if ( ! $post_ids ) {
+			return array();
+		}
+
+		// Chunk large ID sets (e.g. nopaging => true) into PK lookups so we never trigger a full wp_posts scan.
+		if ( count( $post_ids ) > 1000 ) {
+			$kept = array();
+
+			foreach ( array_chunk( $post_ids, 1000 ) as $chunk ) {
+				array_push( $kept, ...array_keys( $this->everything->keep( array_fill_keys( $chunk, true ) ) ) );
+			}
+
+			return $kept;
+		}
+
 		return array_keys( $this->everything->keep( array_fill_keys( $post_ids, true ) ) );
 	}
 
@@ -147,22 +165,62 @@ final class QueryEligibility implements Eligibility {
 	 * @param string       $order   The query's order in SQL, because that can have subqueries too.
 	 */
 	public function uses_only_tables( array $allowed, string $order = '' ): bool {
-		$known   = array_fill_keys( array_map( strtolower( ... ), $allowed ), true );
-		$cleaned = (string) preg_replace( "/'(?:[^'\\\\]++|\\\\.|'')*+'/", '', "$this->join $this->where $order" );
+		$lower     = array_map( strtolower( ... ), $allowed );
+		$cache_key = implode( ',', $lower ) . "\0" . $order;
 
-		// Catch every table introduced by JOIN or FROM (including subqueries like NOT IN (SELECT ... FROM wp_postmeta)).
-		preg_match_all( '/\b(?:JOIN|FROM)\s+`?([a-zA-Z0-9_]+)`?/i', $cleaned, $matches );
+		if ( isset( $this->only_tables_cache[ $cache_key ] ) ) {
+			return $this->only_tables_cache[ $cache_key ];
+		}
+
+		$known      = array_fill_keys( $lower, true );
+		$strip      = "~'(?:[^'\\\\]++|\\\\.|'')*+'|\"(?:[^\"\\\\]++|\\\\.|\"\")*+\"|/\*.*?\*/|--(?:[ \t\r]|$)[^\n]*|#[^\n]*~s";
+		$clean_join = (string) preg_replace( $strip, ' ', $this->join );
+		$cleaned    = (string) preg_replace( $strip, ' ', "$this->join $this->where $order" );
+
+		// Reject comma-joins inside JOIN clauses (outside parenthesized ON/USING/function expressions).
+		if ( trim( $clean_join ) !== '' ) {
+			if ( ! preg_match( '/\b(?:STRAIGHT_)?JOIN\b/i', $clean_join ) ) {
+				$this->only_tables_cache[ $cache_key ] = false;
+
+				return false;
+			}
+
+			$depth = 0;
+
+			for ( $i = 0, $end = strlen( $clean_join ); $i < $end; $i++ ) {
+				$ch = $clean_join[ $i ];
+
+				if ( $ch === '(' ) {
+					++$depth;
+				} elseif ( $ch === ')' ) {
+					--$depth;
+				} elseif ( $ch === ',' && $depth === 0 ) {
+					$this->only_tables_cache[ $cache_key ] = false;
+
+					return false;
+				}
+			}
+		}
+
+		// Reject comma-joins inside FROM subqueries such as FROM wp_posts, wp_postmeta.
+		if ( preg_match( '/\bFROM\s+(?:`?[a-zA-Z0-9_]+`?\.)?`?[a-zA-Z0-9_]+`?(?:\s+(?:AS\s+)?`?[a-zA-Z0-9_]+`?)?\s*,/i', $cleaned ) === 1 ) {
+			$this->only_tables_cache[ $cache_key ] = false;
+
+			return false;
+		}
+
+		// Catch every table introduced by STRAIGHT_JOIN, JOIN, or FROM (including optional schema prefix).
+		preg_match_all( '/\b(?:STRAIGHT_JOIN|JOIN|FROM)\s+(?:`?[a-zA-Z0-9_]+`?\.)?`?([a-zA-Z0-9_]+)`?/i', $cleaned, $matches );
 
 		foreach ( $matches[1] as $table ) {
 			if ( ! isset( $known[ strtolower( $table ) ] ) ) {
+				$this->only_tables_cache[ $cache_key ] = false;
+
 				return false;
 			}
 		}
 
-		// Also reject comma-joins or unparsed table joins where JOIN syntax was omitted.
-		if ( trim( $this->join ) !== '' && ! preg_match( '/\bJOIN\b/i', $this->join ) ) {
-			return false;
-		}
+		$this->only_tables_cache[ $cache_key ] = true;
 
 		return true;
 	}

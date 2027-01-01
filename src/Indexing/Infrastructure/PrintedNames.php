@@ -29,7 +29,7 @@ final class PrintedNames {
 		. 'ultimatemember|vc-(?:basic|masonry)-grid|watupro|woof|wpp|wpstatistics|wpv-view';
 
 	/** These plugins change how a block looks, but not whether it is there. */
-	private const array HARMLESS = array( 'advanced-custom-fields', 'kadence-blocks', 'learnpress', 'polylang', 'simple-membership', 'tutor', 'woocommerce', 'wordpress-seo', 'wp-seopress', 'wp-user-avatar' );
+	private const array HARMLESS = array( 'advanced-custom-fields', 'learnpress', 'polylang', 'tutor', 'woocommerce', 'wordpress-seo', 'wp-seopress' );
 
 	/** Counted up when the same post gives another text than before, so that all posts are read again. */
 	private const string VERSION = '1';
@@ -127,13 +127,14 @@ final class PrintedNames {
 	 * what it knew itself. Otherwise they would make the index anew by turns, for ever.
 	 *
 	 * @param list<string> $influences On the present index.
+	 * @param string       $channel    Execution channel ('cli' or 'cron').
 	 *
 	 * @return list<string>
 	 */
-	public function influences( array $influences ): array {
+	public function influences( array $influences, string $channel = 'cron' ): array {
 		$known = self::known( $influences );
 		$here  = self::VERSION . '-' . md5( $this->pattern . implode( ' ', $this->hiders ) ) . ( $this->hiders ? self::HIDES : '' );
-		$kind  = self::INFLUENCE . ( defined( 'WP_CLI' ) && \WP_CLI ? 'cli:' : 'cron:' );
+		$kind  = self::INFLUENCE . $channel . ':';
 
 		if ( array_filter( $known, fn ( string $influence ) => str_ends_with( $influence, ":$here" ) ) ) {
 			return $known;

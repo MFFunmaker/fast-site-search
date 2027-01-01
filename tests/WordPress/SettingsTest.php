@@ -5,6 +5,7 @@
  */
 
 use IkesFastSiteSearch\Administration\WordPress\FieldNames;
+use IkesFastSiteSearch\Indexing\WordPress\Worker;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( function () {
@@ -386,7 +387,11 @@ it( 'tells that a changed pattern waits until the posts with it are found', func
 } );
 
 it( 'tells the page where to have the work done that only visitors can do', function () {
-	expect( settings_page()['data']['cron'] )->toBe( 'http://example.test/wp-cron.php?ikes_fast_site_search_work=1' );
+	$cron   = settings_page()['data']['cron'];
+	$prefix = 'http://example.test/wp-cron.php?ikes_fast_site_search_work=';
+
+	expect( str_starts_with( $cron, $prefix ) )->toBeTrue()
+		->and( Worker::is_valid_cron_token( substr( $cron, strlen( $prefix ) ) ) )->toBeTrue();
 } );
 
 it( 'suggests the custom fields that people see, with what is in them', function () {

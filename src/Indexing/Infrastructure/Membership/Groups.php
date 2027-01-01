@@ -5,13 +5,13 @@ namespace IkesFastSiteSearch\Indexing\Infrastructure\Membership;
 use Groups_Cache;
 use Groups_Post_Access;
 
-final readonly class Groups extends MembershipPlugin {
+final class Groups extends MembershipPlugin {
 
-	public const array RULES = array( 'groups-read', 'groups_options' );
+	public const array RULES = array( 'groups-read', 'groups-groups_read_post', 'groups_options' );
 
 	public function among( array $post_ids ): array {
 		if ( ! $this->is_filtered( 'groups_post_access_user_can_read_post' ) ) {
-			$post_ids = $this->with_fields( $post_ids, array( 'groups-read' ) );
+			$post_ids = $this->with_fields( $post_ids, array( 'groups-read', 'groups-groups_read_post' ) );
 		}
 
 		return $this->ask(

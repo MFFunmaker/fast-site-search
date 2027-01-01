@@ -2,7 +2,6 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use IkesFastSiteSearch\Indexing\Domain\Posting;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use RuntimeException;
 
@@ -12,6 +11,12 @@ use RuntimeException;
  */
 final class Catalog {
 
+
+	/** Autoloaded WordPress option mirroring active catalog metadata and a persistent revision token for zero-SQL loads. */
+	public const string SNAPSHOT_OPTION = 'ikes_fast_site_search_catalog';
+
+	/** Cap autoloaded snapshot size so sites with huge custom-field catalogs never bloat wp_options alloptions. */
+	private const int MAX_SNAPSHOT_BYTES = 16_384;
 
 	/**
 	 * Stands for every kind of post that came after all numbers were taken.
@@ -161,6 +166,85 @@ final class Catalog {
 			);
 			$this->dirty_kinds = array();
 		}
+	}
+
+	/**
+	 * Persists an autoloaded snapshot of active fields, kinds, and a fresh revision token after a committed index write.
+	 * Readers use it to skip the metadata SQL query entirely and key optional single-host APCu L1 entries safely.
+	 */
+	public function save_snapshot(): void {
+		if ( ! function_exists( 'update_option' ) ) {
+			return;
+		}
+
+		$plain_fields = array();
+		$plain_kinds  = array();
+
+		foreach ( $this->fields as $id => [ $name, $posts, $length ] ) {
+			if ( $posts > 0 ) {
+				$plain_fields[ $id ] = array( $name, (float) $length / $posts );
+			}
+		}
+
+		foreach ( $this->kinds as $id => [ $type, $status, $posts ] ) {
+			if ( $posts > 0 ) {
+				$plain_kinds[ $id ] = array( $type, $status, $posts );
+			}
+		}
+
+		$revision = bin2hex( random_bytes( 6 ) );
+		$full     = wp_json_encode(
+			array(
+				't' => $this->tables->terms,
+				'r' => $revision,
+				'f' => $plain_fields,
+				'k' => $plain_kinds,
+			),
+			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+		);
+
+		if ( is_string( $full ) && strlen( $full ) <= self::MAX_SNAPSHOT_BYTES ) {
+			update_option( self::SNAPSHOT_OPTION, $full, true );
+
+			return;
+		}
+
+		$minimal = wp_json_encode(
+			array(
+				't' => $this->tables->terms,
+				'r' => $revision,
+			),
+			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+		);
+
+		if ( is_string( $minimal ) ) {
+			update_option( self::SNAPSHOT_OPTION, $minimal, true );
+		}
+	}
+
+	/**
+	 * Reads the autoloaded catalog snapshot when it matches the active generation's terms table.
+	 *
+	 * @return array{r: string, f?: array<int|string, array{string, float|int}>, k?: array<int|string, array{string, string, int}>}|null
+	 */
+	public static function read_snapshot( string $terms_table ): ?array {
+		if ( ! function_exists( 'get_option' ) ) {
+			return null;
+		}
+
+		$raw = get_option( self::SNAPSHOT_OPTION );
+
+		if ( ! is_string( $raw ) || $raw === '' ) {
+			return null;
+		}
+
+		$data = json_decode( $raw, true );
+
+		if ( ! is_array( $data ) || ( $data['t'] ?? null ) !== $terms_table || ! is_string( $data['r'] ?? null ) || $data['r'] === '' ) {
+			return null;
+		}
+
+		return $data;
 	}
 
 	private function add_field( int $number, string $name, int $posts, int $length ): void {

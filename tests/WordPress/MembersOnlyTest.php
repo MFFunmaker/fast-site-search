@@ -62,9 +62,11 @@ function tables_with_word( string $word ): array {
 	foreach ( $wpdb->get_col( "SHOW TABLES LIKE '{$wpdb->prefix}ikes\\_fast\\_site\\_search\\_%'" ) as $table ) {
 		foreach ( $wpdb->get_results( "SELECT * FROM $table", ARRAY_A ) as $row ) {
 			foreach ( $row as $value ) {
-				$unpacked = str_starts_with( (string) $value, '1' ) ? (string) @gzinflate( substr( (string) $value, 1 ) ) : '';
+				$raw      = (string) $value;
+				$tag      = $raw[0] ?? '';
+				$unpacked = ( $tag === '1' || $tag === '2' ) ? (string) @gzinflate( substr( $raw, 1 ) ) : '';
 
-				if ( str_contains( "$value $unpacked", $word ) ) {
+				if ( str_contains( "$raw $unpacked", $word ) ) {
 					$found[] = $table;
 					continue 3;
 				}
@@ -288,8 +290,9 @@ it( 'follows soon when a plugin that protects posts is turned on or off', functi
 } );
 
 it( 'follows soon when a rule changes, or what it is about', function ( string $change, bool $is_rule ) {
-	$id     = a_post( 'Handbook' );
-	$parent = a_post( 'Books' );
+	$id         = a_post( 'Handbook' );
+	$parent     = a_post( 'Books' );
+	$parent_cat = wp_insert_term( 'Restricted Parent', 'category' )['term_id'];
 	update_option( 'no_rule', 1 );
 	add_post_meta( $id, 'a_rule', 'gold' );
 	add_term_meta( 1, 'a_rule', 'gold' );
@@ -312,7 +315,8 @@ it( 'follows soon when a rule changes, or what it is about', function ( string $
 		'a table'                  => $GLOBALS['wpdb']->query( "\n\tdelete FROM {$GLOBALS['wpdb']->options} WHERE option_name = 'table_of_rules'" ),
 		'a post is saved'          => wp_update_post( array( 'ID' => $id, 'post_title' => 'Handbook of doors' ) ),
 		'a page is put below one'  => wp_update_post( array( 'ID' => $id, 'post_parent' => $parent ) ),
-		'a category is edited'     => wp_update_term( 1, 'category', array( 'description' => 'It may be below another one now.' ) ),
+		'a category description'   => wp_update_term( 1, 'category', array( 'description' => 'Unrelated description edit.' ) ),
+		'a category is moved'      => wp_update_term( 1, 'category', array( 'parent' => $parent_cat ) ),
 	};
 
 	expect( wp_next_scheduled( 'ikes_fast_site_search_compare', array( 0 ) ) )->toBeFalse();
@@ -333,7 +337,8 @@ it( 'follows soon when a rule changes, or what it is about', function ( string $
 	array( 'a table', true ),
 	array( 'a post is saved', false ),
 	array( 'a page is put below one', true ),
-	array( 'a category is edited', true ),
+	array( 'a category description', false ),
+	array( 'a category is moved', true ),
 ) );
 
 it( 'waits with the comparison until no other process is at work', function () {

@@ -41,7 +41,7 @@ final readonly class Findings {
 							continue;
 						}
 
-						$code = $codes[ $numbers[ $i ] ];
+						$code = $codes[ $numbers === null ? $i : $numbers[ $i ] ];
 
 						if ( ! isset( $amounts[ $code ] ) ) {
 							$occurrence       = $this->occurrences->meaning( $code );

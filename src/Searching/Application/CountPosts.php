@@ -67,15 +67,6 @@ final readonly class CountPosts {
 			return $forms ? $forms[0]->posts : 0;
 		}
 
-		$posts = array();
-
-		foreach ( $this->occurrences->of( array_column( $forms, 'text' ) ) as [ $post_id, $steps ] ) {
-			foreach ( $steps as $step ) {
-				$post_id          += $step;
-				$posts[ $post_id ] = true;
-			}
-		}
-
-		return count( $posts );
+		return $this->occurrences->count_posts( array_column( $forms, 'text' ) );
 	}
 }

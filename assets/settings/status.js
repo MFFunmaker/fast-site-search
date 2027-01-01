@@ -149,7 +149,7 @@
 		 * that is behind a password as a whole answers nothing without them.
 		 */
 		const startCron = async () => {
-			const request = ( credentials ) => fetch( start.cron, { mode: 'no-cors', credentials } );
+			const request = ( credentials ) => fetch( start.cron, { credentials } );
 
 			( await request( 'omit' ) ).ok || await request( 'same-origin' );
 		};

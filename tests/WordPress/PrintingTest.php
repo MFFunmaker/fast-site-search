@@ -8,6 +8,7 @@
 use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
 use IkesFastSiteSearch\Indexing\WordPress\SharedTextWatcher;
+use IkesFastSiteSearch\Indexing\WordPress\Worker;
 use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
@@ -196,10 +197,15 @@ it( 'refuses a shortcode only what changes the database', function ( string $sta
 	'create'   => array( 'CREATE TABLE IF NOT EXISTS <table> (id int)', true ),
 	'alter'    => array( "ALTER TABLE <table> COMMENT ''", true ),
 	'drop'     => array( 'DROP TABLE IF EXISTS <table>_2', true ),
-	'truncate' => array( 'TRUNCATE TABLE <table>', true ),
-	'select'   => array( "SELECT 'delete from', COUNT(*) FROM <table>", false ),
-	'show'     => array( 'SHOW COLUMNS FROM <table>', false ),
-	'set'      => array( 'SET SESSION group_concat_max_len = 100000', false ),
+	'truncate'         => array( 'TRUNCATE TABLE <table>', true ),
+	'select'           => array( "SELECT 'delete from', COUNT(*) FROM <table>", false ),
+	'show'             => array( 'SHOW COLUMNS FROM <table>', false ),
+	'set'              => array( 'SET SESSION group_concat_max_len = 100000', true ),
+	'leading comment'  => array( '/* note */ UPDATE <table> SET link_name = "" WHERE 1 = 0', true ),
+	'exec comment'     => array( '/*!50000 DELETE FROM <table> WHERE 1 = 0 */', true ),
+	'for update'       => array( 'SELECT COUNT(*) FROM <table> FOR UPDATE', true ),
+	'release lock'     => array( "SELECT RELEASE_LOCK('ikes_fast_site_search_lock')", true ),
+	'stacked query'    => array( 'SELECT 1; DELETE FROM <table> WHERE 1 = 0', true ),
 ) );
 
 it( 'reads a post as it is stored when something outside of its blocks and shortcodes fails', function () {
@@ -318,12 +324,11 @@ it( 'does what waits for WP-Cron when the settings page asks for it, also where 
 	// Without a limit, WordPress has nothing to raise.
 	$limit = ini_set( 'memory_limit', '1G' );
 
-	// It has taken its lock, and nothing came of it. The owner's browser sends its cookies.
+	// It has taken its lock, and nothing came of it. Clean cookie-less cron trigger with signed token runs and prints.
 	set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) ) );
-	$here                          = $_SERVER;
-	$_SERVER                       = array( 'REQUEST_METHOD' => 'GET', 'REMOTE_ADDR' => '10.0.0.7' ) + $here;
-	$_GET['ikes_fast_site_search_work'] = '1';
-	$_COOKIE[ LOGGED_IN_COOKIE ]   = wp_generate_auth_cookie( 1, time() + 60, 'logged_in' );
+	$here                               = $_SERVER;
+	$_SERVER                            = array( 'REQUEST_METHOD' => 'GET', 'REMOTE_ADDR' => '10.0.0.7' ) + $here;
+	$_GET['ikes_fast_site_search_work'] = Worker::cron_token();
 	unset( $GLOBALS['current_user'] );
 
 	try {
@@ -336,7 +341,7 @@ it( 'does what waits for WP-Cron when the settings page asks for it, also where 
 			}
 		);
 
-		expect( get_current_user_id() )->toBe( $is_cron ? 0 : 1 )->and( $_SERVER['REMOTE_ADDR'] === '10.0.0.7' )->toBe( ! $is_cron );
+		expect( get_current_user_id() )->toBe( 0 )->and( $_SERVER['REMOTE_ADDR'] === '10.0.0.7' )->toBe( ! $is_cron );
 	} finally {
 		$_GET    = $_COOKIE = array();
 		$_SERVER = $here;
@@ -352,6 +357,55 @@ it( 'does what waits for WP-Cron when the settings page asks for it, also where 
 	'by its address'     => true,
 	'not on other pages' => false,
 ) );
+
+it( 'refuses unsigned cron nudges and refuses printing when cookies arrived at boot', function () {
+	$pattern = a_post( 'Woods', '<p>Walnut</p>', array( 'post_type' => 'wp_block' ) );
+	$id      = a_post( 'Bench', "Oak <!-- wp:block {\"ref\":$pattern} /-->" );
+	$here    = $_SERVER;
+
+	// Unsigned request is ignored completely.
+	$_GET['ikes_fast_site_search_work'] = 'invalid-token';
+
+	try {
+		with_filter(
+			'wp_doing_cron',
+			'__return_true',
+			function () {
+				new_request();
+				do_action( 'wp_loaded' );
+			}
+		);
+	} finally {
+		$_GET = array();
+	}
+
+	expect( found( 'walnut' ) )->toBe( array() )->and( SharedTextWatcher::waiting() )->toBe( 1 );
+
+	// Signed request that arrived with admin cookies scrubs the sender and refuses to print blocks/shortcodes.
+	$_SERVER                            = array( 'REQUEST_METHOD' => 'GET', 'REMOTE_ADDR' => '10.0.0.7', 'HTTP_COOKIE' => 'wordpress_logged_in=1' ) + $here;
+	$_GET['ikes_fast_site_search_work'] = Worker::cron_token();
+	$_COOKIE[ LOGGED_IN_COOKIE ]        = wp_generate_auth_cookie( 1, time() + 60, 'logged_in' );
+	unset( $GLOBALS['current_user'] );
+
+	try {
+		with_filter(
+			'wp_doing_cron',
+			'__return_true',
+			function () {
+				new_request();
+				do_action( 'wp_loaded' );
+			}
+		);
+
+		expect( get_current_user_id() )->toBe( 0 )->and( $_SERVER['REMOTE_ADDR'] )->toBe( '192.0.2.1' );
+	} finally {
+		$_GET    = $_COOKIE = array();
+		$_SERVER = $here;
+		wp_set_current_user( 0 );
+	}
+
+	expect( found( 'walnut' ) )->toBe( array() )->and( found( 'oak' ) )->toBe( array( $id ) );
+} );
 
 it( 'makes no new index because a request of the admin has other shortcodes', function () {
 	a_post( 'Bench', 'Oak' );

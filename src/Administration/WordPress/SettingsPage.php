@@ -64,8 +64,9 @@ final readonly class SettingsPage {
 	}
 
 	private function show(): void {
-		$settings = ( $this->settings )()->all();
-		$encoded  = wp_json_encode( $settings + array( 'cron' => site_url( 'wp-cron.php?ikes_fast_site_search_work=1' ) ), JSON_HEX_TAG | JSON_HEX_AMP );
+		$site     = ( $this->settings )();
+		$settings = $site->all();
+		$encoded  = wp_json_encode( $settings + array( 'cron' => $site->cron_url() ), JSON_HEX_TAG | JSON_HEX_AMP );
 
 		wp_add_inline_script( self::SLUG . '-page', 'window.ikesFastSiteSearch.start = ' . ( is_string( $encoded ) ? $encoded : 'null' ) . ';', 'before' );
 
