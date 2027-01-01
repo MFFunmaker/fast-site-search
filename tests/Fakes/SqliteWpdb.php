@@ -19,6 +19,12 @@ final class SqliteWpdb extends \wpdb {
 	/** @var list<string> Every raw SQL statement executed (after prepare). */
 	public array $log = array();
 
+	/** @var list<object>|null As in WordPress. */
+	public $last_result = null;
+
+	/** @var string|null As in WordPress. */
+	public $last_query = null;
+
 	public function __construct() {
 		if ( class_exists( \Pdo\Sqlite::class ) ) {
 			$pdo = new \Pdo\Sqlite( 'sqlite::memory:' );

@@ -23,6 +23,21 @@ final class Relevance {
 	/** Where the words occur more often than this, one part of the posts is ranked after the other, to need less memory. */
 	private const int MOST_AT_ONCE = 120_000;
 
+	/** To see whether any post with a word can be a result, its occurrences are looked at in parts of about this size. */
+	private const int A_FEW = 500;
+
+	/** So many posts with a word are tried before that. */
+	private const int SAMPLE = 50;
+
+	/** @var array<int, true> Which clauses of the last search some post meets that can be a result, as far as that was seen on the way. */
+	private array $met = array();
+
+	/** @var array<int, array<int, float>> Some posts that meet a clause, and perhaps can be results. */
+	private array $samples = array();
+
+	/** @var list<string> The terms of those that no such post meets. */
+	private array $nowhere = array();
+
 	/** @var array<int, float> What each code of an occurrence is worth. */
 	private array $values = array();
 
@@ -40,7 +55,10 @@ final class Relevance {
 	 * @param int|null $most How many of the best posts are wanted, or null for all.
 	 */
 	public function rank( Requirement $requirement, Breadth $breadth = Breadth::BEST_FIRST, ?int $most = null ): Ranking {
-		$needed = $requirement->needed;
+		$this->met     = array();
+		$this->samples = array();
+		$this->nowhere = array();
+		$needed        = $requirement->needed;
 
 		if ( ! $needed ) {
 			return new Ranking( array() );
@@ -62,13 +80,56 @@ final class Relevance {
 			[ $scores, $total ] = $this->best( $this->with_every( $needed, $rarities, $enough ), array_slice( $others, count( $needed ), null, true ), $rarities, $enough, $most );
 		}
 
+		$has_all = $total > 0;
+
 		if ( count( $needed ) === 1 || $total < $enough ) {
 			[ $scores, $total ] = $this->best( $this->with_any( array_slice( $needed, 0, $leading ), $rarities ), array_slice( $others, $leading, null, true ), $rarities, 0, $most );
+		}
+
+		// Mostly some post has all words, so each of them is somewhere.
+		if ( ! $has_all && ( count( $needed ) > 1 || $total === 0 ) ) {
+			$this->nowhere = self::terms( $this->met_by_none( array_diff_key( $needed, $this->met ) ) );
 		}
 
 		$this->occurrences->release();
 
 		return new Ranking( $scores, $clauses, count( $needed ), $leading, $rarities, $total );
+	}
+
+	/**
+	 * @return list<string> What the last search asked for and only posts have that can't be results.
+	 */
+	public function nowhere(): array {
+		return $this->nowhere;
+	}
+
+	/**
+	 * @param array<int, Clause> $clauses
+	 *
+	 * @return array<int, Clause> Those that only posts meet that can't be results.
+	 */
+	private function met_by_none( array $clauses ): array {
+		// Nearly always one of the first posts with a word can be a result.
+		$samples = array_intersect_key( $this->samples, $clauses );
+		$fitting = $samples ? $this->eligibility->filter( array_replace( ...$samples ) ) : array();
+
+		return array_filter(
+			$clauses,
+			fn ( Clause $clause, int $i ) => ! array_intersect_key( $samples[ $i ] ?? array(), $fitting ) && ! $this->is_somewhere( $clause ),
+			ARRAY_FILTER_USE_BOTH
+		);
+	}
+
+	private function is_somewhere( Clause $clause ): bool {
+		foreach ( $this->occurrences->parts( $clause->terms(), self::A_FEW ) as $part ) {
+			$this->occurrences->load( $clause->terms(), null, ...$part );
+
+			if ( $this->eligibility->filter( $this->score( $clause, 1.0, $part ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -140,8 +201,18 @@ final class Relevance {
 			$this->occurrences->load( $terms, null, ...$part );
 			$scores = $this->score( $clauses[0], $rarities[0], $part );
 
+			if ( $scores ) {
+				$this->samples[0] ??= array_slice( $scores, 0, self::SAMPLE, true );
+			}
+
 			for ( $i = 1, $end = count( $clauses ); $i < $end; $i++ ) {
-				foreach ( $this->score( $clauses[ $i ], $rarities[ $i ], $part ) as $post_id => $score ) {
+				$more = $this->score( $clauses[ $i ], $rarities[ $i ], $part );
+
+				if ( $more ) {
+					$this->samples[ $i ] ??= array_slice( $more, 0, self::SAMPLE, true );
+				}
+
+				foreach ( $more as $post_id => $score ) {
 					$scores[ $post_id ] = ( $scores[ $post_id ] ?? 0.0 ) + $score;
 				}
 			}
@@ -250,7 +321,13 @@ final class Relevance {
 		$this->occurrences->load( self::terms( $others ), $scores, ...$part );
 
 		foreach ( $others as $i => $clause ) {
-			foreach ( $this->score( $clause, $rarities[ $i ], $part, $scores ) as $post_id => $score ) {
+			$more = $this->score( $clause, $rarities[ $i ], $part, $scores );
+
+			if ( $more ) {
+				$this->met[ $i ] = true;
+			}
+
+			foreach ( $more as $post_id => $score ) {
 				$scores[ $post_id ] += $score;
 			}
 		}
