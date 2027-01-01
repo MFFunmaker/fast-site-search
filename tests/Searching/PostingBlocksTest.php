@@ -5,7 +5,7 @@ use IkesFastSiteSearch\Indexing\Domain\Corpus;
 use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use IkesFastSiteSearch\Indexing\Infrastructure\NearbyWords;
+
 use IkesFastSiteSearch\Indexing\Infrastructure\PostingBlock;
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
@@ -39,14 +39,17 @@ it( 'packs the postings of a term small and gives back exactly the same', functi
 		->and( occurrences_in( array( PostingBlock::unpack( $block ) ) ) )->toBe( $postings );
 } )->with(
 	array(
-		'one post'                 => array( array( array( 7, 99 ) ), 10 ),
-		'two fields of a post'     => array( array( array( 7, 99 ), array( 7, 100 ) ), 5 + 2 * 5 ),
-		'the highest numbers'      => array( array( array( 1, 5 ), array( 4_294_967_295, 4_294_967_295 ) ), 5 + 2 * 8 ),
-		'few codes'                => array( array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 5 ), range( 1, 500 ) ), 6 + 5 * 4 + 500 * 2 ),
-		'few codes, posts apart'   => array( array_map( fn ( int $i ) => array( 300 * $i, 1000 + $i % 5 ), range( 1, 500 ) ), 6 + 5 * 4 + 500 * 3 ),
-		'as many codes as a byte'  => array( array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 255 ), range( 1, 500 ) ), 6 + 255 * 4 + 500 * 2 ),
-		'one more than that'       => array( array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 256 ), range( 1, 500 ) ), 5 + 500 * 5 ),
-		'another code everywhere'  => array( array_map( fn ( int $i ) => array( 300 * $i, 1000 + $i ), range( 1, 500 ) ), 5 + 500 * 6 ),
+		'one post'                 => array( array( array( 7, 99 ) ), 1 + 8 ),
+		'two fields of a post'     => array( array( array( 7, 99 ), array( 7, 100 ) ), 4 + 2 * 5 ),
+		'the highest numbers'      => array( array( array( 1, 5 ), array( 4_294_967_295, 4_294_967_295 ) ), 4 + 2 * 8 ),
+		'few codes'                => array( array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 5 ), range( 1, 500 ) ), 4 + 5 + 5 + 500 * 2 ),
+		'few codes, posts apart'   => array( array_map( fn ( int $i ) => array( 300 * $i, 1000 + $i % 5 ), range( 1, 500 ) ), 4 + 5 + 5 + 500 * 3 ),
+		'five posts far apart'     => array( array_map( fn ( int $i ) => array( 3 * $i + 70_000 * intdiv( $i, 100 ), 1000 + $i % 5 ), range( 1, 500 ) ), 4 + 1 + 5 * 4 + 5 + 5 + 500 * 2 ),
+		'two posts very far apart' => array( array_map( fn ( int $i ) => array( 300 * $i + 2_000_000_000 * intdiv( $i, 250 ), 1000 + $i % 5 ), range( 1, 500 ) ), 4 + 1 + 2 * 4 + 5 + 5 + 500 * 3 ),
+		'as many codes as a byte'  => array( array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 255 ), range( 1, 500 ) ), 4 + 1 + 2 * 4 + 255 + 500 * 2 ),
+		'one more than that'       => array( array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 256 ), range( 1, 500 ) ), 4 + 1 + 2 * 4 + 256 + 500 * 3 ),
+		'another code everywhere'  => array( array_map( fn ( int $i ) => array( 300 * $i, 1000 + $i ), range( 1, 500 ) ), 4 + 1 + 3 * 4 + 500 + 500 * 4 ),
+		'another group everywhere' => array( array_map( fn ( int $i ) => array( 300 * $i, 1000 * $i ), range( 1, 500 ) ), 4 + 500 * 6 ),
 	)
 );
 
@@ -72,22 +75,11 @@ it( 'notices that a packed block was cut off or changed anywhere', function ( ar
 } )->with( array(
 	'one post'               => array( array( 7, 99 ) ),
 	'few codes'              => array( array_merge( ...array_map( fn ( int $i ) => array( 3 * $i, 1000 + $i % 5 ), range( 1, 200 ) ) ) ),
+	'posts far apart'        => array( array_merge( ...array_map( fn ( int $i ) => array( 3 * $i + 70_000 * intdiv( $i, 100 ), 1000 + $i % 5 ), range( 1, 200 ) ) ) ),
 	'another one everywhere' => array( array_merge( ...array_map( fn ( int $i ) => array( 300 * $i, 1000 + $i ), range( 1, 200 ) ) ) ),
 ) );
 
-it( 'packs 4-byte NearbyWords entries, builds deferred indexes once, and serves 2-char prefixes via prefix_posts', function () {
-	// Verify 26-bit term_id + 6-bit length encoding boundaries.
-	$packed_max = NearbyWords::encode( NearbyWords::MAX_TERM_ID, str_repeat( 'a', 64 ) );
-	expect( $packed_max >> 6 )->toBe( NearbyWords::MAX_TERM_ID )
-		->and( ( $packed_max & 63 ) + 1 )->toBe( 64 );
-
-	$packed_utf8 = NearbyWords::encode( 42, 'žluťoučký' );
-	expect( $packed_utf8 >> 6 )->toBe( 42 )
-		->and( ( $packed_utf8 & 63 ) + 1 )->toBe( 9 );
-
-	expect( fn () => NearbyWords::encode( NearbyWords::MAX_TERM_ID + 1, 'word' ) )->toThrow( RuntimeException::class );
-
-	// Full build with deferred secondary indexes.
+it( 'finds the words that begin with two letters with one statement, the most frequent ones first', function () {
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
@@ -96,12 +88,7 @@ it( 'packs 4-byte NearbyWords entries, builds deferred indexes once, and serves 
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 4 );
-	$tables->create( defer_indexes: true );
-
-	// Deferred indexes must NOT exist yet during bulk build.
-	$indexes_before = array_column( $db->rows( 'SHOW INDEX FROM %i', array( $tables->terms ) ), 'Key_name' );
-	expect( $indexes_before )->not->toContain( 'stem' )
-		->and( $indexes_before )->not->toContain( 'prefix_posts' );
+	$tables->create();
 
 	$tokenizer = analysis()->tokenizer;
 	$draft     = new WpdbDraft( $db, $tables, new IndexTransaction( $db, $lock ), new EnglishStemmer() );
@@ -122,33 +109,15 @@ it( 'packs 4-byte NearbyWords entries, builds deferred indexes once, and serves 
 	while ( $draft->sort_next() ) {
 	}
 
-	// Deferred indexes MUST exist now, and finish_indexes() must be idempotent.
-	$indexes_after = array_column( $db->rows( 'SHOW INDEX FROM %i', array( $tables->terms ) ), 'Key_name' );
-	expect( $indexes_after )->toContain( 'stem' )
-		->and( $indexes_after )->toContain( 'prefix_posts' );
-
-	$wpdb->reset_log();
-	$tables->finish_indexes();
-	$alter_queries = array_filter( $wpdb->log, fn ( string $q ) => stripos( $q, 'ALTER TABLE' ) === 0 );
-	expect( $alter_queries )->toBe( array() );
-
-	// 2-char prefix lookup uses covering prefix_posts query without LIKE.
 	$bp     = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$reader = new WpdbIndexReader( $db, $tables, $bp );
 	$wpdb->reset_log();
 	$prefixed = $reader->terms_starting_with( 'co', 10 );
 
-	expect( $wpdb->log[0] )->toContain( "prefix = 'co'" )
-		->and( $wpdb->log[0] )->toContain( 'ORDER BY posts DESC, term DESC' )
-		->and( $wpdb->log[0] )->not->toContain( 'LIKE' )
-		->and( $prefixed[0]->text )->toBe( 'covid' )
-		->and( $prefixed[1]->text )->toBe( 'coronavirus' );
+	expect( $wpdb->log )->toHaveCount( 1 )
+		->and( array_column( $prefixed, 'text' ) )->toBe( array( 'covid', 'coronavirus', 'cough', 'copper', 'coffee' ) );
 
-	// Typo lookup uses integer IDs from 4-byte packed nearby table.
-	$wpdb->reset_log();
-	$near = $reader->terms_near( 'cabnet', 1 );
-	expect( array_column( $near, 'text' ) )->toContain( 'cabinet' )
-		->and( implode( "\n", $wpdb->log ) )->toContain( 'WHERE id IN (' );
+	expect( array_column( $reader->terms_near( 'cabnet', 1 ), 'text' ) )->toBe( array( 'cabinet' ) );
 
 	$lock->release();
 } );
@@ -162,7 +131,7 @@ it( 'ranks one part of the posts after the other as if it was all at once, and l
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 5 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$tokenizer = analysis()->tokenizer;

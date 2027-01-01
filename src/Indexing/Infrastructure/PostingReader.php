@@ -28,41 +28,15 @@ final class PostingReader {
 	private array $looked_up = array();
 
 	/**
-	 * @param Database   $db
-	 * @param string     $table
-	 * @param IndexCache $cache
-	 * @param bool       $retain_postings Whether to keep all that was read, because it will be asked for again and again.
+	 * @param Database $db
+	 * @param string   $table
+	 * @param bool     $retain_postings Whether to keep all that was read, because it will be asked for again and again.
 	 */
 	public function __construct(
 		private readonly Database $db,
 		private readonly string $table,
-		private readonly IndexCache $cache,
 		private readonly bool $retain_postings,
 	) {}
-
-	/**
-	 * Pre-populates complete block maps for multiple terms from a fused dictionary+postings query in one batched cache write.
-	 *
-	 * @param array<int, array<int, string>> $blocks_by_term Raw posting blocks keyed by term_id => [first_post => blob].
-	 */
-	public function prime_many( array $blocks_by_term ): void {
-		$to_cache = array();
-
-		foreach ( $blocks_by_term as $term_id => $blocks ) {
-			if ( ! $blocks || $this->has( $term_id, 0, PHP_INT_MAX ) ) {
-				continue;
-			}
-
-			ksort( $blocks, SORT_NUMERIC );
-			$this->blocks[ $term_id ] = $blocks;
-			$this->range[ $term_id ]  = array( 0, PHP_INT_MAX );
-			$to_cache[ $term_id ]     = $blocks;
-		}
-
-		if ( $to_cache ) {
-			$this->cache->set_postings( $to_cache );
-		}
-	}
 
 	/**
 	 * @param array<int|string, array{int, int}> $terms The number of each, and how many posts it is in.
@@ -93,8 +67,8 @@ final class PostingReader {
 				}
 			}
 
-			if ( $query_ids ) {
-				$rows = $this->db->rows( 'SELECT term_id, first_post FROM %i WHERE term_id IN (' . Database::marks( $query_ids, '%d' ) . ') ORDER BY first_post', array( $this->table, ...$query_ids ) );
+			foreach ( Database::portions( $query_ids ) as $portion ) {
+				$rows = $this->db->rows( 'SELECT term_id, first_post FROM %i WHERE term_id IN (' . Database::marks( $portion, '%d' ) . ') ORDER BY first_post', array( $this->table, ...$portion ) );
 
 				foreach ( $rows as $row ) {
 					$entries[] = array( (int) $row['first_post'], (int) $row['term_id'] );
@@ -142,17 +116,8 @@ final class PostingReader {
 			$common = array_filter( $missing, fn ( int $posts ) => $posts > Blocks::MOST_POSTINGS );
 
 			if ( $common && count( $common ) * count( $only ) <= self::MOST_LOOKUPS ) {
-				// Check persistent cache before issuing point-lookup SQL.
-				foreach ( $this->cache->get_postings( array_keys( $common ) ) as $id => $blocks ) {
-					$this->blocks[ $id ] = $blocks;
-					$this->range[ $id ]  = array( 0, PHP_INT_MAX );
-					unset( $common[ $id ], $missing[ $id ] );
-				}
-
-				if ( $common ) {
-					$this->look_up( array_keys( $common ), $only );
-					$missing = array_diff_key( $missing, $common );
-				}
+				$this->look_up( array_keys( $common ), $only );
+				$missing = array_diff_key( $missing, $common );
 			}
 		}
 
@@ -243,11 +208,6 @@ final class PostingReader {
 	private function read( array $ids, int $first, int $last ): void {
 		$groups = array();
 
-		foreach ( $this->cache->get_postings( array_values( array_filter( $ids, fn ( int $id ) => ! isset( $this->range[ $id ] ) ) ) ) as $id => $blocks ) {
-			$this->blocks[ $id ] = $blocks;
-			$this->range[ $id ]  = array( 0, PHP_INT_MAX );
-		}
-
 		foreach ( $ids as $id ) {
 			if ( ! $this->has( $id, $first, $last ) ) {
 				$this->forget_before( $id, $first );
@@ -256,23 +216,21 @@ final class PostingReader {
 		}
 
 		foreach ( $groups as $until => $group ) {
-			$rows = $this->db->rows(
-				'SELECT term_id, first_post, postings FROM %i WHERE term_id IN (' . Database::marks( $group, '%d' ) . ')'
-					. ( $until < 0 ? '' : ' AND first_post > %d' ) . ( $last === PHP_INT_MAX ? '' : ' AND first_post <= %d' ) . ' ORDER BY term_id, first_post',
-				array( $this->table, ...$group, ...( $until < 0 ? array() : array( $until ) ), ...( $last === PHP_INT_MAX ? array() : array( $last ) ) )
-			);
+			foreach ( Database::portions( $group ) as $portion ) {
+				$rows = $this->db->rows(
+					'SELECT term_id, first_post, postings FROM %i WHERE term_id IN (' . Database::marks( $portion, '%d' ) . ')'
+						. ( $until < 0 ? '' : ' AND first_post > %d' ) . ( $last === PHP_INT_MAX ? '' : ' AND first_post <= %d' ) . ' ORDER BY term_id, first_post',
+					array( $this->table, ...$portion, ...( $until < 0 ? array() : array( $until ) ), ...( $last === PHP_INT_MAX ? array() : array( $last ) ) )
+				);
 
-			foreach ( $rows as $row ) {
-				$this->blocks[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
-			}
+				foreach ( $rows as $row ) {
+					$this->blocks[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
+				}
 
-			// Not before, because the statement may have failed.
-			foreach ( $group as $id ) {
-				$this->range[ $id ][1] = $last;
-			}
-
-			if ( $until < 0 && $last === PHP_INT_MAX ) {
-				$this->cache->set_postings( array_intersect_key( $this->blocks, array_flip( $group ) ) );
+				// Not before, because the statement may have failed.
+				foreach ( $portion as $id ) {
+					$this->range[ $id ][1] = $last;
+				}
 			}
 		}
 	}
@@ -304,19 +262,25 @@ final class PostingReader {
 	 * @param non-empty-array<int, mixed> $only
 	 */
 	private function look_up( array $ids, array $only ): void {
-		$statements = array();
-		$args       = array();
-		$found      = array_fill_keys( $ids, array() );
+		$pairs = array();
+		$found = array_fill_keys( $ids, array() );
+		$one   = '(SELECT term_id, first_post, postings FROM %i WHERE term_id = %d AND first_post <= %d ORDER BY first_post DESC LIMIT 1)';
 
 		foreach ( $ids as $id ) {
 			foreach ( array_keys( $only ) as $post_id ) {
-				$statements[] = '(SELECT term_id, first_post, postings FROM %i WHERE term_id = %d AND first_post <= %d ORDER BY first_post DESC LIMIT 1)';
-				array_push( $args, $this->table, $id, $post_id );
+				$pairs[] = array( $id, $post_id );
 			}
 		}
 
-		foreach ( $this->db->rows( implode( ' UNION ALL ', $statements ), $args ) as $row ) {
-			$found[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
+		foreach ( Database::portions( $pairs, strlen( " UNION ALL $one$this->table" ) ) as $portion ) {
+			$rows = $this->db->rows(
+				implode( ' UNION ALL ', array_fill( 0, count( $portion ), $one ) ),
+				array_merge( ...array_map( fn ( array $pair ) => array( $this->table, ...$pair ), $portion ) )
+			);
+
+			foreach ( $rows as $row ) {
+				$found[ (int) $row['term_id'] ][ (int) $row['first_post'] ] = (string) $row['postings'];
+			}
 		}
 
 		foreach ( $found as $id => $blocks ) {
@@ -353,7 +317,7 @@ final class PostingReader {
 	 *
 	 * @return array{int, array<int, int>, array<int, int>|null, array<int, int>}
 	 */
-	private static function cut( array $of_block, int $first, int $last ): array {
+	public static function cut( array $of_block, int $first, int $last ): array {
 		[ $post_id, $steps, $numbers, $codes ] = $of_block;
 		$before                                = $post_id;
 		$taken                                 = array();

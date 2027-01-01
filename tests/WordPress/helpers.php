@@ -87,11 +87,12 @@ function background_work(): void {
 }
 
 /**
- * Runs the events that are due, as WP-Cron does, each in a request of its own.
+ * Runs the events that are due, as WP-Cron does, each in a request of its own. Also those of the next second, because the clock
+ * of a virtual machine may have been put back a little since somebody asked for them.
  */
 function run_events(): void {
 	foreach ( _get_cron_array() as $time => $hooks ) {
-		foreach ( $time > time() ? array() : $hooks as $hook => $events ) {
+		foreach ( $time > time() + 1 ? array() : $hooks as $hook => $events ) {
 			foreach ( str_starts_with( $hook, 'ikes_fast_site_search' ) && $hook !== 'ikes_fast_site_search_check' ? $events : array() as $event ) {
 				wp_unschedule_event( $time, $hook, $event['args'] );
 				new_request();
@@ -113,7 +114,7 @@ function hourly_check(): void {
  * What happens once a day: every post is compared with the index.
  */
 function check_everything(): void {
-	delete_option( 'ikes_fast_site_search_checked' );
+	delete_option( 'ikes_fast_site_search_last_check_time' );
 	hourly_check();
 }
 
@@ -188,6 +189,32 @@ function with_filter( string $hook, callable $filter, Closure $work, int $priori
 }
 
 /**
+ * Does something while long SELECTs don't get to the database, as on WP Engine. There WordPress gives the rows of the statement
+ * before, or an error when a remark was added to what is left.
+ *
+ * @return array{mixed, list<string>} What the work gives, and the statements that were thrown away.
+ */
+function without_long_selects( Closure $work, string $remark = '' ): array {
+	$thrown_away = array();
+	$throw_away  = function ( string $sql ) use ( &$thrown_away, $remark ): string {
+		if ( strlen( $sql ) > 16384 && preg_match( '/^\s*SELECT/i', $sql ) ) {
+			// The plugin tries one of its own, which reads nothing.
+			if ( ! str_starts_with( $sql, 'SELECT 1 /*' ) ) {
+				$thrown_away[] = substr( $sql, 0, 300 );
+			}
+
+			return $remark;
+		}
+
+		return "$sql $remark";
+	};
+
+	$result = with_filter( 'query', $throw_away, $work );
+
+	return array( $result, $thrown_away );
+}
+
+/**
  * Does something while the statements that match fail, as those on a damaged table would.
  */
 function while_failing( string $pattern, Closure $work ): void {
@@ -214,7 +241,7 @@ function while_failing( string $pattern, Closure $work ): void {
  *
  * @return list<string> The warnings.
  */
-function warnings_of( Closure $work ): array {
+function warnings_of( Closure $work, int $level = E_USER_WARNING ): array {
 	$warnings = array();
 
 	set_error_handler(
@@ -222,7 +249,7 @@ function warnings_of( Closure $work ): array {
 			$warnings[] = $message;
 			return true;
 		},
-		E_USER_WARNING
+		$level
 	);
 
 	try {
@@ -232,6 +259,31 @@ function warnings_of( Closure $work ): array {
 	}
 
 	return $warnings;
+}
+
+/**
+ * @return list<string> The tables of the index that have this word somewhere.
+ */
+function tables_with_word( string $word ): array {
+	global $wpdb;
+	$found = array();
+
+	foreach ( $wpdb->get_col( "SHOW TABLES LIKE '{$wpdb->prefix}ikes\\_fast\\_site\\_search\\_%'" ) as $table ) {
+		foreach ( $wpdb->get_results( "SELECT * FROM $table", ARRAY_A ) as $row ) {
+			foreach ( $row as $value ) {
+				$raw      = (string) $value;
+				$tag      = $raw[0] ?? '';
+				$unpacked = ( $tag === '1' || $tag === '2' ) ? (string) @gzinflate( substr( $raw, 1 ) ) : '';
+
+				if ( str_contains( "$raw $unpacked", $word ) ) {
+					$found[] = $table;
+					continue 3;
+				}
+			}
+		}
+	}
+
+	return $found;
 }
 
 /**

@@ -4,6 +4,7 @@
  * Failures, edits at the same moment and other processes: no change to a post is ever lost, and no request breaks.
  */
 
+use IkesFastSiteSearch\Indexing\Infrastructure\TermPage;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( fn () => empty_site() );
@@ -61,21 +62,32 @@ it( 'takes no post out of the index because it could not be read', function () {
 	expect( found( 'fir' ) )->toBe( array( $id ) );
 } );
 
+/**
+ * Many posts that have "oak" somewhere, because words that are in few posts are in no row of the table "postings".
+ */
+function others_with_oak( string $table ): void {
+	for ( $i = 0; $table === 'postings' && $i <= TermPage::FEW; $i++ ) {
+		a_post( "Shelf $i", 'A shelf, and some of it is oak.' );
+	}
+}
+
 it( 'replaces a post completely or not at all', function ( string $table ) {
+	others_with_oak( $table );
 	$id = a_post( 'Walnut cabinet' );
 	while_failing( "/^\s*(INSERT|REPLACE|UPDATE|DELETE)\D+\w*ikes_fast_site_search_\d+_$table/", fn () => rename_post( $id, 'Oak cabinet' ) );
 
-	expect( found( 'walnut' ) )->toBe( array( $id ) )->and( found( 'oak' ) )->toBe( array() );
+	expect( found( 'walnut' ) )->toBe( array( $id ) )->and( found( 'oak' ) )->not->toContain( $id );
 
 	hourly_check();
 	expect( found( 'walnut' ) )->toBe( array() )
-		->and( found( 'oak' ) )->toBe( array( $id ) )
+		->and( found( 'oak' )[0] )->toBe( $id )
 		// Its other words were counted once.
 		->and( found( 'cabinett' ) )->toBe( array( $id ) );
-} )->with( array( 'postings', 'terms', 'nearby', 'posts', 'fields', 'kinds' ) );
+} )->with( array( 'postings', 'terms', 'words', 'posts', 'fields', 'kinds' ) );
 
 it( 'replaces a post completely or not at all, also where its rows go past WordPress', function ( string $table ) {
 	global $wpdb;
+	others_with_oak( $table );
 	$id     = a_post( 'Walnut cabinet' );
 	$number = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['live']['number'];
 
@@ -86,7 +98,7 @@ it( 'replaces a post completely or not at all, also where its rows go past WordP
 		rename_post( $id, 'Oak cabinet' );
 		expect( index()->failures )->toBe( array( $id => "Ike's Fast Site Search: The disk is full" ) )
 			->and( found( 'walnut' ) )->toBe( array( $id ) )
-			->and( found( 'oak' ) )->toBe( array() );
+			->and( found( 'oak' ) )->not->toContain( $id );
 	} finally {
 		$wpdb->query( 'DROP TRIGGER refuses' );
 	}
@@ -94,9 +106,9 @@ it( 'replaces a post completely or not at all, also where its rows go past WordP
 	hourly_check();
 	expect( index()->failures )->toBe( array() )
 		->and( found( 'walnut' ) )->toBe( array() )
-		->and( found( 'oak' ) )->toBe( array( $id ) )
+		->and( found( 'oak' )[0] )->toBe( $id )
 		->and( found( 'cabinett' ) )->toBe( array( $id ) );
-} )->with( array( 'postings', 'terms', 'nearby', 'posts' ) );
+} )->with( array( 'postings', 'terms', 'words', 'posts' ) );
 
 it( 'loses no change while the whole index is out of order', function () {
 	$id = a_post( 'Walnut cabinet' );
@@ -159,7 +171,7 @@ it( 'does not break a request because the index is damaged', function () {
 
 it( 'finds everything again after a statement has failed, in the same request and in later ones', function () {
 	$ids = array( a_post( 'Oak cabinet' ), a_post( 'Cherry cabinet' ), a_post( 'Oak table' ) );
-	while_failing( '/first_post, (?:p\.)?postings/', fn () => found( 'oak cabinet' ) );
+	while_failing( '/SELECT first, terms/', fn () => found( 'oak cabinet' ) );
 
 	expect( found( 'oak cabinet' ) )->toBe( array( $ids[0], $ids[2], $ids[1] ) );
 	new_request();
@@ -194,9 +206,9 @@ it( 'waits while another process is indexing', function () {
 	$other = index_lock( new Database( another_connection() ) );
 	expect( $other->acquire() )->toBeTrue();
 
-	$start = microtime( true );
+	$start = hrtime( true ) / 1e9;
 	$id    = a_post( 'Walnut cabinet' );
-	expect( microtime( true ) - $start )->toBeLessThan( 1 )
+	expect( hrtime( true ) / 1e9 - $start )->toBeLessThan( 1 )
 		->and( found( 'walnut' ) )->toBe( array() )
 		->and( index()->waiting )->toBe( 1 )
 		// The other one needs time, so there is no use in trying again at once.

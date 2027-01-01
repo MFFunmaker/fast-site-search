@@ -56,7 +56,7 @@ Each time is for a whole `WP_Query` of ten results without any cache, on the 171
 The last row is the slowest search found. None of these took more than 20 MB of memory, or more than 1 MB on a site with 3,633
 posts.
 
-An index of them takes about 38 seconds and 260 MB. For 3,633 posts it is 2 seconds.
+An index of them takes about 38 seconds and 129 MB, where the posts themselves take 269. For 3,633 posts it is 2 seconds and 4 MB.
 
 ## Bounded contexts
 
@@ -115,22 +115,32 @@ Each index is a *generation* with its own tables, `wp_ikes_fast_site_search_<num
 
 | Table | Primary key | Holds |
 |---|---|---|
-| `terms` | `term` | Every term with its stem, and how many posts have it |
-| `postings` | `term_id, first_post` | Where each term occurs: blocks of post IDs, fields, counts and lengths, packed |
-| `nearby` | `place` | Terms that are spelled alike, by what is left of them without a letter or two |
+| `terms` | `first` | All terms, about a hundred in a row: how many posts have each, which terms have it as their stem, and where it occurs if that is in few places |
+| `postings` | `term_id, first_post` | Where each of the other terms occurs: blocks of post IDs, fields, counts and lengths, packed |
+| `words` | `length, first` | All words that a misspelled one can mean, by their length, and the site's most common words |
 | `posts` | `post_id` | What the index has of each post, so that it can be taken out again, and whether only members may read it |
 | `fields`, `kinds` | `id` | Names of fields, and of post types with statuses, with totals |
 | `changes` | `post_id` | Posts that changed and wait, and those that failed with the reason |
 | `drafts` | `slice, source, part` | What a new index has read and not sorted yet |
 
 **Why packed blocks.** With a row for each occurrence, a search for a common word reads hundreds of thousands of rows. Blocks
-that PHP scores were 10 to 25 times as fast as the best SQL statement found, with the same ten results, and the postings of
-the largest collection take 94 MB instead of 692.
+that PHP scores were 10 to 25 times as fast as the best SQL statement found, with the same ten results.
 
-**Why they are not compressed.** A block has only the steps from one post to the next, and what many postings have in common it
-has once (`PostingBlock`). That makes a full one less than half as large as plain numbers. zlib made it an eighth smaller still,
-but then it took four times as long to unpack, and a search for common words unpacks hundreds. Each block ends with a checksum,
-so that a row which was cut off or changed doesn't quietly lose its posts.
+**Why they are not compressed.** A block has only the steps from one post to the next, nearly always in one byte, and what many
+postings have in common it has once (`PostingBlock`). That makes a full one a third as large as plain numbers. zlib made it an
+eighth smaller still, but then it took twice as long to unpack, and a search for common words unpacks hundreds. Each block ends
+with a checksum, so that a row which was cut off or changed doesn't quietly lose its posts.
+
+**Why neighbours share a row.** Of 342,000 terms, 327,000 are in so few places that their postings fit in 512 bytes, and most are
+in one post. With a row for each, what the database adds to every row and its copies of the term in three more indexes took 61 MB.
+About a hundred terms that follow each other in the alphabet, with their postings, are one row of two kilobytes after zlib
+(`TermPage`), and all of them are 8 MB. So these parts of the index are only ever expanded while somebody uses them. For a search
+that is one row for each word, which takes .03 ms. A post that is saved writes a hundred of them again, so a new one takes 54 ms
+instead of 25, after the answer to the browser.
+
+**Why a post has numbers for its words.** `posts` is only read when a post changes, and had as many bytes as the postings. Now
+the 8,192 most common words of the site have numbers (`CommonWords`), and only the others are spelled out. They are chosen when an
+index is made and stay as they are until the next one.
 
 **Weights are not in the index.** They belong to the engine, so changing one works at once.
 
@@ -159,9 +169,12 @@ index after six minutes. Now it is ready after two.
 ### Keeping up
 
 A post that is saved is indexed right after the response is sent. Many at once wait in `changes`, which WP-Cron and WP-CLI
-work through. So does a post with blocks or shortcodes that have to be printed.
+work through. So does a post with blocks or shortcodes that have to be printed, and on a site with a membership plugin the text of
+every post.
 
-- **An edit during indexing is not lost.** Each change has a revision, and only the revision that was read is ticked off.
+- **An edit during indexing is not lost.** Each change has a revision, and only the revision that was read is ticked off. That comes
+  right after the transaction in which the index changes. MariaDB 11.6 and later end a transaction that comes upon a row which
+  somebody else has changed since it began.
 - **What somebody saved last is indexed first.** Its revision is the time. So nobody waits until an import has been read. Posts
   that only show something that has changed, such as a synced pattern or the name of a category, have low ones and come after all
   others. On a site with 100,000 posts, of which 90,000 waited because of one pattern, new posts were found within five seconds.
@@ -183,7 +196,8 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
 
 - **Only WP-Cron and WP-CLI print posts, for nobody in particular.** Whoever saves a post is logged in and sees more, and in the
   admin many plugins have no shortcodes at all. So after a save the index has at first what everybody surely sees (`ShownText`),
-  without what stands inside other plugins' blocks and shortcodes, because these may hide it. The rest follows in the background.
+  without what stands inside other plugins' blocks and shortcodes or in their settings, because these may hide it. The rest follows
+  in the background. What is entered into a block of Advanced Custom Fields is only known from what the block shows.
   Whoever starts WP-Cron doesn't matter either, or the index of an owner in the office would have what only the office sees. So
   the request is made that of somebody who opens the post's page, without cookies, a session, a referrer or an address of their
   own. Plugins can still ask PHP for what the request really had, with `filter_input()` or `getenv()`, or have done so before. So
@@ -206,7 +220,7 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   and a table without its "Add to cart". So a shortcode can read the database but not change it. It can also read from a cache
   that lasts longer than a request, but puts nothing there (`ForgetfulCache`). What it writes into files or with a connection of
   its own does stay, and what it puts into a cache whose object isn't in `$wp_object_cache`, where WordPress has its own. So does
-  a change that WordPress itself wouldn't take for one: `RENAME`, `CALL`, or a statement that begins with a comment.
+  what a function in the database changes when a statement that only reads calls it.
 - **No styles are made there.** Four of WordPress's filters for blocks only do that. With them a new index took more than twice as
   long on a site with a block theme, and WordPress kept the styles of every post in memory, 11 KB for each.
 - **What ends PHP can't do it for ever.** Nobody can catch `exit`, a full memory or the end of the time, which is 20 seconds of
@@ -221,14 +235,24 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   process ends too, it was the post in the note. With such notes from the start one process less would die. But on the disk of a
   desktop computer MySQL 8 with its defaults took 8 ms to write one, and a post with a synced pattern is printed in 2 to 3. And on
   a server that ends every process after a while, nearly each time an innocent post would get the blame.
-- **Of what a post prints, the first million bytes of text are read,** and after them what everybody surely sees of the text that is
-  stored in it. That is enough for a table of TablePress with 10,000 rows of eight columns, which takes 2 seconds. With many more
-  words of one post in the index, PHP might not have the memory to take them out again.
+- **Of a post the first million bytes of text are read, and the first 50,000 different words.** That is enough for a table of
+  TablePress with 10,000 rows of eight columns, which takes 2 seconds. To take the words of such a post out again and write as many
+  others takes up to 100 MB. Where a post prints more, what everybody surely sees of its stored text comes first.
+- **A post with more than 200 KB is only read in the background, with a note of its own,** whatever is in it. If that ends PHP, and
+  there is nothing to print in it or it ends PHP once more without that, the index has only its title, its terms and its author.
+  So no post can keep the others from being read. A new index reads these posts last, because until then it has the words of many
+  posts in memory. Nobody reads more than ten million letters of a post, which is a text with pictures inside of it.
+- **Another event is planned before the work starts,** and taken away after it. Some servers kill a process without a word, and then
+  that event goes on after two and a half minutes, when the lock of the killed process has expired.
 - **WP-Cron stops before the memory is full.** Many plugins leave a bit behind for each post that they show, up to 5 KB with those
   that were tried. When two thirds of what PHP may use are in use, another process goes on. Otherwise a post would get the blame
   that only came last. WP-CLI has no such limit.
 - **WP-Cron gets no more than a visitor.** Content Control hides nothing from it. So while a post is printed `wp_doing_cron()` says
   no, and Content Control, which looks at the constant instead, is asked to decide again.
+- **An address of WP-Cron with more in it than usual changes no names.** Some plugins leave shortcodes out when something is in the
+  address, and anybody can call `wp-cron.php` with that. Each time the whole index would be made anew. WordPress and the usual ways
+  to start WP-Cron on a server write nothing there but `doing_wp_cron`. Where an address has more, such as a key, the index notices
+  new shortcodes when WP-CLI or the settings page does the work.
 - **WP-Cron and WP-CLI may know different names,** because some plugins do less in one of them. Each compares with what it knew
   itself. Otherwise they would make the index anew by turns.
 - **When a synced pattern or a table changes, the posts with it are read again.** An event looks for them in the texts of all posts,
@@ -266,6 +290,10 @@ its terms and its author (`Field::is_open()`), and no result, count or correctio
   plugins answer differently on the page of a category or an author. Asking often takes several queries for a post. So where the
   plugin's data allows it, one query first finds the posts that can have a rule at all.
 - **If nobody can say who may read a post, its text stays out.** That can happen when a plugin has a fault.
+- **The text of a saved post comes with the background work.** Many membership plugins save their rule in a request of its own, after
+  the post, and some say in the admin that nothing is protected. Until then the index has what everybody sees of the post, and
+  WordPress, where it has to answer, looks at no more than that.
+- **WordPress's filter `post_password_required` counts too.** Some plugins ask for more than a password with it.
 - **In WordPress's recovery mode the index waits.** There WordPress leaves out a plugin that fails, and that may be the one that
   keeps posts for members. Nothing stops somebody who leaves it out with WP-CLI's `--skip-plugins`. What is read then has the
   text in it until the next hourly check.
@@ -277,6 +305,10 @@ its terms and its author (`Field::is_open()`), and no result, count or correctio
   below another one, whose rules it may get. Then all posts are asked about again in the background. The index knows what the
   answer was before, so only posts with another answer are read again. The same happens every hour, and when a plugin is turned
   on or off.
+- **WordPress can lose the event for that.** It keeps all events in one list, and after each one WP-Cron writes the list as it was
+  when that process began. So while a slow event of another plugin runs, new ones get lost. An option says that posts are still
+  to be compared (`Worker::UNCOMPARED_OPTION`). It is loaded with all others, and a minute later the next page that somebody opens
+  asks for the event again. Tried with Members and an event of four seconds: before, the text was found until the hourly check.
 - **Why it is not one of the corpus's `influences`:** then a whole new index would be made, and until that is ready the old one
   would go on answering with the text.
 - **A rule for very many posts takes a while.** Each post is found by its old text until it is read again. That takes about 10 ms
@@ -324,7 +356,9 @@ its posts with the filter `ikes_fast_site_search_members_only`.
 1. Cut the search into words, with `Language`. At most 20 count.
 2. Look up which terms of the site each word may mean: the word itself, other forms of it, synonyms, and for the last word
    those that begin with it. A term that is less near is worth less.
-3. For a word that the site doesn't have, look for terms that are spelled alike. If there are none, it is ignored.
+3. For a word that the site doesn't have, look for terms that are spelled alike. If there are none, it is ignored. A word that is
+   only in posts that this search can't find counts as one that the site doesn't have. Otherwise the results for the other words
+   would tell that there is such a post.
 4. Rank the posts that have every word. If they are fewer than 30, rank those that have any. The very common words that
    WordPress lists for each language are never required.
 5. Leave out what the rest of the `WP_Query` doesn't want: categories, dates, authors, custom fields.
@@ -348,6 +382,11 @@ and reading many of its rows is by far the slowest part of a search. The time fo
 | One author | 440 ms | 26 ms |
 | A price | 830 ms | 38 ms |
 
+**Another order than the best first.** For a list by date the newest posts of all are looked at first, because most searches find
+ten of them there. When they don't, or for another order, the database sorts the posts that were found. It gets them as a list in
+JSON, which takes 2 ms for 1,100 posts and up to 92 for 60,000 (`PostOrder`). Together with a hint against the primary key, the same
+statement took minutes. So a test reads the database's plan.
+
 ### What a search doesn't have to read
 
 - **A word that says little about a post is only looked up for posts that can win with it.** The most common words of a search
@@ -365,8 +404,23 @@ and reading many of its rows is by far the slowest part of a search. The time fo
   comments start anew then too, because WordPress says that the terms have changed whenever anybody saves a post or comments on
   one. A change that is made while this plugin isn't loaded, as with `wp --skip-plugins`, ends all that was kept: WordPress marks
   every change of a post, and this is a mark that the plugin hasn't seen. The posts of a kept page are checked against the query
-  each time, like those of a new one. On most sites this cache lasts only for one page. With Redis or Memcached it lasts longer,
-  and what searches read most often from the index is kept there too.
+  each time, like those of a new one. On most sites this cache lasts only for one page. With Redis or Memcached it lasts longer.
+- **Nobody has to tell an object cache that the index has changed.** A process may not reach it: PHP on the command line often has
+  no extension for Redis, some cache plugins do nothing in the admin, and PHP can end right after it has saved something. So each
+  index has a random number in the database, in the table with the fields, that is another one after every change and is written
+  in the same transaction. A search reads it first, together with the fields and the kinds of posts, and a kept page counts only
+  with the same number. The state of the index itself is an option, and WordPress may have an old one in its cache. A search that
+  meets an index that is gone asks the database, and so does everybody who writes to the index.
+- **A post that was saved is taken out of an object cache twice.** WordPress does it while it saves the post. But each query puts its
+  posts back at its end, so one that began a moment before brings the old title back, and it stays until the next change. So the
+  plugin does it once more at the end of the request. With 170 searches a second for a post that is saved again and again, 2 % of the
+  edits left an old title in Redis before, and 0 to .5 % do now. With WordPress alone it is .6 to 1.8 %.
+- **Words and postings are not kept in an object cache.** With Redis, a search was not quicker when they were there (2.8 ms and 2.6
+  for a rare word, 4.0 and 4.2 for a usual one), and the first search for a word took twice as long, because it had to put them
+  there. InnoDB has them in memory as well.
+- **Visitors can't fill an object cache.** They can ask for any year, author or category, and the list of all posts of one of
+  these can be large. So there are 16 places for such lists, each with one bit for every post, and a new one takes the place of an
+  old one.
   A search with conditions on other tables, such as the prices of a shop, or in an order that comes from one, is not kept,
   because nobody says when these change. `ikes_fast_site_search_cache_query` has the last word.
 
@@ -394,7 +448,8 @@ results are the same posts, except:
 - When few posts have all the words, posts with only some of them follow. WordPress shows only the first kind.
 - WordPress finds "art" in "start". This plugin finds the beginnings of words, and only for the last word.
 - Nobody finds private posts or posts with a password, not even those who may read them. The index leaves both out, so that no
-  result, count or correction can give away what is in them.
+  result, count or correction can give away what is in them. Where WordPress has to answer, somebody who is logged in doesn't find
+  posts with a password either.
 - Posts that the owner's filters leave out of the index are not found.
 - Post types that the owner leaves out are not found unless a query names them, not even when WordPress has to answer.
 - Nobody finds a post by a word that only members may read in it, not even a member. WordPress finds it, and so tells everybody
@@ -430,9 +485,12 @@ Measured and not used:
 
 ### Typos
 
-About 80 % of misspellings are one wrong, missing, extra or swapped letter [3]. If two words are one such mistake apart, taking
-one letter out of each at most leaves the same text. `nearby` lists all terms by what is left of them, so finding those near a
-word is a few lookups by key [4]. PHP then orders them by edit distance, and by how common they are.
+About 80 % of misspellings are one wrong, missing, extra or swapped letter [3]. So most of the letters are still there and in
+order, and one regular expression finds all words that can be meant (`WordLists`). It goes over the words that have about as many
+letters, and 246,000 words are 4.5 MB. PHP then orders what it finds by edit distance, and by how common the words are.
+
+The first versions looked words up by what is left of them without a letter or two [4]. That was as fast, but the table for it was
+seven times as large, and each new word had to be written in up to 29 places.
 
 The word that was probably meant then stands for its other forms too, as if it had been typed right: "jaket" finds "jackets".
 Without that, a typo cost more than it had to. With one made-up typo in each search, nDCG@10 went from .303 to .308 on
@@ -441,7 +499,7 @@ It takes about 1 ms more for each misspelled word on the 171,332 posts of trec-c
 
 One mistake is looked for in words of four to seven letters, up to two in longer ones, and none in words with digits. Compared
 with the trigrams of the first version, this finds the word that was meant for 81 % of made-up typos in words of four or five
-letters instead of 74 %, and as many in longer words, two to four times as fast. It takes 32 MB instead of 181.
+letters instead of 74 %, and as many in longer words, two to four times as fast.
 
 ## The settings page
 

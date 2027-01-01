@@ -77,6 +77,10 @@ final class SmallIndex implements Changes, Draft, Index {
 		}
 	}
 
+	public function postpone( int $post_id ): void {
+		$this->waiting[ $post_id ] ??= 1;
+	}
+
 	public function add_failure( int $post_id, string $reason ): void {
 		if ( ! isset( $this->waiting[ $post_id ] ) ) {
 			$this->waiting[ $post_id ] = 1;

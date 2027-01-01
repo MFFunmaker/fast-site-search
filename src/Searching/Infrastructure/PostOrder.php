@@ -9,11 +9,14 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
  */
 final readonly class PostOrder {
 
+	/** With more posts than this, it may be quicker to look at the first ones of all posts. */
+	private const int MANY = 1000;
+
 	/**
 	 * For so many posts the rows, which have the posts' whole text in them, are not worth reading one by one. An index of
 	 * the table often has all that the order needs.
 	 */
-	private const int MANY = 1000;
+	private const int VERY_MANY = 5000;
 
 	/** Maximum page depth ($skipped + $count) for covering-index cursor pull before falling back to IN (...). */
 	private const int MAX_PULL_NEED = 2000;
@@ -57,21 +60,61 @@ final readonly class PostOrder {
 			}
 		}
 
-		$where = PostFilter::sargable_dates( $this->where, $this->posts );
-		$id    = "{$this->posts}.ID";
-		$hint  = count( $post_ids ) > self::MANY && $this->uses_date_index() ? 'IGNORE INDEX (PRIMARY)' : '';
-		$group = trim( $this->groupby ) === '' ? '' : "GROUP BY {$this->groupby}";
-		$order = trim( $this->orderby ) === '' ? $id : "{$this->orderby}, $id DESC";
-		$limit = $count === null && $skipped === 0 ? '' : "LIMIT $skipped, " . ( $count ?? PHP_INT_MAX );
+		return $this->sorted( $post_ids, $skipped, $count ) ?? ( $count === null ? null : $this->slice_of_parts( $post_ids, $skipped, $count ) );
+	}
 
-		if ( count( $post_ids ) > self::MANY && $this->db->supports_json_table() ) {
+	/**
+	 * @param non-empty-list<int> $post_ids
+	 *
+	 * @return list<int>|null Null when there are more posts than the database takes in one statement.
+	 */
+	private function sorted( array $post_ids, int $skipped, ?int $count ): ?array {
+		$where    = PostFilter::sargable_dates( $this->where, $this->posts );
+		$id       = "{$this->posts}.ID";
+		$group    = trim( $this->groupby ) === '' ? '' : "GROUP BY {$this->groupby}";
+		$order    = trim( $this->orderby ) === '' ? $id : "{$this->orderby}, $id DESC";
+		$limit    = $count === null && $skipped === 0 ? '' : "LIMIT $skipped, " . ( $count ?? PHP_INT_MAX );
+		$by_index = count( $post_ids ) > self::VERY_MANY && $this->uses_date_index();
+
+		if ( ! $by_index && count( $post_ids ) > self::MANY && $this->db->supports_json_table() ) {
+			// Without the primary key the database would compare each of these posts with all others, for minutes. The posts table
+			// has to come first here, because WordPress and HyperDB take the first name for the table that a statement is about.
 			$json = '[' . implode( ',', array_map( intval( ... ), $post_ids ) ) . ']';
-			$sql  = "SELECT $id FROM {$this->posts} $hint INNER JOIN JSON_TABLE( '$json', '\$[*]' COLUMNS ( id BIGINT UNSIGNED PATH '\$' ) ) AS fss_ids ON fss_ids.id = $id {$this->join} WHERE ( 1 = 1 $where ) $group ORDER BY $order $limit";
+			$sql  = "SELECT $id FROM {$this->posts} INNER JOIN JSON_TABLE( '$json', '\$[*]' COLUMNS ( id BIGINT UNSIGNED PATH '\$' ) ) AS fss_ids ON fss_ids.id = $id {$this->join} WHERE ( 1 = 1 $where ) $group ORDER BY $order $limit";
 		} else {
-			$sql = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 $where ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
+			$hint = $by_index ? 'IGNORE INDEX (PRIMARY)' : '';
+			$sql  = "SELECT $id FROM {$this->posts} $hint {$this->join} WHERE ( 1 = 1 $where ) AND $id IN (" . implode( ',', $post_ids ) . ") $group ORDER BY $order $limit";
 		}
 
 		return $this->db->accepts( $sql ) ? array_map( intval( ... ), $this->db->column( $sql ) ) : null;
+	}
+
+	/**
+	 * With short statements. The first posts of all are among the first ones of each part.
+	 *
+	 * @param list<int> $post_ids
+	 *
+	 * @return list<int>|null Null when that is not possible, or not worth it.
+	 */
+	private function slice_of_parts( array $post_ids, int $skipped, int $count ): ?array {
+		$parts = Database::portions( $post_ids );
+		$first = array();
+
+		if ( count( $parts ) === 1 || 2 * ( $skipped + $count ) * count( $parts ) > count( $post_ids ) ) {
+			return null;
+		}
+
+		foreach ( $parts as $part ) {
+			$of_part = $this->sorted( $part, 0, $skipped + $count );
+
+			if ( $of_part === null ) {
+				return null;
+			}
+
+			array_push( $first, ...$of_part );
+		}
+
+		return $this->slice( $first, $skipped, $count );
 	}
 
 	/**

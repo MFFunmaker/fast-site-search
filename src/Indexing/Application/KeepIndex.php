@@ -179,7 +179,7 @@ final readonly class KeepIndex {
 		$tokenizer = ( $this->tokenizer )( $next->blueprint->locale );
 		$expected  = $documents->count();
 		$last      = $draft->last_post();
-		$saved     = microtime( true );
+		$saved     = hrtime( true ) / 1e9;
 		$batch     = $this->batch;
 		$floor     = min( 10, $this->batch );
 
@@ -191,9 +191,9 @@ final readonly class KeepIndex {
 				return true;
 			}
 
-			$batch_start                      = microtime( true );
+			$batch_start                      = hrtime( true ) / 1e9;
 			[ $entries, $last, $is_complete ] = $this->entries( $post_ids, $documents, $changes, $tokenizer );
-			$batch_elapsed                    = microtime( true ) - $batch_start;
+			$batch_elapsed                    = hrtime( true ) / 1e9 - $batch_start;
 			$processed                        = count( $entries );
 
 			if ( $last < max( $post_ids ) ) {
@@ -215,7 +215,7 @@ final readonly class KeepIndex {
 
 				if ( $draft->is_full() ) {
 					$draft->save( $expected, $entry->post_id );
-					$saved = microtime( true );
+					$saved = hrtime( true ) / 1e9;
 				}
 			}
 
@@ -224,9 +224,9 @@ final readonly class KeepIndex {
 			$goes_on = $is_complete && $may_go_on();
 
 			// Some servers kill PHP after a while. The next process should not have to read all of this again.
-			if ( ! $goes_on || microtime( true ) - $saved >= $this->seconds ) {
+			if ( ! $goes_on || hrtime( true ) / 1e9 - $saved >= $this->seconds ) {
 				$draft->save( $expected, $last );
-				$saved = microtime( true );
+				$saved = hrtime( true ) / 1e9;
 			}
 
 			if ( ! $goes_on ) {
@@ -245,18 +245,23 @@ final readonly class KeepIndex {
 	 */
 	private function entries( array $post_ids, Documents $documents, Changes $changes, Tokenizer $tokenizer ): array {
 		$entries = array();
-		$start   = microtime( true );
+		$start   = hrtime( true ) / 1e9;
 		$memory  = memory_get_usage();
 
 		try {
 			foreach ( $documents->read( $post_ids ) as $document ) {
+				if ( $document->is_postponed ) {
+					$changes->postpone( $document->post_id );
+					continue;
+				}
+
 				if ( ! $document->is_complete ) {
 					return array( $entries, $document->post_id - 1, false );
 				}
 
 				$entries[] = Entry::of( $document, $tokenizer );
 
-				if ( microtime( true ) - $start >= $this->seconds || memory_get_usage() - $memory >= self::MOST_BYTES ) {
+				if ( hrtime( true ) / 1e9 - $start >= $this->seconds || memory_get_usage() - $memory >= self::MOST_BYTES ) {
 					return array( $entries, $document->post_id, true );
 				}
 			}

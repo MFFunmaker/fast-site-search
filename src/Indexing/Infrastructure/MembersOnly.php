@@ -28,6 +28,9 @@ final readonly class MembersOnly {
 
 	private const string FILTER = 'ikes_fast_site_search_members_only';
 
+	/** With this one of WordPress a plugin can ask for a password, or for whatever it wants instead of one. Others only listen. */
+	private const string PASSWORD = 'post_password_required';
+
 	/** So many posts are asked about at once. A membership plugin may load everything that WordPress has of them. */
 	private const int BATCH = 50;
 
@@ -104,7 +107,7 @@ final readonly class MembersOnly {
 	 * @return list<int> Those of them that only members may read.
 	 */
 	public function among( array $post_ids ): array {
-		if ( ! $post_ids || ! $this->has_anyone_to_ask() ) {
+		if ( ! $post_ids || ( ! $this->has_anyone_to_ask() && ! has_filter( self::PASSWORD ) ) ) {
 			return array();
 		}
 
@@ -167,6 +170,11 @@ final readonly class MembersOnly {
 	 */
 	private function answer( array $post_ids ): array {
 		$found = array_merge( ...array_map( fn ( MembershipPlugin $plugin ) => $plugin->among( $post_ids ), $this->plugins ) );
+
+		if ( has_filter( self::PASSWORD ) ) {
+			_prime_post_caches( $post_ids, false, false );
+			array_push( $found, ...array_filter( $post_ids, fn ( int $post_id ) => get_post( $post_id ) && post_password_required( $post_id ) ) );
+		}
 
 		/**
 		 * Filters which of some posts only members may read. Of these the index has only the title, the terms and the

@@ -82,7 +82,7 @@ final class PostPrinter {
 	}
 
 	/**
-	 * @param array<int, array{cause: string, reason: string}> $given_up Posts that have ended PHP, as RiskyWork has them.
+	 * @param array<int, array{cause: string, reason: string, is_final: bool}> $given_up Posts that have ended PHP, as RiskyWork has them.
 	 *
 	 * @return list<string> The names of blocks and shortcodes that are printed in no post any more.
 	 */
@@ -91,7 +91,7 @@ final class PostPrinter {
 	}
 
 	/**
-	 * @param array<int, array{cause: string, reason: string}> $given_up Posts that have ended PHP, as RiskyWork has them.
+	 * @param array<int, array{cause: string, reason: string, is_final: bool}> $given_up Posts that have ended PHP, as RiskyWork has them.
 	 *
 	 * @return array<int, string> Why they are not printed, for the owner of the site.
 	 */
@@ -100,17 +100,33 @@ final class PostPrinter {
 	}
 
 	/**
-	 * Has to be called before some posts are printed, and finish() after that.
+	 * Has to be called before some posts are read that may end PHP, and finish() after that.
 	 *
-	 * @param non-empty-list<int> $post_ids
+	 * @param non-empty-array<int, bool> $posts      Whether each of them is printed, by post ID.
+	 * @param bool                       $one_by_one Whether each may end PHP for a reason of its own.
 	 */
-	public function prepare( array $post_ids ): void {
-		$this->quarantine->prepare( $post_ids );
+	public function prepare( array $posts, bool $one_by_one ): void {
+		$this->quarantine->prepare( $posts, $one_by_one );
 
 		// A post of a page builder can have megabytes in its custom fields, and WordPress would keep those of all posts.
 		WordPressSandbox::flush_post_runtime_cache();
 
-		_prime_post_caches( $post_ids, false );
+		_prime_post_caches( array_keys( array_filter( $posts ) ), false );
+	}
+
+	/**
+	 * Has to be called before each of these posts is read, and went_well() after that.
+	 *
+	 * @return bool Whether its text may be read at all.
+	 */
+	public function begin( int $post_id ): bool {
+		if ( $this->quarantine->is_unreadable( $post_id ) ) {
+			return false;
+		}
+
+		$this->quarantine->begin_post( $post_id );
+
+		return true;
 	}
 
 	/**
@@ -125,7 +141,6 @@ final class PostPrinter {
 			return null;
 		}
 
-		$this->quarantine->begin_post( $post_id );
 		$this->leave = $this->sandbox->remember(
 			function (): void {
 				self::$post    = null;
@@ -170,7 +185,6 @@ final class PostPrinter {
 		$this->sandbox->enter( $post, $this->refuse( ... ) );
 
 		add_filter( 'pre_do_shortcode_tag', $this->shortcode( ... ), PHP_INT_MAX, 4 );
-		add_filter( 'render_block', $this->keep_fields( ... ), PHP_INT_MIN, 2 );
 		add_action( 'the_post', $this->note_listing( ... ) );
 		add_filter( 'the_title', $this->without_others( ... ), PHP_INT_MAX, 2 );
 		add_filter( 'get_the_excerpt', $this->without_others( ... ), PHP_INT_MAX, 2 );
@@ -203,8 +217,9 @@ final class PostPrinter {
 			return apply_filters( 'do_shortcode_tag', $output, $name, $attributes, $found ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own.
 		};
 
-		// Its attributes are read as they are in posts that nothing has to be printed for.
-		return ( $this->prints( $name, self::has_text( $content ) ) ? $this->run( $name, $run ) : null ) ?? ' ' . PostText::shown_attributes( $found[3] ) . ' ';
+		// Its attributes are read as they are in posts that nothing has to be printed for. When it fails, it may be because it
+		// keeps them from visitors.
+		return $this->prints( $name, self::has_text( $content ) ) ? $this->run( $name, $run ) ?? ' ' : ' ' . PostText::shown_attributes( $found[3] ) . ' ';
 	}
 
 	/**
@@ -224,7 +239,8 @@ final class PostPrinter {
 			$run          = fn () => $is_a_pattern ? self::pattern( $callback, $attributes, $content, $block ) : call_user_func( $callback, $attributes, $content, $block );
 			$text         = ! $is_of_a_shop && $this->prints( $name, self::has_text( $content ) ) ? $this->run( $name, $run ) : null;
 
-			return $text ?? PostText::fields_of( $name, (array) $attributes );
+			// Nobody knows whether visitors see what is stored in it.
+			return $text ?? '';
 		};
 	}
 
@@ -253,17 +269,6 @@ final class PostPrinter {
 			self::$unfinished[ $name ] = $times + 1;
 			throw $error;
 		}
-	}
-
-	/**
-	 * A block of a plugin that is turned off is shown as it is stored.
-	 *
-	 * @param array<string, mixed> $block
-	 */
-	private function keep_fields( mixed $content, array $block ): mixed {
-		$name = (string) $block['blockName'];
-
-		return WP_Block_Type_Registry::get_instance()->is_registered( $name ) ? $content : PostText::fields_of( $name, (array) $block['attrs'] ) . $content;
 	}
 
 	private function prints( string $name, bool $encloses = false ): bool {

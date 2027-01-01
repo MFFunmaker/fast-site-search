@@ -239,7 +239,7 @@ final class SearchReplacement {
 		$posts = $GLOBALS['wpdb']->posts;
 		$ids   = implode( ',', $post_ids );
 
-		if ( ! ( $this->database )()->accepts( $ids ) ) {
+		if ( ! ( $this->database )()->accepts( $ids . implode( ' ', $clauses ) ) ) {
 			return null;
 		}
 

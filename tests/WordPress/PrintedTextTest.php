@@ -327,7 +327,7 @@ it( 'counts no word twice', function ( string $printed, string $same ) {
 	'the attribute of a shortcode that is printed' => array( '[box title="Walnut"]Oak[/box]', '<h3>Walnut</h3>Oak' ),
 	'the attribute of one that is not'             => array( '[latest_woods title="Walnut"]', 'Walnut' ),
 	'the data of a block that is printed'          => array( '<!-- wp:acf/hero {"name":"acf/hero","data":{"headline":"Walnut","_headline":"field_1"}} /-->', '<h3>Walnut</h3>' ),
-	'the data of a block that is not'              => array( '[opening_hours]<!-- wp:acf/gone {"name":"acf/gone","data":{"headline":"Walnut","_headline":"field_1"}} /-->', '<p>Monday until noon</p>Walnut' ),
+	'the data of a block that is turned off'       => array( '[opening_hours]<!-- wp:acf/gone {"name":"acf/gone","data":{"headline":"Walnut","_headline":"field_1"}} /-->', '<p>Monday until noon</p>' ),
 ) );
 
 describe( 'a plugin that hides blocks', function () {

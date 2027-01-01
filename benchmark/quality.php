@@ -7,6 +7,8 @@
  * "fulltext" is the database's own search, for which a test site's posts table gets a key.
  */
 
+PHP_SAPI === 'cli' || exit;
+
 global $wpdb;
 $by     = $args[1] ?? 'site';
 $most   = (int) ( $args[2] ?? 250 );

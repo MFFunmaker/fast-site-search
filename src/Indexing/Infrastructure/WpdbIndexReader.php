@@ -12,9 +12,11 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final class WpdbIndexReader implements IndexReader {
 
-	private readonly IndexCache $cache;
-
 	private readonly PostingReader $postings;
+
+	private readonly TermPages $pages;
+
+	private readonly WordLists $words;
 
 	/**
 	 * @var array<int, IndexedField>|null
@@ -26,15 +28,18 @@ final class WpdbIndexReader implements IndexReader {
 	 */
 	private ?array $kinds = null;
 
-	/**
-	 * @var array<string, int> Known term_id by term text (0 means confirmed absent from _terms).
-	 */
-	private array $term_ids = array();
+	private ?string $revision = null;
 
 	/**
-	 * @var array<string, int> Known post count by term text.
+	 * @var array<int|string, array{int, int}> By term: its number, and in how many posts it is. A term with few postings has a
+	 *     number below 0, which only says where they are in $lists, and one that isn't there has 0.
 	 */
-	private array $term_posts = array();
+	private array $known = array();
+
+	/**
+	 * @var array<int, array{int, array<int, int>, null, array<int, int>}> Where terms occur that are in few posts.
+	 */
+	private array $lists = array();
 
 	/**
 	 * @var array<string, list<IndexedTerm>> Memoized dictionary lookups for the request.
@@ -56,21 +61,23 @@ final class WpdbIndexReader implements IndexReader {
 	 */
 	private array $members_only_map = array();
 
-	/**
-	 * @var array{r: string, f?: array<int|string, array{string, float|int}>, k?: array<int|string, array{string, string, int}>}|null
-	 */
-	private readonly ?array $snapshot;
-
 	public function __construct(
 		private readonly Database $db,
 		private readonly Tables $tables,
 		private readonly Blueprint $blueprint,
 		bool $retain_postings = true,
-		?IndexCache $cache = null,
 	) {
-		$this->snapshot = Catalog::read_snapshot( $tables->terms );
-		$this->cache    = $cache ?? new IndexCache( $tables->terms, null, $this->snapshot['r'] ?? '' );
-		$this->postings = new PostingReader( $db, $tables->postings, $this->cache, $retain_postings );
+		$this->postings = new PostingReader( $db, $tables->postings, $retain_postings );
+		$this->pages    = new TermPages( $db, $tables->terms );
+		$this->words    = new WordLists( $db, $tables->words );
+	}
+
+	public function revision(): string {
+		if ( $this->revision === null ) {
+			$this->load_catalog();
+		}
+
+		return $this->revision;
 	}
 
 	public function locale(): string {
@@ -90,16 +97,24 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function members_only(): array {
-		return array_map( intval( ... ), $this->db->column( 'SELECT post_id FROM %i WHERE members_only = 1 ORDER BY post_id', array( $this->tables->posts ) ) );
+		$post_ids = $this->db->column( 'SELECT post_id FROM %i WHERE members_only = 1 ORDER BY post_id', array( $this->tables->posts ) );
+
+		// Of a post that waits to be read nobody has asked yet.
+		if ( MembersOnly::is_active() ) {
+			array_push( $post_ids, ...$this->db->column( 'SELECT post_id FROM %i', array( $this->tables->changes ) ) );
+		}
+
+		return array_values( array_unique( array_map( intval( ... ), $post_ids ) ) );
 	}
 
 	public function is_members_only( int $post_id ): bool {
-		return $this->members_only_map[ $post_id ] ??= (bool) $this->db->value( 'SELECT members_only FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) );
+		return $this->members_only_map[ $post_id ] ??= $this->db->value( 'SELECT members_only FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) )
+			|| ( MembersOnly::is_active() && $this->db->value( 'SELECT post_id FROM %i WHERE post_id = %d', array( $this->tables->changes, $post_id ) ) );
 	}
 
 	public function fields(): array {
 		if ( $this->fields === null ) {
-			$this->load_metadata();
+			$this->load_catalog();
 		}
 
 		return $this->fields;
@@ -107,197 +122,33 @@ final class WpdbIndexReader implements IndexReader {
 
 	public function kinds(): array {
 		if ( $this->kinds === null ) {
-			$this->load_metadata();
+			$this->load_catalog();
 		}
 
 		return $this->kinds;
 	}
 
 	public function prefetch_terms( array $stems, array $beginnings, int $limit ): void {
-		$stems      = array_values( array_unique( $stems ) );
-		$beginnings = array_values( array_unique( $beginnings ) );
-
-		$missing_stems = array_values( array_filter( $stems, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
-
-		if ( $missing_stems ) {
-			foreach ( $this->cache->get_stems( $missing_stems ) as $stem => $tuples ) {
-				$this->by_stem[ $stem ] = $this->hydrate_cached_terms( $tuples );
-			}
-
-			$missing_stems = array_values( array_filter( $missing_stems, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
-		}
-
-		$missing_beginnings = array();
-
-		foreach ( $beginnings as $beginning ) {
-			if ( ! isset( $this->by_beginning[ "$beginning\0$limit" ] ) ) {
-				$missing_beginnings[] = $beginning;
-			}
-		}
-
-		if ( $missing_beginnings ) {
-			foreach ( $this->cache->get_beginnings( $missing_beginnings, $limit ) as $beginning => $tuples ) {
-				$this->by_beginning[ "$beginning\0$limit" ] = $this->hydrate_cached_terms( $tuples );
-			}
-
-			$missing_beginnings = array_values( array_filter( $missing_beginnings, fn ( string $beginning ) => ! isset( $this->by_beginning[ "$beginning\0$limit" ] ) ) );
-		}
-
-		if ( ( ! $missing_stems && ! $missing_beginnings ) || count( $missing_stems ) > 500 ) {
-			return;
-		}
-
-		$args = array();
-
-		if ( $missing_stems && ! $missing_beginnings ) {
-			$sql = 'SELECT 0 AS grp, t.id, t.term, t.stem, t.posts, p.first_post, p.postings FROM %i t LEFT JOIN %i p ON p.term_id = t.id AND t.posts <= %d WHERE t.stem IN (' . Database::marks( $missing_stems, '%s' ) . ')';
-			array_push( $args, $this->tables->terms, $this->tables->postings, Blocks::MOST_POSTINGS, ...$missing_stems );
-		} elseif ( ! $missing_stems && count( $missing_beginnings ) === 1 ) {
-			$beginning = $missing_beginnings[0];
-
-			if ( mb_strlen( $beginning ) === 2 ) {
-				$sql = "SELECT 1 AS grp, d.id, d.term, '' AS stem, d.posts, p.first_post, p.postings FROM (SELECT id, term, posts FROM %i WHERE prefix = %s ORDER BY posts DESC, term DESC LIMIT %d) d LEFT JOIN %i p ON p.term_id = d.id AND d.posts <= %d";
-				array_push( $args, $this->tables->terms, $beginning, $limit, $this->tables->postings, Blocks::MOST_POSTINGS );
-			} else {
-				$sql = 'SELECT 1 AS grp, d.id, d.term, d.stem, d.posts, p.first_post, p.postings FROM (SELECT id, term, stem, posts FROM %i WHERE term LIKE %s ORDER BY posts DESC, term LIMIT %d) d LEFT JOIN %i p ON p.term_id = d.id AND d.posts <= %d';
-				array_push( $args, $this->tables->terms, addcslashes( $beginning, '%_\\' ) . '%', $limit, $this->tables->postings, Blocks::MOST_POSTINGS );
-			}
-		} else {
-			$branches = array();
-
-			if ( $missing_stems ) {
-				// Branch 0 has no LIMIT so omitting outer parens keeps UNION ALL portable across MariaDB, MySQL, and SQLite.
-				$branches[] = 'SELECT 0 AS grp, id, term, stem, posts FROM %i WHERE stem IN (' . Database::marks( $missing_stems, '%s' ) . ')';
-				array_push( $args, $this->tables->terms, ...$missing_stems );
-			}
-
-			foreach ( $missing_beginnings as $index => $beginning ) {
-				$grp = $index + 1;
-
-				if ( mb_strlen( $beginning ) === 2 ) {
-					$branches[] = "SELECT * FROM (SELECT %d AS grp, id, term, '' AS stem, posts FROM %i WHERE prefix = %s ORDER BY posts DESC, term DESC LIMIT %d) b$grp";
-					array_push( $args, $grp, $this->tables->terms, $beginning, $limit );
-				} else {
-					$branches[] = "SELECT * FROM (SELECT %d AS grp, id, term, stem, posts FROM %i WHERE term LIKE %s ORDER BY posts DESC, term LIMIT %d) b$grp";
-					array_push( $args, $grp, $this->tables->terms, addcslashes( $beginning, '%_\\' ) . '%', $limit );
-				}
-			}
-
-			$sql = 'SELECT d.grp, d.id, d.term, d.stem, d.posts, p.first_post, p.postings FROM ( ' . implode( ' UNION ALL ', $branches ) . ' ) d LEFT JOIN %i p ON p.term_id = d.id AND d.posts <= %d';
-			array_push( $args, $this->tables->postings, Blocks::MOST_POSTINGS );
-		}
-
-		$found_stems      = array_fill_keys( $missing_stems, array() );
-		$save_stems       = array_fill_keys( $missing_stems, array() );
-		$found_beginnings = array_fill( 0, count( $missing_beginnings ), array() );
-		$save_beginnings  = array_fill( 0, count( $missing_beginnings ), array() );
-		$seen_in_grp      = array();
-		$primed_blocks    = array();
-
-		foreach ( $this->db->rows( $sql, $args ) as $row ) {
-			$grp   = (int) $row['grp'];
-			$id    = (int) $row['id'];
-			$posts = (int) $row['posts'];
-
-			if ( $posts <= Blocks::MOST_POSTINGS && $row['first_post'] !== null && $row['postings'] !== null ) {
-				$primed_blocks[ $id ][ (int) $row['first_post'] ] = (string) $row['postings'];
-			}
-
-			if ( isset( $seen_in_grp[ $grp ][ $id ] ) ) {
-				continue;
-			}
-
-			$seen_in_grp[ $grp ][ $id ] = true;
-			$text                       = (string) $row['term'];
-			$stem                       = (string) $row['stem'];
-			$this->term_ids[ $text ]    = $id;
-			$this->term_posts[ $text ]  = $posts;
-			$term                       = new IndexedTerm( $text, $stem, $posts );
-			$tuple                      = array( $id, $text, $stem, $posts );
-
-			if ( $grp === 0 ) {
-				$found_stems[ $stem ][] = $term;
-				$save_stems[ $stem ][]  = $tuple;
-			} else {
-				$index                        = $grp - 1;
-				$found_beginnings[ $index ][] = $term;
-				$save_beginnings[ $index ][]  = $tuple;
-			}
-		}
-
-		if ( $primed_blocks ) {
-			$this->postings->prime_many( $primed_blocks );
-		}
-
-		if ( $missing_stems ) {
-			$this->by_stem += $found_stems;
-			$this->cache->set_stems( $save_stems );
-		}
-
-		if ( $missing_beginnings ) {
-			$to_save_beginnings = array();
-
-			foreach ( $missing_beginnings as $index => $beginning ) {
-				$is_two = mb_strlen( $beginning ) === 2;
-
-				usort(
-					$found_beginnings[ $index ],
-					static function ( IndexedTerm $a, IndexedTerm $b ) use ( $is_two ): int {
-						$by_posts = $b->posts <=> $a->posts;
-
-						return $by_posts !== 0 ? $by_posts : ( $is_two ? strcmp( $b->text, $a->text ) : strcmp( $a->text, $b->text ) );
-					}
-				);
-				usort(
-					$save_beginnings[ $index ],
-					static function ( array $a, array $b ) use ( $is_two ): int {
-						$by_posts = $b[3] <=> $a[3];
-
-						return $by_posts !== 0 ? $by_posts : ( $is_two ? strcmp( $b[1], $a[1] ) : strcmp( $a[1], $b[1] ) );
-					}
-				);
-
-				$this->by_beginning[ "$beginning\0$limit" ] = $found_beginnings[ $index ];
-				$to_save_beginnings[ $beginning ]           = $save_beginnings[ $index ];
-			}
-
-			$this->cache->set_beginnings( $to_save_beginnings, $limit );
-		}
+		$this->pages->read( $stems, $beginnings );
 	}
 
 	public function terms_with_stems( array $stems ): array {
-		if ( ! $stems ) {
-			return array();
-		}
-
 		$stems   = array_values( array_unique( $stems ) );
 		$missing = array_values( array_filter( $stems, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
 
 		if ( $missing ) {
-			foreach ( $this->cache->get_stems( $missing ) as $stem => $tuples ) {
-				$this->by_stem[ $stem ] = $this->hydrate_cached_terms( $tuples );
+			$forms = array_map( fn ( StoredTerm $stem ) => $stem->forms, $this->pages->find( $missing ) );
+
+			foreach ( $forms as $stem => $of_stem ) {
+				$forms[ $stem ] = array_map( fn ( string $form ) => StoredTerm::from_form( $form, (string) $stem ), $of_stem );
 			}
 
-			$missing = array_values( array_filter( $missing, fn ( string $stem ) => ! isset( $this->by_stem[ $stem ] ) ) );
-		}
+			// Mostly they are on the same page as their stem.
+			$found = $this->pages->find( array_merge( ...array_values( $forms ) ) );
 
-		if ( $missing ) {
-			$found   = array_fill_keys( $missing, array() );
-			$to_save = array_fill_keys( $missing, array() );
-
-			foreach ( array_chunk( $missing, 500 ) as $chunk ) {
-				// Hits covering KEY stem (stem, posts, id) with zero clustered PK lookups.
-				foreach ( $this->term_rows( 'stem IN (' . Database::marks( $chunk, '%s' ) . ')', $chunk ) as $row ) {
-					$tuple                         = array( (int) $row['id'], (string) $row['term'], (string) $row['stem'], (int) $row['posts'] );
-					$this->term_ids[ $tuple[1] ]   = $tuple[0];
-					$this->term_posts[ $tuple[1] ] = $tuple[3];
-					$found[ $tuple[2] ][]          = new IndexedTerm( $tuple[1], $tuple[2], $tuple[3] );
-					$to_save[ $tuple[2] ][]        = $tuple;
-				}
+			foreach ( $missing as $stem ) {
+				$this->by_stem[ $stem ] = array_map( fn ( string $term ) => new IndexedTerm( $term, $stem, $found[ $term ]->posts ), $forms[ $stem ] ?? array() );
 			}
-
-			$this->by_stem += $found;
-			$this->cache->set_stems( $to_save );
 		}
 
 		return array_merge( ...array_map( fn ( string $stem ) => $this->by_stem[ $stem ], $stems ) );
@@ -306,94 +157,32 @@ final class WpdbIndexReader implements IndexReader {
 	public function terms_starting_with( string $beginning, int $limit ): array {
 		$key = "$beginning\0$limit";
 
-		if ( isset( $this->by_beginning[ $key ] ) ) {
-			return $this->by_beginning[ $key ];
-		}
+		if ( ! isset( $this->by_beginning[ $key ] ) ) {
+			$posts = $this->pages->beginning_with( $beginning );
 
-		$cached = $this->cache->get_beginning( $beginning, $limit );
-
-		if ( $cached !== null ) {
-			$this->by_beginning[ $key ] = $this->hydrate_cached_terms( $cached );
-
-			return $this->by_beginning[ $key ];
-		}
-
-		$found  = array();
-		$tuples = array();
-
-		// Two-character prefixes hit the covering (prefix, posts, term, id) index via backward scan with zero filesort and zero PK lookups.
-		if ( mb_strlen( $beginning ) === 2 ) {
-			$rows = $this->db->rows(
-				'SELECT id, term, posts FROM %i WHERE prefix = %s ORDER BY posts DESC, term DESC LIMIT %d',
-				array( $this->tables->terms, $beginning, $limit )
-			);
-
-			foreach ( $rows as $row ) {
-				$id                        = (int) $row['id'];
-				$text                      = (string) $row['term'];
-				$posts                     = (int) $row['posts'];
-				$this->term_ids[ $text ]   = $id;
-				$this->term_posts[ $text ] = $posts;
-				$found[]                   = new IndexedTerm( $text, '', $posts );
-				$tuples[]                  = array( $id, $text, '', $posts );
+			if ( mb_strlen( $beginning ) === 2 ) {
+				$posts = array_reverse( $posts, true );
 			}
-		} else {
-			$rows = $this->term_rows( 'term LIKE %s ORDER BY posts DESC, term LIMIT %d', array( addcslashes( $beginning, '%_\\' ) . '%', $limit ) );
 
-			foreach ( $rows as $row ) {
-				$id                        = (int) $row['id'];
-				$text                      = (string) $row['term'];
-				$stem                      = (string) $row['stem'];
-				$posts                     = (int) $row['posts'];
-				$this->term_ids[ $text ]   = $id;
-				$this->term_posts[ $text ] = $posts;
-				$found[]                   = new IndexedTerm( $text, $stem, $posts );
-				$tuples[]                  = array( $id, $text, $stem, $posts );
-			}
+			arsort( $posts, SORT_NUMERIC );
+			$posts = array_slice( $posts, 0, $limit, true );
+
+			$this->by_beginning[ $key ] = array_map( fn ( int|string $term, int $of_term ) => new IndexedTerm( (string) $term, '', $of_term ), array_keys( $posts ), $posts );
 		}
 
-		$this->by_beginning[ $key ] = $found;
-		$this->cache->set_beginning( $beginning, $limit, $tuples );
-
-		return $found;
+		return $this->by_beginning[ $key ];
 	}
 
 	public function terms_near( string $term, int $edits ): array {
 		$key = "$term\0$edits";
 
-		if ( isset( $this->by_near[ $key ] ) ) {
-			return $this->by_near[ $key ];
+		if ( ! isset( $this->by_near[ $key ] ) ) {
+			$found = $this->pages->find( $this->words->near( $term, $edits ) );
+
+			$this->by_near[ $key ] = array_map( fn ( int|string $near, StoredTerm $stored ) => new IndexedTerm( (string) $near, '', $stored->posts ), array_keys( $found ), $found );
 		}
 
-		$cached = $this->cache->get_near( $term, $edits );
-
-		if ( $cached !== null ) {
-			$this->by_near[ $key ] = $this->hydrate_cached_terms( $cached );
-
-			return $this->by_near[ $key ];
-		}
-
-		$near_ids = ( new NearbyWords( $this->db, $this->tables->nearby ) )->near_ids( $term, $edits );
-		$found    = array();
-		$tuples   = array();
-
-		foreach ( array_chunk( $near_ids, 500 ) as $chunk ) {
-			foreach ( $this->term_rows( 'id IN (' . Database::marks( $chunk, '%d' ) . ')', $chunk ) as $row ) {
-				$id                        = (int) $row['id'];
-				$text                      = (string) $row['term'];
-				$stem                      = (string) $row['stem'];
-				$posts                     = (int) $row['posts'];
-				$this->term_ids[ $text ]   = $id;
-				$this->term_posts[ $text ] = $posts;
-				$found[]                   = new IndexedTerm( $text, $stem, $posts );
-				$tuples[]                  = array( $id, $text, $stem, $posts );
-			}
-		}
-
-		$this->by_near[ $key ] = $found;
-		$this->cache->set_near( $term, $edits, $tuples );
-
-		return $found;
+		return $this->by_near[ $key ];
 	}
 
 	public function parts( array $terms, int $most ): array {
@@ -401,11 +190,30 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function load( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): void {
-		$this->postings->load( $this->known( $terms ), $only, $first, $last );
+		$this->postings->load( array_filter( $this->known( $terms ), fn ( array $term ) => $term[0] > 0 ), $only, $first, $last );
 	}
 
 	public function occurrences( array $terms, ?array $only = null, int $first = 0, int $last = PHP_INT_MAX ): iterable {
-		return $this->postings->of( $this->known( $terms ), $only, $first, $last );
+		$this->load( $terms, $only, $first, $last );
+		$in_blocks = array();
+
+		foreach ( $this->known( $terms ) as $term => $known ) {
+			if ( $known[0] > 0 ) {
+				$in_blocks[ $term ] = $known;
+				continue;
+			}
+
+			if ( $in_blocks ) {
+				yield from $this->postings->of( $in_blocks, $only, $first, $last );
+				$in_blocks = array();
+			}
+
+			yield $term => $first > 0 || $last < PHP_INT_MAX ? PostingReader::cut( $this->lists[ $known[0] ], $first, $last ) : $this->lists[ $known[0] ];
+		}
+
+		if ( $in_blocks ) {
+			yield from $this->postings->of( $in_blocks, $only, $first, $last );
+		}
 	}
 
 	public function release(): void {
@@ -474,60 +282,36 @@ final class WpdbIndexReader implements IndexReader {
 		return $out;
 	}
 
-	private function load_metadata(): void {
-		if ( isset( $this->snapshot['f'], $this->snapshot['k'] ) && is_array( $this->snapshot['f'] ) && is_array( $this->snapshot['k'] ) ) {
-			$fields = array();
-			$kinds  = array();
-
-			foreach ( $this->snapshot['f'] as $id => $entry ) {
-				if ( is_array( $entry ) && isset( $entry[0], $entry[1] ) ) {
-					$fields[ (int) $id ] = new IndexedField( (string) $entry[0], (float) $entry[1] );
-				}
-			}
-
-			foreach ( $this->snapshot['k'] as $id => $entry ) {
-				if ( is_array( $entry ) && isset( $entry[0], $entry[1], $entry[2] ) ) {
-					$kinds[ (int) $id ] = new IndexedKind( (string) $entry[0], (string) $entry[1], (int) $entry[2] );
-				}
-			}
-
-			$this->fields = $fields;
-			$this->kinds  = $kinds;
-
-			return;
-		}
-
-		$cached = $this->cache->get_metadata();
-
-		if ( $cached !== null ) {
-			[ $this->fields, $this->kinds ] = $cached;
-
-			return;
-		}
-
-		$fields = array();
-		$kinds  = array();
-		$rows   = $this->db->rows(
-			"SELECT 'f' AS kind, id, name AS a, '' AS b, posts, length FROM %i WHERE posts > 0
+	/**
+	 * Reads what Catalog has written, all in one statement, so that the revision is that of the numbers.
+	 */
+	private function load_catalog(): void {
+		$rows     = $this->db->rows(
+			"SELECT 'f' AS kind, id, name AS a, '' AS b, posts, length FROM %i WHERE posts > 0 OR id = %d
 			UNION ALL
 			SELECT 'k' AS kind, id, post_type AS a, post_status AS b, posts, 0 AS length FROM %i WHERE posts > 0",
-			array( $this->tables->fields, $this->tables->kinds )
+			array( $this->tables->fields, Catalog::REVISION, $this->tables->kinds )
 		);
+		$fields   = array();
+		$kinds    = array();
+		$revision = '0';
 
 		foreach ( $rows as $row ) {
 			$id    = (int) $row['id'];
 			$posts = (int) $row['posts'];
 
-			if ( $row['kind'] === 'f' ) {
-				$fields[ $id ] = new IndexedField( (string) $row['a'], $posts > 0 ? (float) $row['length'] / $posts : 1.0 );
-			} else {
+			if ( $row['kind'] === 'k' ) {
 				$kinds[ $id ] = new IndexedKind( (string) $row['a'], (string) $row['b'], $posts );
+			} elseif ( $id === Catalog::REVISION ) {
+				$revision = (string) $row['length'];
+			} else {
+				$fields[ $id ] = new IndexedField( (string) $row['a'], (float) $row['length'] / $posts );
 			}
 		}
 
-		$this->fields = $fields;
-		$this->kinds  = $kinds;
-		$this->cache->set_metadata( $fields, $kinds );
+		$this->fields   = $fields;
+		$this->kinds    = $kinds;
+		$this->revision = "{$this->tables->fields}:$revision";
 	}
 
 	/**
@@ -536,53 +320,32 @@ final class WpdbIndexReader implements IndexReader {
 	 * @return array<int|string, array{int, int}> Those that the index has: the number of each, and how many posts it is in.
 	 */
 	private function known( array $terms ): array {
-		$unknown = array_values( array_filter( $terms, fn ( string $term ) => ! isset( $this->term_ids[ $term ] ) ) );
+		$unknown = array_values( array_filter( $terms, fn ( string $term ) => ! isset( $this->known[ $term ] ) ) );
 
-		foreach ( array_chunk( $unknown, 500 ) as $chunk ) {
-			$rows              = $this->term_rows( 'term IN (' . Database::marks( $chunk, '%s' ) . ')', $chunk );
-			$this->term_ids   += array_fill_keys( $chunk, 0 );
-			$this->term_posts += array_fill_keys( $chunk, 0 );
+		if ( $unknown ) {
+			$found = $this->pages->find( $unknown );
 
-			foreach ( $rows as $row ) {
-				$this->term_ids[ (string) $row['term'] ]   = (int) $row['id'];
-				$this->term_posts[ (string) $row['term'] ] = (int) $row['posts'];
+			foreach ( $unknown as $term ) {
+				$stored = $found[ $term ] ?? new StoredTerm();
+				$number = $stored->id;
+
+				if ( $stored->postings !== '' ) {
+					$number                 = -1 - count( $this->lists );
+					$this->lists[ $number ] = PostingBlock::list( $stored->postings );
+				}
+
+				$this->known[ $term ] = array( $number, $stored->posts );
 			}
 		}
 
 		$known = array();
 
 		foreach ( $terms as $term ) {
-			if ( $this->term_ids[ $term ] > 0 ) {
-				$known[ $term ] = array( $this->term_ids[ $term ], $this->term_posts[ $term ] );
+			if ( $this->known[ $term ][0] !== 0 ) {
+				$known[ $term ] = $this->known[ $term ];
 			}
 		}
 
 		return $known;
-	}
-
-	/**
-	 * @param list<array{int, string, string, int}> $tuples
-	 *
-	 * @return list<IndexedTerm>
-	 */
-	private function hydrate_cached_terms( array $tuples ): array {
-		$out = array();
-
-		foreach ( $tuples as [ $id, $text, $stem, $posts ] ) {
-			$this->term_ids[ $text ]   = $id;
-			$this->term_posts[ $text ] = $posts;
-			$out[]                     = new IndexedTerm( $text, $stem, $posts );
-		}
-
-		return $out;
-	}
-
-	/**
-	 * @param list<int|string> $args
-	 *
-	 * @return list<array<string, string|null>>
-	 */
-	private function term_rows( string $which, array $args ): array {
-		return $this->db->rows( "SELECT id, term, stem, posts FROM %i WHERE $which", array( $this->tables->terms, ...$args ) );
 	}
 }

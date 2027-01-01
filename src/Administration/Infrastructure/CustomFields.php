@@ -50,7 +50,7 @@ final class CustomFields {
 		}
 
 		$cache_key = $this->cache_key( 'custom-fields', $types );
-		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::RESULTS_GROUP ) : false;
+		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::GROUP ) : false;
 
 		if ( is_array( $cached ) ) {
 			return array_map(
@@ -74,6 +74,7 @@ final class CustomFields {
 
 		$branches = array();
 		$args     = array();
+		$rows     = array();
 
 		foreach ( $by_type as $post_type => $ids ) {
 			$branches[] = "SELECT m.meta_key, %s AS post_type, COUNT( DISTINCT m.post_id ) AS posts, MAX( m.post_id ) AS newest,
@@ -82,9 +83,14 @@ final class CustomFields {
 			WHERE m.post_id IN (" . Database::marks( $ids, '%d' ) . ") AND m.meta_key > '' AND LEFT( m.meta_key, 1 ) <> '_' AND m.meta_value > ''
 			GROUP BY m.meta_key";
 			array_push( $args, $post_type, self::LONGEST_SAMPLE, self::SAMPLES, $this->postmeta, ...$ids );
-		}
 
-		$rows = $this->db->rows( implode( ' UNION ALL ', $branches ), $args );
+			// Some hosts throw long statements away.
+			if ( count( $branches ) >= 15 || $post_type === array_key_last( $by_type ) ) {
+				array_push( $rows, ...$this->db->rows( implode( ' UNION ALL ', $branches ), $args ) );
+				$branches = array();
+				$args     = array();
+			}
+		}
 
 		usort(
 			$rows,
@@ -129,7 +135,7 @@ final class CustomFields {
 					),
 					$fields
 				),
-				Cache::RESULTS_GROUP,
+				Cache::GROUP,
 				5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 )
 			);
 		}
@@ -150,7 +156,7 @@ final class CustomFields {
 		}
 
 		$cache_key = $this->cache_key( 'custom-field-posts', $types );
-		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::RESULTS_GROUP ) : false;
+		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::GROUP ) : false;
 
 		if ( is_array( $cached ) ) {
 			return $cached;
@@ -159,7 +165,7 @@ final class CustomFields {
 		$counts = array_count_values( $this->newest_posts( $types ) );
 
 		if ( $cache_key !== null && function_exists( 'wp_cache_set' ) ) {
-			wp_cache_set( $cache_key, $counts, Cache::RESULTS_GROUP, 5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 ) );
+			wp_cache_set( $cache_key, $counts, Cache::GROUP, 5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 ) );
 		}
 
 		return $counts;
@@ -189,19 +195,23 @@ final class CustomFields {
 			return array();
 		}
 
-		$ids    = array_values( array_unique( $posts ) );
-		$keys   = array_map( strval( ... ), array_keys( $posts ) );
-		$rows   = $this->db->rows(
-			'SELECT meta_key, post_id, LEFT( meta_value, %d ) AS value FROM %i WHERE post_id IN (' . Database::marks( $ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $keys, '%s' ) . ") AND meta_value > '' ORDER BY meta_id DESC",
-			array( self::LONGEST_SAMPLE, $this->postmeta, ...$ids, ...$keys )
-		);
 		$values = array();
 
-		foreach ( $rows as $row ) {
-			$key = $row['meta_key'];
+		// A field and its post are in one statement together.
+		foreach ( Database::portions( array_map( fn ( int|string $key, int $post_id ) => array( (string) $key, $post_id ), array_keys( $posts ), $posts ), 4 ) as $portion ) {
+			$keys = array_column( $portion, 0 );
+			$ids  = array_values( array_unique( array_column( $portion, 1 ) ) );
+			$rows = $this->db->rows(
+				'SELECT meta_key, post_id, LEFT( meta_value, %d ) AS value FROM %i WHERE post_id IN (' . Database::marks( $ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $keys, '%s' ) . ") AND meta_value > '' ORDER BY meta_id DESC",
+				array( self::LONGEST_SAMPLE, $this->postmeta, ...$ids, ...$keys )
+			);
 
-			if ( ! isset( $values[ $key ] ) && ( $posts[ $key ] ?? null ) === (int) $row['post_id'] ) {
-				$values[ $key ] = $row['value'];
+			foreach ( $rows as $row ) {
+				$key = $row['meta_key'];
+
+				if ( ! isset( $values[ $key ] ) && ( $posts[ $key ] ?? null ) === (int) $row['post_id'] ) {
+					$values[ $key ] = $row['value'];
+				}
 			}
 		}
 

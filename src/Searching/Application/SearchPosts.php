@@ -5,6 +5,7 @@ namespace IkesFastSiteSearch\Searching\Application;
 use IkesFastSiteSearch\Language\Domain\Analysis;
 use IkesFastSiteSearch\Searching\Domain\Breadth;
 use IkesFastSiteSearch\Searching\Domain\Dictionary;
+use IkesFastSiteSearch\Searching\Domain\DictionaryWithout;
 use IkesFastSiteSearch\Searching\Domain\Eligibility;
 use IkesFastSiteSearch\Searching\Domain\Engine;
 use IkesFastSiteSearch\Searching\Domain\Interpreter;
@@ -22,6 +23,9 @@ final readonly class SearchPosts {
 
 	/** More characters than any twenty-word search needs, bounding tokenization work on untrusted input. */
 	private const int MOST_CHARACTERS = 500;
+
+	/** After so many tries nobody looks any more for similar words, which may all be in posts that can't be results. */
+	private const int MOST_TRIES = 3;
 
 	public function __construct(
 		private Analysis $analysis,
@@ -41,15 +45,31 @@ final readonly class SearchPosts {
 			return null;
 		}
 
-		$posts       = $this->dictionary->posts();
-		$interpreter = new Interpreter( $this->dictionary, $this->analysis->stemmer, new Spelling() );
-		$relevance   = new Relevance( $this->occurrences, $engine, $eligibility, $posts );
-		$ranking     = $relevance->rank( Requirement::of( $interpreter->read( $phrase, $engine->synonyms ), $engine ), $breadth, $most );
+		$relevance = new Relevance( $this->occurrences, $engine, $eligibility, $this->dictionary->posts() );
+		$ranking   = $this->best( $phrase, $engine, $relevance, $breadth, $most );
 
 		// The site may have the words, but not where they are looked for. Then perhaps others were meant.
-		return $ranking->total() > 0
-			? $ranking
-			: $relevance->rank( Requirement::of( $interpreter->read( $phrase, $engine->synonyms, is_doubtful: true ), $engine ), $breadth, $most );
+		return $ranking->total() > 0 ? $ranking : $this->best( $phrase, $engine, $relevance, $breadth, $most, is_doubtful: true );
+	}
+
+	/**
+	 * A word that is only in posts that can't be results is like one that the site doesn't have. Otherwise whoever adds it to
+	 * another word sees from the other results whether a post that is kept from him has it.
+	 */
+	private function best( SearchPhrase $phrase, Engine $engine, Relevance $relevance, Breadth $breadth, ?int $most, bool $is_doubtful = false ): Ranking {
+		$left_out = array();
+
+		for ( $tries = 1; ; $tries++ ) {
+			$dictionary  = $left_out ? new DictionaryWithout( $this->dictionary, $left_out, corrects: $tries < self::MOST_TRIES ) : $this->dictionary;
+			$requirement = Requirement::of( ( new Interpreter( $dictionary, $this->analysis->stemmer, new Spelling() ) )->read( $phrase, $engine->synonyms, $is_doubtful ), $engine );
+			$ranking     = $relevance->rank( $requirement, $breadth, $most );
+
+			if ( ! $relevance->nowhere() ) {
+				return $ranking;
+			}
+
+			$left_out += array_fill_keys( $relevance->nowhere(), true );
+		}
 	}
 
 	/**

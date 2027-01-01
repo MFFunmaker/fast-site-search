@@ -30,7 +30,7 @@ it( 'takes from HTML the words that a reader sees', function ( string $html, str
 	'brackets that are no shortcode'         => array( 'He wrote "teh" [sic] twice [1]', 'He wrote "teh" [sic] twice [1]' ),
 	'a shortcode with a name like a pattern' => array( 'Oak [odd~name] walnut [gallery]', 'Oak walnut' ),
 	'blocks'                                 => array( '<!-- wp:paragraph {"dropCap":true} --><p>Oak</p><!-- /wp:paragraph --><!-- wp:acme/latest {"kind":"walnut"} /-->', 'Oak' ),
-	'a block of Advanced Custom Fields'      => array( '<!-- wp:acf/hero {"name":"acf/hero","data":{"headline":"Walnut Cabinet","_headline":"field_1","image":"77","body":"<p>Oak</p><p>top</p>"},"mode":"preview"} /-->', 'Walnut Cabinet Oak top' ),
+	'what is entered into a block of ACF'    => array( '<!-- wp:acf/hero {"name":"acf/hero","data":{"headline":"Walnut Cabinet","_headline":"field_1","image":"77","body":"<p>Oak</p><p>top</p>"},"mode":"preview"} /-->Elm', 'Elm' ),
 ) );
 
 it( 'reads very long texts', function () {
@@ -43,6 +43,22 @@ it( 'reads very long texts', function () {
 		->and( strlen( $text->of( str_repeat( '<', 200_000 ) . str_repeat( '[gallery ', 50_000 ) ) ) )->toBeGreaterThan( 0 )
 		->and( preg_last_error() )->toBe( PREG_NO_ERROR );
 } );
+
+it( 'takes twice as long for twice the text, whatever is in it', function ( string $again, string $end ) {
+	$text  = new PostText( array( 'gallery' ) );
+	$start = hrtime( true ) / 1e9;
+	$text->of( str_repeat( $again, 100_000 ) . $end );
+
+	// Otherwise it takes minutes.
+	expect( hrtime( true ) / 1e9 - $start )->toBeLessThan( 2 );
+} )->with( array(
+	'shortcodes that end in quotes only' => array( '[gallery ', '" ] "' ),
+	'tags that end in quotes only'       => array( '<a ', '" > "' ),
+	'tags with quotes of both kinds'     => array( '<a "\'', '" > \'' ),
+	'shortcodes with both kinds'         => array( '[gallery "\' ', '" ] \'' ),
+	'scripts that never end'             => array( '<script ', '" > "' ),
+	'comments that never end'            => array( '<!-- ', '' ),
+) );
 
 describe( 'a post', function () {
 	beforeEach( fn () => empty_site() );

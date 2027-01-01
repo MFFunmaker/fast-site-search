@@ -40,7 +40,7 @@ it( 'builds an identical index via WpdbDraft (zero per-slice DELETEs) and increm
 	$texts = array();
 	$index = new WpdbIndex( $db, $t_inc, $tx, $stemmer );
 
-	// Exercise Blocks::merge() (prepend, middle replace, middle delete, append, multi-field) + NearbyWords::change().
+	// Exercise Blocks::merge() (prepend, middle replace, middle delete, append, multi-field) + WordLists::change().
 	for ( $round = 0; $round < 25; $round++ ) {
 		$ids     = array_unique( array_map( fn () => mt_rand( 1, 700 ), range( 1, 45 ) ) );
 		$entries = array();
@@ -86,7 +86,7 @@ it( 'builds an identical index via WpdbDraft (zero per-slice DELETEs) and increm
 		->and( $draft_trunc )->toHaveCount( 1 )
 		->and( $db->value( 'SELECT COUNT(*) FROM %i', array( $t_bulk->drafts ) ) )->toBe( '0' );
 
-	// Compare every term, posting, field average, kind count, and nearby lookup between bulk and incremental.
+	// Compare every term, posting, field average, kind count, and lookup of similar words between bulk and incremental.
 	$snapshot = static function ( Tables $tables ) use ( $db, $bp ): array {
 		$reader = new WpdbIndexReader( $db, $tables, $bp );
 		$out    = array();
@@ -109,9 +109,8 @@ it( 'builds an identical index via WpdbDraft (zero per-slice DELETEs) and increm
 
 	expect( $snapshot( $t_bulk ) )->toEqual( $snapshot( $t_inc ) );
 
-	// Also verify xxh128 fingerprint is 16 raw bytes and identical entries skip rewrites.
 	$sample = Entry::of( new Document( 1, 'post', 'publish', '2025-01-01 00:00:00', array( 'title' => 'oak' ) ), $tokenizer );
-	expect( strlen( $sample->fingerprint ) )->toBe( 16 );
+	expect( strlen( $sample->fingerprint ) )->toBe( 8 );
 
 	$lock->release();
 } );

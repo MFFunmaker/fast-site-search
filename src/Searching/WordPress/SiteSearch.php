@@ -18,6 +18,9 @@ use WP_Query;
  */
 final readonly class SiteSearch {
 
+	/** No page with more posts than this is kept in an object cache. */
+	private const int MOST_KEPT = 1000;
+
 	/** So many posts more than the page has are ranked, in case that some have been deleted or hidden a moment ago. */
 	private const int SPARE = 20;
 
@@ -111,29 +114,18 @@ final readonly class SiteSearch {
 	 *     has to answer.
 	 */
 	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null, ?GraphQLPage $graphql = null ): ?array {
-		$engine = $this->engine( $query, $search );
-		$key    = $this->can_cache( $query, $eligibility, $order )
-			? $this->cache_key( $query, $eligibility->version( $order?->sql() ?? '' ), array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
+		$engine  = $this->engine( $query, $search );
+		$version = $eligibility->version( $order?->sql() ?? '' );
+		$key     = $this->can_cache( $query, $eligibility, $order )
+			? $this->cache_key( $query, $version, array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
 			: null;
-		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
+		$cached  = $key === null ? false : wp_cache_get( $key, Cache::GROUP );
 
 		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all', 'id=>parent' ), true ) && $eligibility->can_prime_posts();
 
 		// Somebody may have hidden one of these posts while this plugin was not there to notice.
-		// On a cache hit that will hydrate WP_Post objects, verify and prime full rows in one SQL round-trip.
-		if ( is_array( $cached ) ) {
-			if ( $cached[0] && $can_prime && count( $cached[0] ) <= 100 ) {
-				$rows = $eligibility->among_with_rows( $cached[0] );
-
-				if ( array_keys( $rows ) === $cached[0] ) {
-					$objects = array_values( $rows );
-					update_post_cache( $objects );
-
-					return $cached;
-				}
-			} elseif ( $eligibility->among( $cached[0] ) === $cached[0] ) {
-				return $cached;
-			}
+		if ( is_array( $cached ) && self::still_there( $cached[0], $eligibility, $can_prime ) === $cached[0] ) {
+			return $cached;
 		}
 
 		$is_cut  = $graphql && ! $order && ! $graphql->is_first();
@@ -177,18 +169,7 @@ final readonly class SiteSearch {
 				return null;
 			}
 
-			if ( $next && $can_prime && count( $next ) <= 100 ) {
-				$rows = $eligibility->among_with_rows( $next );
-
-				if ( $rows ) {
-					$objects = array_values( $rows );
-					update_post_cache( $objects );
-				}
-
-				$now = array_keys( $rows );
-			} else {
-				$now = $next ? $eligibility->among( $next ) : array();
-			}
+			$now     = self::still_there( $next, $eligibility, $can_prime );
 			$missing = count( $next ) - count( $now );
 
 			// PostOrder queries wp_posts directly, so already-deleted posts are absent from $next rather than $now.
@@ -206,11 +187,37 @@ final readonly class SiteSearch {
 
 		$found = array( $count === null ? $page : array_slice( $page, 0, $count ), $total );
 
-		if ( $key !== null ) {
-			wp_cache_set( $key, $found, Cache::RESULTS_GROUP, HOUR_IN_SECONDS );
+		if ( $key !== null && count( $found[0] ) <= self::MOST_KEPT && Cache::may_keep( $version ) ) {
+			wp_cache_set( $key, $found, Cache::GROUP, HOUR_IN_SECONDS );
 		}
 
 		return $found;
+	}
+
+	/**
+	 * @param list<int> $post_ids
+	 * @param bool      $will_be_read Whether WordPress needs these posts right after this. Then it finds in its cache what this has read.
+	 *
+	 * @return list<int> Those that meet the conditions of the query at this moment, in the same order.
+	 */
+	private static function still_there( array $post_ids, QueryEligibility $eligibility, bool $will_be_read ): array {
+		if ( ! $post_ids ) {
+			return array();
+		}
+
+		// Only posts that WordPress would read from the database too. Somebody may be saving one right now, and what was read a moment
+		// before would stay in an object cache as the post's text.
+		$unread = $will_be_read && count( $post_ids ) <= 100 ? _get_non_cached_ids( $post_ids, 'posts' ) : array();
+
+		if ( ! $unread ) {
+			return $eligibility->among( $post_ids );
+		}
+
+		$rows = $eligibility->among_with_rows( $post_ids );
+		$read = array_values( array_intersect_key( $rows, array_flip( $unread ) ) );
+		update_post_cache( $read );
+
+		return array_keys( $rows );
 	}
 
 	private function engine( WP_Query $query, WordPressSearch $search ): Engine {
@@ -257,6 +264,6 @@ final readonly class SiteSearch {
 		// WordPress writes "%" in another way in every request.
 		$request = $GLOBALS['wpdb']->remove_placeholder_escape( (string) wp_json_encode( $request ) );
 
-		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . $version;
+		return 'page:' . md5( "$request\0{$this->index->revision()}\0$version" );
 	}
 }

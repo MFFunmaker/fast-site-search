@@ -8,6 +8,11 @@ namespace IkesFastSiteSearch\Indexing\Application\Contracts;
 interface IndexReader {
 
 	/**
+	 * What is another one after every change of the index. Whoever keeps what it has found keeps this with it.
+	 */
+	public function revision(): string;
+
+	/**
 	 * The language that the posts were read in. A search has to be read in the same one.
 	 */
 	public function locale(): string;

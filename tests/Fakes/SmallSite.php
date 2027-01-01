@@ -112,7 +112,7 @@ final class SmallSite implements Documents, IndexStates, Storage {
 		return $this->indexes[ $generation->number ];
 	}
 
-	public function read( array $post_ids ): iterable {
+	public function read( array $post_ids, bool $only_open = false ): iterable {
 		foreach ( array_intersect_key( $this->posts, array_flip( $post_ids ) ) as $post_id => $title ) {
 			if ( in_array( $post_id, $this->broken, true ) ) {
 				throw new RuntimeException( "Post $post_id is broken" );

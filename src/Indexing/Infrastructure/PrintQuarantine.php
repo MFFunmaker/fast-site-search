@@ -5,18 +5,19 @@ namespace IkesFastSiteSearch\Indexing\Infrastructure;
 use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 
 /**
- * Tracks posts and blocks/shortcodes that have crashed PHP while being printed, quarantining individual posts and
- * retiring any block/shortcode that crashes three separate posts.
+ * Knows which posts have ended PHP. Such a post isn't printed any more, but read as it is stored. If that ends PHP too, or if
+ * there was nothing to print in it, its text isn't read at all. A block or shortcode that has done it in three posts is printed
+ * in none.
  */
 final class PrintQuarantine {
 
 	/** A block or shortcode that has ended PHP in so many posts is printed in no other. */
 	private const int MOST_DEATHS = 3;
 
-	/** @var list<int> Posts that another process was printing when it was ended from outside. One of them may be the reason. */
+	/** @var list<int> Posts that another process was reading when it was ended from outside. One of them may be the reason. */
 	private static array $suspects = array();
 
-	/** @var array<int, true> Posts that are not printed, by ID. */
+	/** @var array<int, bool> Posts that are not printed, by ID, and whether their text isn't read either. */
 	private array $given_up = array();
 
 	/** Whether each post has a note of its own. */
@@ -30,7 +31,7 @@ final class PrintQuarantine {
 	) {}
 
 	/**
-	 * @param array<int, array{cause: string, reason: string}> $given_up Posts that have ended PHP, as RiskyWork has them.
+	 * @param array<int, array{cause: string, reason: string, is_final: bool}> $given_up Posts that have ended PHP, as RiskyWork has them.
 	 *
 	 * @return list<string> The names of blocks and shortcodes that are printed in no post any more.
 	 */
@@ -41,45 +42,61 @@ final class PrintQuarantine {
 	}
 
 	/**
-	 * @param array<int, array{cause: string, reason: string}> $given_up Posts that have ended PHP, as RiskyWork has them.
+	 * @param array<int, array{cause: string, reason: string, is_final: bool}> $given_up Posts that have ended PHP, as RiskyWork has them.
 	 *
-	 * @return array<int, string> Why they are not printed, for the owner of the site.
+	 * @return array<int, string> Why they are not printed or not read, for the owner of the site.
 	 */
 	public static function reasons( array $given_up ): array {
 		$dangerous = self::dangerous( $given_up );
-		$further   = __( 'It did this in three posts, so it is left out of all others too. When it is repaired, save these three and rebuild the index.', 'ikes-fast-site-search' );
+		$further   = ' ' . __( 'It did this in three posts, so it is left out of all others too. When it is repaired, save these three and rebuild the index.', 'ikes-fast-site-search' );
+		$final     = ' ' . __( 'So the index has only its title, its terms and its author.', 'ikes-fast-site-search' );
 
-		return array_map( fn ( array $one ) => $one['reason'] . ( in_array( $one['cause'], $dangerous, true ) ? " $further" : '' ), $given_up );
+		return array_map( fn ( array $one ) => $one['reason'] . ( in_array( $one['cause'], $dangerous, true ) ? $further : '' ) . ( $one['is_final'] ? $final : '' ), $given_up );
 	}
 
 	/**
-	 * Prepares crash tracking for a batch of posts, switching to one-by-one tracking when a prior batch died externally.
+	 * Has to be called before some posts are read.
 	 *
-	 * @param non-empty-list<int> $post_ids
+	 * @param non-empty-array<int, bool> $posts      Whether each of them is printed, by post ID.
+	 * @param bool                       $one_by_one Whether each needs a note of its own from the start.
 	 */
-	public function prepare( array $post_ids ): void {
+	public function prepare( array $posts, bool $one_by_one ): void {
 		$interrupted = $this->work->interrupted();
 
 		if ( count( $interrupted ) === 1 ) {
-			$this->work->give_up( $interrupted[0], __( 'WordPress got stuck or was stopped while it read this post.', 'ikes-fast-site-search' ) );
+			$this->work->give_up(
+				$interrupted[0],
+				__( 'WordPress got stuck or was stopped while it read this post.', 'ikes-fast-site-search' ),
+				is_final: ! ( $posts[ $interrupted[0] ] ?? true )
+			);
 		} elseif ( $interrupted ) {
 			self::$suspects = $interrupted;
 		}
 
 		$given_up        = $this->work->given_up();
-		$this->given_up  = array_fill_keys( array_keys( $given_up ), true );
+		$this->given_up  = array_map( fn ( array $one ) => $one['is_final'], $given_up );
 		$this->dangerous = self::dangerous( $given_up );
 
 		// One note for all of them saves much time, but it doesn't tell the next process which one it was.
-		$this->one_by_one = count( $post_ids ) === 1 || (bool) array_intersect( $post_ids, self::$suspects );
+		$this->one_by_one = $one_by_one || count( $posts ) === 1 || array_intersect_key( $posts, $this->given_up + array_fill_keys( self::$suspects, true ) );
 
 		if ( ! $this->one_by_one ) {
-			$this->work->begin( $post_ids );
+			$this->work->begin( array_keys( $posts ) );
 		}
 	}
 
+	/**
+	 * Whether a post is only read as it is stored.
+	 */
 	public function is_quarantined( int $post_id ): bool {
 		return isset( $this->given_up[ $post_id ] );
+	}
+
+	/**
+	 * Whether not even the text that is stored in a post is read.
+	 */
+	public function is_unreadable( int $post_id ): bool {
+		return $this->given_up[ $post_id ] ?? false;
 	}
 
 	public function is_dangerous( string $name ): bool {

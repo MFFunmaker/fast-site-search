@@ -7,7 +7,7 @@ use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use IkesFastSiteSearch\Indexing\Infrastructure\NearbyWords;
+
 use IkesFastSiteSearch\Indexing\Infrastructure\Posting;
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
@@ -26,7 +26,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
-function phase3_db(): array {
+function site_database(): array {
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
@@ -41,13 +41,13 @@ function phase3_db(): array {
 	return array( $wpdb, $db );
 }
 
-it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE INTO statements', function () {
-	[ $wpdb, $db ] = phase3_db();
+it( 'replaces no row as a whole, and writes only the date of posts that have the same words', function () {
+	[ $wpdb, $db ] = site_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 31 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$draft     = new WpdbDraft( $db, $tables, new IndexTransaction( $db, $lock ), new EnglishStemmer() );
 	$tokenizer = analysis()->tokenizer;
@@ -62,50 +62,6 @@ it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE 
 	}
 
 	$draft->save( 80 );
-
-	// Sort only the term slices first so the place slices (1000..1063) are sitting in _drafts for inspection.
-	while ( true ) {
-		$min = $db->value( 'SELECT MIN( slice ) FROM %i WHERE slice < 1000', array( $tables->drafts ) );
-
-		if ( $min === null ) {
-			break;
-		}
-
-		$sorted = $db->value( 'SELECT content FROM %i WHERE slice = 65533', array( $tables->drafts ) );
-
-		if ( $sorted !== null && (int) $sorted >= (int) $min && $db->value( 'SELECT MIN( slice ) FROM %i WHERE slice > %d AND slice < 1000', array( $tables->drafts, (int) $sorted ) ) === null ) {
-			break;
-		}
-
-		$draft->sort_next();
-	}
-
-	$place_rows = $db->rows( 'SELECT slice, content FROM %i WHERE slice >= 1000 AND slice < 65533 ORDER BY slice', array( $tables->drafts ) );
-	expect( $place_rows )->not->toBeEmpty();
-
-	$prev_max_place = -1;
-	$by_slice       = array();
-
-	foreach ( $place_rows as $row ) {
-		$slice = (int) $row['slice'];
-		$ints  = unpack( 'V*', (string) $row['content'] );
-
-		for ( $i = 1, $end = count( $ints ); $i < $end; $i += 2 ) {
-			$by_slice[ $slice ][] = $ints[ $i ];
-		}
-	}
-
-	ksort( $by_slice, SORT_NUMERIC );
-
-	foreach ( $by_slice as $slice => $places ) {
-		$min_place = min( $places );
-		$max_place = max( $places );
-		expect( $min_place )->toBeGreaterThan( $prev_max_place );
-		$prev_max_place = $max_place;
-	}
-
-	// Finish sorting all place slices and verify zero REPLACE INTO statements anywhere in build or incremental updates.
-	$wpdb->reset_log();
 
 	while ( $draft->sort_next() ) {
 	}
@@ -123,8 +79,7 @@ it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE 
 	$case_upd = array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, 'SET modified = CASE post_id' ) );
 
 	expect( $replaces )->toBe( array() )
-		->and( $case_upd )->toHaveCount( 1 )
-		->and( NearbyWords::PLACES )->toBe( 1 << 18 );
+		->and( $case_upd )->toHaveCount( 1 );
 
 	// Lock::release() marks expired in place with UPDATE rather than DELETE and immediately re-acquires.
 	$wpdb->reset_log();
@@ -136,12 +91,12 @@ it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE 
 } );
 
 it( 'reads a long list part by part but no block twice, avoids single-block point-seek duplication, and covers 2-char prefixes', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 32 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$tokenizer = analysis()->tokenizer;
@@ -156,7 +111,7 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 			$content = 'commonword targetword short';
 		} else {
 			$title   = 'plain heading';
-			$content = $filler . 'commonword' . ( $i < 10 ? ' rareword' : '' );
+			$content = $filler . 'commonword' . ( $i < 100 ? ' rareword' : '' );
 		}
 
 		$draft->add( Entry::of( new Document( $id, 'post', 'publish', '2025-01-01 00:00:00', array( 'title' => $title, 'content' => $content ) ), $tokenizer ) );
@@ -166,16 +121,14 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 	while ( $draft->sort_next() ) {
 	}
 
-	// 1. 2-char prefix lookup selects only id, term, posts (100% covering on prefix_posts) and never selects stem.
+	// 1. One statement finds the words that begin with two letters.
 	$reader = new WpdbIndexReader( $db, $tables, $bp, retain_postings: false );
 	$wpdb->reset_log();
 	$prefixed = $reader->terms_starting_with( 'co', 10 );
 
-	expect( $prefixed[0]->text )->toBe( 'commonword' )
-		->and( $wpdb->log[0] )->toContain( 'SELECT id, term, posts FROM' )
-		->and( $wpdb->log[0] )->not->toContain( 'stem' );
+	expect( $prefixed[0]->text )->toBe( 'commonword' )->and( $wpdb->log )->toHaveCount( 1 );
 
-	// 2. Single-block term (rareword, posts = 10 <= 500) skips 16-way LIMIT 1 point-seek duplication!
+	// 2. Single-block term (rareword, posts = 100 <= 500) skips 16-way LIMIT 1 point-seek duplication!
 	$reader->terms_with_stems( array( 'rareword' ) );
 	$wpdb->reset_log();
 	$only_ten = array_fill_keys( range( 100, 235, 15 ), true );
@@ -208,7 +161,7 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 } );
 
 it( 'splits multi-type PostOrder::pull_by_date() into zero-filesort per-type UNION ALL branches', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 
 	$types = array( 'post', 'page', 'product' );
 
@@ -235,7 +188,7 @@ it( 'splits multi-type PostOrder::pull_by_date() into zero-filesort per-type UNI
 } );
 
 it( 'primes joined QueryEligibility rows in one query, allowlists cacheable tables, and skips wp_posts join in CustomFields', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 
 	for ( $i = 1; $i <= 5; $i++ ) {
 		$wpdb->query( sprintf( "INSERT INTO wp_posts (ID, post_date, post_modified, post_title, post_content, post_status, post_type) VALUES (%d, '2025-01-0%d 00:00:00', '2025-01-0%d 00:00:00', 'Tent %d', 'Body %d', 'publish', 'product')", $i, $i, $i, $i, $i ) );
@@ -282,7 +235,7 @@ it( 'primes joined QueryEligibility rows in one query, allowlists cacheable tabl
 		->and( $meta_scan[0] )->not->toContain( 'wp_posts' );
 } );
 
-it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()', function () {
+it( 'computes deterministic Engine::signature() and a Catalog::save() that writes only what has changed', function () {
 	$syn1 = Synonyms::of( array( 'tent' => array( 'shelter' ) ), analysis()->tokenizer, analysis()->stemmer );
 	$syn2 = Synonyms::of( array( 'tent' => array( 'bivy' ) ), analysis()->tokenizer, analysis()->stemmer );
 
@@ -295,8 +248,8 @@ it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()',
 		->and( $e1->signature() )->not->toBe( $e3->signature() )
 		->and( $e1->signature() )->not->toBe( $e4->signature() );
 
-	// Catalog::save() loads in 1 UNION ALL query and writes nothing when nothing is dirty.
-	[ $wpdb, $db ] = phase3_db();
+	// It is read with one statement, and without a change only the index's revision is written.
+	[ $wpdb, $db ] = site_database();
 	$tables        = new Tables( $db, 'wp_', 33 );
 	$tables->create();
 
@@ -307,7 +260,7 @@ it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()',
 
 	$wpdb->reset_log();
 	$cat->save();
-	expect( $wpdb->log )->toBe( array() );
+	expect( $wpdb->log )->toHaveCount( 1 );
 
 	$f1 = $cat->field( 'title' );
 	$f2 = $cat->field( 'content' );
@@ -327,13 +280,13 @@ it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()',
 		->and( $field_writes[0] )->not->toContain( "'content'" );
 } );
 
-it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-block terms completely, and does not cut a small site into parts', function () {
-	[ $wpdb, $db ] = phase3_db();
+it( 'looks up all words of a search with one statement, reads no more for words with few posts, and does not cut a small site into parts', function () {
+	[ $wpdb, $db ] = site_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 34 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$analysis  = analysis();
@@ -356,7 +309,7 @@ it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-blo
 	while ( $draft->sort_next() ) {
 	}
 
-	// 1. Batched _terms prefetch: "tent", "TENT-042", and "co" each issue ONLY ONE _terms query via UNION ALL!
+
 	foreach ( array( 'tent', 'TENT-042', 'co' ) as $query_text ) {
 		$reader      = new WpdbIndexReader( $db, $tables, $bp );
 		$interpreter = new Interpreter( new IndexDictionary( $reader ), $analysis->stemmer, new Spelling() );
@@ -366,9 +319,7 @@ it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-blo
 		$clauses = $interpreter->read( $phrase, Synonyms::none() );
 
 		$term_queries = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, $tables->terms ) ) );
-		expect( $clauses )->not->toBeEmpty()
-			->and( $term_queries )->toHaveCount( 1 )
-			->and( $term_queries[0] )->toContain( 'UNION ALL' );
+		expect( $clauses )->not->toBeEmpty()->and( $term_queries )->toHaveCount( 1 );
 
 		// Repeat lookups for the same stems/beginnings must hit in-memory cache with 0 SQL.
 		$wpdb->reset_log();
@@ -376,26 +327,18 @@ it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-blo
 		expect( $wpdb->log )->toBe( array() );
 	}
 
-	// 2. Single-block term loaded with > 16 candidate post IDs must fetch completely (no first_post <=, and 0 SQL on subsequent full load).
+	// All posts of this word came with it.
 	$reader = new WpdbIndexReader( $db, $tables, $bp );
-	$reader->terms_with_stems( array( 'waterproof' ) );
-	$only_20 = array_fill_keys( range( 1, 20 ), true );
-
+	$reader->terms_with_stems( array( 'sleep' ) );
 	$wpdb->reset_log();
-	$reader->load( array( 'waterproof' ), $only_20 );
-	expect( $wpdb->log )->toHaveCount( 1 )
-		->and( $wpdb->log[0] )->not->toContain( 'first_post <=' );
-
-	$wpdb->reset_log();
-	$reader->load( array( 'waterproof' ) );
-	expect( $wpdb->log )->toBe( array() );
-
-	// 3. Nothing has to be read to know that.
-	$wpdb->reset_log();
-	expect( $reader->parts( array( 'waterproof' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) )
+	expect( array_unique( array_column( occurrences_in( $reader->occurrences( array( 'sleeping' ) ) ), 0 ) ) )->toHaveCount( 39 )
 		->and( $wpdb->log )->toBe( array() );
 
-	// 4. Direct bitfield occurrence() decoding matches Posting::from() bit-for-bit.
+	$wpdb->reset_log();
+	expect( $reader->parts( array( 'waterproof', 'sleeping' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) )
+		->and( $wpdb->log )->toBe( array() );
+
+	// Direct bitfield occurrence() decoding matches Posting::from() bit-for-bit.
 	$code = Posting::code( 3, 7, 12, 85 );
 	$occ  = $reader->occurrence( $code );
 	$post = Posting::from( $code );

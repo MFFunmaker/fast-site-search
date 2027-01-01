@@ -5,24 +5,27 @@ on:
     tags: ['[0-9]*.[0-9]*.[0-9]*']
 
 permissions:
-  contents: write
+  contents: read
 
+# Each action has the number of its commit, because a name like v2 can stand for other code tomorrow.
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+        with:
+          persist-credentials: false
       - name: Check tag format
         run: |
           if [[ ! "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Tag $GITHUB_REF_NAME is not a bare semantic version (X.Y.Z)." >&2
             exit 1
           fi
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           extensions: mbstring, mysqli
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # 4.4.0
         with:
           node-version: '22'
       - run: composer install --no-interaction --no-progress
@@ -30,15 +33,27 @@ jobs:
       - run: composer test
       - run: node --test tests/scripts/*.test.js
       - run: bin/build "$GITHUB_REF_NAME"
-      - uses: WordPress/plugin-check-action@v1
+      - uses: WordPress/plugin-check-action@10857da14b6c2246d15402b3e69f777edcf8c12e # 1.1.9
         with:
           build-dir: ./dist/ikes-fast-site-search
+
+  # This one may write and gets the password for wordpress.org. So it builds the plugin anew, and no packages and tests run here.
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: wordpress-org
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+        with:
+          persist-credentials: false
+      - run: bin/build "$GITHUB_REF_NAME"
 
       # The SVN repository exists only after wordpress.org has approved the plugin.
       - name: Commit the release to wordpress.org
         if: vars.WPORG_APPROVED == 'true'
-        # 2.3.0, pinned because this action receives the SVN password.
-        uses: 10up/action-wordpress-plugin-deploy@54bd289b8525fd23a5c365ec369185f2966529c2
+        uses: 10up/action-wordpress-plugin-deploy@54bd289b8525fd23a5c365ec369185f2966529c2 # 2.3.0
         env:
           SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
           SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}

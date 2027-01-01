@@ -2,7 +2,6 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
@@ -11,19 +10,19 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 final readonly class Tables {
 
 	/** Names this way to store an index. One that was stored in another way can't be read, and has to be made again. */
-	public const string LAYOUT = '8';
+	public const string LAYOUT = '11';
 
 	/** Every table of this plugin has this in its name, after the site's prefix. */
 	private const string PREFIX = 'ikes_fast_site_search_';
 
-	/** Every term, with its stem and in how many posts it is. */
+	/** Every term, in how many posts it is and, if these are few, in which ones. See TermPages. */
 	public string $terms;
 
-	/** Where each term occurs. See Blocks. */
+	/** Where the other terms occur. See Blocks. */
 	public string $postings;
 
-	/** Terms that are spelled alike. See NearbyWords. */
-	public string $nearby;
+	/** The words that a misspelled one may have been meant to be. See WordLists. */
+	public string $words;
 
 	/** What the index has of each post, so that it can be taken out again. */
 	public string $posts;
@@ -47,7 +46,7 @@ final readonly class Tables {
 	) {
 		$this->terms    = $this->name( 'terms' );
 		$this->postings = $this->name( 'postings' );
-		$this->nearby   = $this->name( 'nearby' );
+		$this->words    = $this->name( 'words' );
 		$this->posts    = $this->name( 'posts' );
 		$this->fields   = $this->name( 'fields' );
 		$this->kinds    = $this->name( 'kinds' );
@@ -55,18 +54,17 @@ final readonly class Tables {
 		$this->drafts   = $this->name( 'drafts' );
 	}
 
-	public function create( bool $defer_indexes = false ): void {
-		$word       = 'VARCHAR(64) NOT NULL';
-		$post_id    = 'INT UNSIGNED NOT NULL';
-		$terms_keys = $defer_indexes
-			? 'PRIMARY KEY (term), UNIQUE KEY id (id)'
-			: 'PRIMARY KEY (term), UNIQUE KEY id (id), KEY stem (stem, posts, id), KEY prefix_posts (prefix, posts, term, id)';
-		$tables     = array(
-			$this->terms    => "id INT UNSIGNED NOT NULL, term $word, stem $word, prefix VARCHAR(2) NOT NULL, posts INT UNSIGNED NOT NULL, $terms_keys",
+	public function create(): void {
+		// Up to 64 letters, as the bytes that they are in PHP. Some hosts connect with another character set, and letters that it
+		// doesn't know would need more room there.
+		$word    = 'VARBINARY(256) NOT NULL';
+		$post_id = 'INT UNSIGNED NOT NULL';
+		$tables  = array(
+			$this->terms    => "first $word, terms MEDIUMBLOB NOT NULL, PRIMARY KEY (first)",
 			$this->postings => "term_id INT UNSIGNED NOT NULL, first_post $post_id, postings BLOB NOT NULL, PRIMARY KEY (term_id, first_post)",
-			$this->nearby   => 'place INT UNSIGNED NOT NULL, entries MEDIUMBLOB NOT NULL, PRIMARY KEY (place)',
-			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(16) NOT NULL, lengths BLOB NOT NULL, terms MEDIUMBLOB NOT NULL, members_only TINYINT UNSIGNED NOT NULL, PRIMARY KEY (post_id), KEY members_only (members_only)",
-			$this->fields   => 'id SMALLINT UNSIGNED NOT NULL, name VARCHAR(300) NOT NULL, posts INT UNSIGNED NOT NULL, length BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id)',
+			$this->words    => "length TINYINT UNSIGNED NOT NULL, first $word, words BLOB NOT NULL, PRIMARY KEY (length, first)",
+			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(8) NOT NULL, entry MEDIUMBLOB NOT NULL, members_only TINYINT UNSIGNED NOT NULL, PRIMARY KEY (post_id), KEY members_only (members_only)",
+			$this->fields   => 'id SMALLINT UNSIGNED NOT NULL, name VARBINARY(1200) NOT NULL, posts INT UNSIGNED NOT NULL, length BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id)',
 			$this->kinds    => 'id TINYINT UNSIGNED NOT NULL, post_type VARCHAR(20) NOT NULL, post_status VARCHAR(20) NOT NULL, posts INT UNSIGNED NOT NULL, PRIMARY KEY (id)',
 			$this->changes  => "post_id $post_id, revision INT UNSIGNED NOT NULL DEFAULT 1, is_failed TINYINT UNSIGNED NOT NULL DEFAULT 0, failure VARCHAR(191) NOT NULL DEFAULT '', PRIMARY KEY (post_id), KEY waiting (is_failed, revision, post_id)",
 			$this->drafts   => 'slice SMALLINT UNSIGNED NOT NULL, source INT UNSIGNED NOT NULL, part SMALLINT UNSIGNED NOT NULL, content MEDIUMBLOB NOT NULL, PRIMARY KEY (slice, source, part)',
@@ -76,42 +74,14 @@ final readonly class Tables {
 			$this->db->run( 'DROP TABLE IF EXISTS %i', array( $name ) );
 			$this->db->run( "CREATE TABLE %i ($columns) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", array( $name ) );
 		}
-
-		Cache::bump_index();
 	}
 
-	/**
-	 * Builds deferred secondary indexes on the terms table in one sequential merge-sort pass after bulk loading.
-	 * Safe to call repeatedly if a process resumes after crashing between DDL and saving index state.
-	 */
-	public function finish_indexes(): void {
-		$existing = array_flip(
-			array_map(
-				static fn ( array $row ) => (string) ( $row['Key_name'] ?? '' ),
-				$this->db->rows( 'SHOW INDEX FROM %i', array( $this->terms ) )
-			)
-		);
-
-		$missing = array();
-
-		if ( ! isset( $existing['stem'] ) ) {
-			$missing[] = 'ADD KEY stem (stem, posts, id)';
-		}
-
-		if ( ! isset( $existing['prefix_posts'] ) ) {
-			$missing[] = 'ADD KEY prefix_posts (prefix, posts, term, id)';
-		}
-
-		if ( $missing ) {
-			$this->db->run( 'ALTER TABLE %i ' . implode( ', ', $missing ), array( $this->terms ) );
-		}
-	}
 
 	/**
 	 * @return list<string> All table names of this generation.
 	 */
 	public function names(): array {
-		return array( $this->terms, $this->postings, $this->nearby, $this->posts, $this->fields, $this->kinds, $this->changes, $this->drafts );
+		return array( $this->terms, $this->postings, $this->words, $this->posts, $this->fields, $this->kinds, $this->changes, $this->drafts );
 	}
 
 	/**

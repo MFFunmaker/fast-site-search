@@ -8,7 +8,7 @@ namespace IkesFastSiteSearch\Indexing\Domain;
 interface Index {
 
 	/**
-	 * Brings the index up to date with these changes and forgets them, all or nothing. A post that changed again
+	 * Brings the index up to date with these changes, all or nothing, and then forgets them. A post that changed again
 	 * meanwhile has a newer revision, and stays among the changes.
 	 *
 	 * @param array<int, int> $changes Post ID => revision, as Changes gives them, or 0 to have the post stay among them.

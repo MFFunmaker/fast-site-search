@@ -98,7 +98,7 @@ Ike builds WordPress plugins. He looks grumpy because he has seen what slow, blo
 2. The index is made in the background. That takes seconds on a small site and a few minutes on a very large one. Until it is ready, WordPress answers searches as before.
 3. Settings > Fast Site Search shows how far it is. There you can also try searches, and change what counts.
 
-The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp ikes-fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post.
+The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp ikes-fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post. With a membership plugin the whole text of a saved post waits for this, because the plugin may not have saved yet who may read it. Its title, terms and author are found at once.
 
 It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5.7 and 8.0 and with MariaDB 10.11.
 
@@ -106,7 +106,7 @@ It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5
 
 = How large is the index? =
 
-It depends on your texts. 171,332 scientific abstracts take about 260 MB. It is kept in tables of its own, whose names begin with your site's prefix and `ikes_fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
+It depends on your texts, and is about half as large as the table with your posts. 171,332 scientific abstracts take 269 MB there, and their index takes 129 MB. It is kept in tables of its own, whose names begin with your site's prefix and `ikes_fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
 
 = What happens when I turn it off or delete it? =
 
@@ -115,6 +115,12 @@ When you turn it off, WordPress answers searches again. When you turn it on agai
 = Which languages does it work with? =
 
 All. Accents may be left out. Words are only reduced to their stems in English, unless you add a stemmer. In languages without spaces between words, such as Japanese and Chinese, characters are looked for.
+
+= Does it work with page caches and object caches? =
+
+Yes. It was tried with Redis, Memcached, LiteSpeed Cache, W3 Total Cache, WP Super Cache, Cache Enabler and Breeze. It is fast without any of them. Where a site has an object cache such as Redis, finished pages of results are kept there for up to an hour, and a change to a post ends that at once.
+
+Most page caches leave pages of search results alone. WP Super Cache keeps them for up to an hour, and some hosts do for about ten minutes, whichever plugin searches. So a new post may show up in a search that late. In WP Super Cache, tick "Search Pages" under Advanced > Accepted Filenames & Rejected URIs, and it is found right away.
 
 = Does it work with a network of sites? =
 

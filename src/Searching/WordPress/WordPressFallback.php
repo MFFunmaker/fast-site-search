@@ -65,6 +65,11 @@ final readonly class WordPressFallback {
 			}
 		}
 
+		// WordPress leaves posts with a password out only for visitors who aren't logged in, unless code asks for these posts.
+		if ( is_user_logged_in() && ! self::is_for_editors() && ! isset( $query->query_vars['has_password'] ) && empty( $query->query_vars['post_password'] ) ) {
+			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_password = ''";
+		}
+
 		if ( $site !== null && ! self::is_for_editors() ) {
 			// Media are never in the index, and only found by a query that asks for them.
 			$types = array_diff( $site->left_out_types( $query ), array( 'attachment' ) );

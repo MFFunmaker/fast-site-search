@@ -44,6 +44,9 @@ final class ChangeWatcher {
 		private readonly ?Closure $has_membership_protection = null,
 	) {}
 
+	/** @var array<int, array<int, true>> By site: the posts whose text somebody may have changed. */
+	private array $saved = array();
+
 	public function boot(): void {
 		$this->on( 'save_post', $this->post_changed( ... ) );
 		// Also when a post gets another type or author, which is not a save. An import may turn this one off.
@@ -112,6 +115,7 @@ final class ChangeWatcher {
 	}
 
 	private function post_changed( int $post_id ): void {
+		$this->saved[ get_current_blog_id() ][ $post_id ] = true;
 		$this->note( array( $post_id ) );
 	}
 
@@ -269,6 +273,7 @@ final class ChangeWatcher {
 			try {
 				$noted_next = false;
 				$matched    = ( $this->notes )()->posts( array_keys( $post_ids ), null, $noted_next );
+				Cache::forget_posts( $matched );
 
 				if ( $is_elsewhere ) {
 					if ( $matched || $noted_next ) {
@@ -293,10 +298,24 @@ final class ChangeWatcher {
 			return;
 		}
 
-		// Membership plugins may short-circuit protection when is_admin() is true; defer admin saves to background WP-Cron.
-		if ( is_admin() && $this->has_membership_protection !== null && ( $this->has_membership_protection )() ) {
-			$this->worker->continue_later();
-			return;
+		if ( $this->has_membership_protection !== null && ( $this->has_membership_protection )() ) {
+			// Many membership plugins save their rule for a post in a request of its own, after the post. And in the admin some say
+			// that nothing is protected. So until the background work the index has only what everybody sees.
+			$saved = array_values( array_intersect( $here, array_keys( $this->saved[ get_current_blog_id() ] ?? array() ) ) );
+			$here  = array_values( array_diff( $here, $saved ) );
+
+			if ( $saved ) {
+				$this->end_response();
+				$this->worker->index( $saved, only_open: true );
+			}
+
+			if ( $here && is_admin() ) {
+				$this->worker->continue_later();
+			}
+
+			if ( ! $here || is_admin() ) {
+				return;
+			}
 		}
 
 		if ( $this->end_response() || count( $here ) <= self::QUICK ) {

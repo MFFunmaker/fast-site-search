@@ -32,7 +32,7 @@ final class PrintedNames {
 	private const array HARMLESS = array( 'advanced-custom-fields', 'learnpress', 'polylang', 'tutor', 'woocommerce', 'wordpress-seo', 'wp-seopress' );
 
 	/** Counted up when the same post gives another text than before, so that all posts are read again. */
-	private const string VERSION = '1';
+	private const string VERSION = '2';
 
 	/** The influences on an index that come from here start with this. */
 	private const string INFLUENCE = 'content:';
@@ -209,8 +209,9 @@ final class PrintedNames {
 				$file     = is_callable( $function ) ? wp_normalize_path( (string) ( new ReflectionFunction( Closure::fromCallable( $function ) ) )->getFileName() ) : '';
 
 				// WordPress's own hide nothing that are_in() doesn't notice. Only __return_empty_string() can, and it is in this file.
-				if ( ! str_starts_with( $file, wp_normalize_path( ABSPATH . WPINC . '/' ) ) || str_ends_with( $file, '/functions.php' ) ) {
-					$found[] = explode( '/', str_replace( trailingslashit( wp_normalize_path( get_theme_root() ) ), '', plugin_basename( $file ) ) )[0];
+				if ( ! self::is_in( ABSPATH . WPINC, $file ) || str_ends_with( $file, '/functions.php' ) ) {
+					$theme   = array_filter( array( get_stylesheet_directory(), get_template_directory() ), fn ( string $folder ) => self::is_in( $folder, $file ) );
+					$found[] = $theme ? basename( reset( $theme ) ) : explode( '/', plugin_basename( $file ) )[0];
 				}
 			}
 		}
@@ -219,5 +220,18 @@ final class PrintedNames {
 		sort( $found );
 
 		return $found;
+	}
+
+	/**
+	 * Some hosts have one WordPress for all sites, and each site only has links to it. PHP says where a file really is.
+	 */
+	private static function is_in( string $folder, string $file ): bool {
+		foreach ( array( $folder, realpath( $folder ) ) as $place ) {
+			if ( $place && str_starts_with( $file, trailingslashit( wp_normalize_path( $place ) ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

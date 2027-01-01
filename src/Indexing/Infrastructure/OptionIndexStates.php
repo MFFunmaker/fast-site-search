@@ -8,7 +8,6 @@ use IkesFastSiteSearch\Indexing\Domain\Generation;
 use IkesFastSiteSearch\Indexing\Domain\IndexState;
 use IkesFastSiteSearch\Indexing\Domain\IndexStates;
 use IkesFastSiteSearch\Indexing\Domain\Stage;
-use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use TypeError;
@@ -38,6 +37,12 @@ final class OptionIndexStates implements IndexStates {
 	public function latest(): IndexState {
 		$this->stored = $this->db->value( 'SELECT option_value FROM %i WHERE option_name = %s', array( $this->options, self::OPTION ) );
 
+		// An object cache that wasn't there when the state changed still has the old one, and WordPress would believe that for
+		// as long as nobody empties it.
+		if ( get_option( self::OPTION ) !== ( $this->stored ?? false ) ) {
+			self::forget();
+		}
+
 		return self::decoded( $this->stored );
 	}
 
@@ -56,15 +61,21 @@ final class OptionIndexStates implements IndexStates {
 			? $this->db->run( "INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'yes')", array( $this->options, self::OPTION, $new ) )
 			: $this->db->run( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND CAST( option_value AS BINARY ) = CAST( %s AS BINARY )', array( $this->options, $new, self::OPTION, $this->stored ) );
 
-		// Also "notoptions", where WordPress remembers that an option did not exist.
-		wp_cache_delete_multiple( array( 'alloptions', 'notoptions', self::OPTION ), 'options' );
+		self::forget();
 
 		if ( ! $saved ) {
 			throw new DatabaseError( "Ike's Fast Site Search: another process has changed the state of the index" );
 		}
 
 		$this->stored = $new;
-		Cache::bump_index();
+	}
+
+	/**
+	 * Has WordPress read the option from the database again.
+	 */
+	private static function forget(): void {
+		// Also "notoptions", where WordPress remembers that an option did not exist.
+		wp_cache_delete_multiple( array( 'alloptions', 'notoptions', self::OPTION ), 'options' );
 	}
 
 	private static function encoded( IndexState $state ): string {

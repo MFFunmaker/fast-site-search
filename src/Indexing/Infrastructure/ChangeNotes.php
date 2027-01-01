@@ -60,7 +60,8 @@ final readonly class ChangeNotes {
 
 		sort( $post_ids );
 
-		foreach ( array_chunk( $post_ids, 1000 ) as $chunk ) {
+		// Each of them is in one statement three times.
+		foreach ( Database::portions( $post_ids, 20 ) as $chunk ) {
 			if ( $state->live() ) {
 				$tables     = $this->tables( $state->live() );
 				$searchable = new SearchablePosts( $state->live()->blueprint->corpus );

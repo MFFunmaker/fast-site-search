@@ -14,6 +14,9 @@ namespace IkesFastSiteSearch\Shared\Infrastructure;
  */
 final class RiskyWork {
 
+	/** Stands behind the cause when there is no way left. */
+	private const string FINAL = "\t";
+
 	/** What this process has noted. */
 	private string $note = '';
 
@@ -69,21 +72,27 @@ final class RiskyWork {
 	}
 
 	/**
-	 * Nobody should do this again until somebody says so with try_again().
+	 * Nobody should do this again until somebody says so with try_again(), except in a more careful way. When that ends PHP too,
+	 * this is called once more, and then there is no way left.
 	 *
-	 * @param string $reason For the owner of the site.
-	 * @param string $cause  What in it was at fault, if that is known.
+	 * @param string $reason   For the owner of the site.
+	 * @param string $cause    What in it was at fault, if that is known.
+	 * @param bool   $is_final Whether there is no more careful way.
 	 */
-	public function give_up( int $id, string $reason, string $cause = '' ): void {
+	public function give_up( int $id, string $reason, string $cause = '', bool $is_final = false ): void {
+		$before = $this->given_up()[ $id ] ?? null;
+		$cause  = $cause === '' && $before ? $before['cause'] : $cause;
+		$end    = $is_final || $before ? self::FINAL : '';
+
 		$this->db->run(
 			"INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no') ON DUPLICATE KEY UPDATE option_value = VALUES( option_value )",
-			array( $this->options, "$this->name:$id", "$cause\n" . mb_scrub( $reason ) )
+			array( $this->options, "$this->name:$id", "$cause$end\n" . mb_scrub( $reason ) )
 		);
 		$this->end();
 	}
 
 	/**
-	 * @return array<int, array{cause: string, reason: string}> By what was given up, the oldest first.
+	 * @return array<int, array{cause: string, reason: string, is_final: bool}> By what was given up, the oldest first.
 	 */
 	public function given_up(): array {
 		$rows     = $this->db->rows( 'SELECT option_name, option_value FROM %i WHERE option_name LIKE %s ORDER BY option_id', array( $this->options, $this->all() ) );
@@ -93,8 +102,9 @@ final class RiskyWork {
 			[ $cause, $reason ] = explode( "\n", $row['option_value'] . "\n", 2 );
 
 			$given_up[ (int) substr( $row['option_name'], strlen( "$this->name:" ) ) ] = array(
-				'cause'  => $cause,
-				'reason' => trim( $reason ),
+				'cause'    => rtrim( $cause, self::FINAL ),
+				'reason'   => trim( $reason ),
+				'is_final' => str_ends_with( $cause, self::FINAL ),
 			);
 		}
 
@@ -105,17 +115,25 @@ final class RiskyWork {
 	 * @param list<int> $ids What has changed, so that nobody knows any more whether it ends PHP.
 	 */
 	public function try_again( array $ids ): void {
-		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
-			$names = array_map( fn ( int $id ) => "$this->name:$id", $chunk );
-			$notes = $this->db->column(
-				'SELECT option_name FROM %i WHERE option_name IN (' . Database::marks( $names, '%s' ) . ') OR ( option_name = %s AND option_value IN (' . Database::marks( $chunk, '%s' ) . ') )',
-				array( $this->options, ...$names, $this->name, ...$chunk )
-			);
+		if ( ! $ids ) {
+			return;
+		}
 
-			// Nearly always there are none. A DELETE of rows that don't exist would keep others from adding some next to them.
-			if ( $notes ) {
-				$this->db->run( 'DELETE FROM %i WHERE option_name IN (' . Database::marks( $notes, '%s' ) . ')', array( $this->options, ...$notes ) );
+		// Nearly always there are none, so nobody has to ask for each of the posts.
+		$notes = array();
+
+		foreach ( $this->db->rows( 'SELECT option_name, option_value FROM %i WHERE option_name = %s OR option_name LIKE %s', array( $this->options, $this->name, $this->all() ) ) as $row ) {
+			$name = (string) $row['option_name'];
+			$id   = $name === $this->name ? (string) $row['option_value'] : substr( $name, strlen( "$this->name:" ) );
+
+			if ( ctype_digit( $id ) && in_array( (int) $id, $ids, true ) ) {
+				$notes[] = $name;
 			}
+		}
+
+		// A DELETE of rows that don't exist would keep others from adding some next to them.
+		foreach ( array_chunk( $notes, 1000 ) as $chunk ) {
+			$this->db->run( 'DELETE FROM %i WHERE option_name IN (' . Database::marks( $chunk, '%s' ) . ')', array( $this->options, ...$chunk ) );
 		}
 	}
 

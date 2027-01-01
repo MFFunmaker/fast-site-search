@@ -11,6 +11,12 @@ use IkesFastSiteSearch\Language\Domain\Tokenizer;
 final readonly class Entry {
 
 	/**
+	 * So many different terms of a post are kept, the first ones. No book has as many, but a table of part numbers can, and PHP
+	 * needs about 3 KB for each to take it out of the index again.
+	 */
+	private const int MOST_TERMS = 50_000;
+
+	/**
 	 * @param array<string, TermCounts> $fields      By name, those with any text.
 	 * @param string                    $fingerprint The same as before when nothing in the entry has changed.
 	 */
@@ -26,7 +32,8 @@ final readonly class Entry {
 
 	public static function of( Document $document, Tokenizer $tokenizer ): self {
 		$fields = array();
-		$hash   = hash_init( 'xxh128' );
+		$left   = self::MOST_TERMS;
+		$hash   = hash_init( 'xxh3' );
 		hash_update( $hash, $document->type . "\0" . $document->status . "\0" . ( $document->is_members_only ? '1' : '0' ) );
 
 		foreach ( $document->fields as $name => $value ) {
@@ -36,6 +43,8 @@ final readonly class Entry {
 				continue;
 			}
 
+			$terms           = count( $terms->counts ) > $left ? new TermCounts( array_slice( $terms->counts, 0, $left, true ), $terms->length ) : $terms;
+			$left           -= count( $terms->counts );
 			$fields[ $name ] = $terms;
 			hash_update( $hash, "\x01" . $name . "\0" . $terms->length );
 

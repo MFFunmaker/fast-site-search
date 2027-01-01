@@ -2,7 +2,7 @@
 
 use IkesFastSiteSearch\Indexing\Domain\Blueprint;
 use IkesFastSiteSearch\Indexing\Domain\Corpus;
-use IkesFastSiteSearch\Indexing\Domain\Deletions;
+
 use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Domain\Generation;
@@ -10,6 +10,7 @@ use IkesFastSiteSearch\Indexing\Domain\IndexState;
 use IkesFastSiteSearch\Indexing\Domain\Stage;
 use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
+use IkesFastSiteSearch\Indexing\Infrastructure\CommonWords;
 use IkesFastSiteSearch\Indexing\Infrastructure\PackedEntry;
 use IkesFastSiteSearch\Indexing\Infrastructure\PostingBlock;
 use IkesFastSiteSearch\Indexing\Infrastructure\PostText;
@@ -28,7 +29,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
-function phase4_db(): array {
+function shop_database(): array {
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
@@ -68,6 +69,23 @@ it( 'enforces a strict read-only SQL allowlist in WordPressSandbox', function ( 
 		'SELECT RELEASE_LOCK'              => array( "SELECT RELEASE_LOCK('ikes_lock')", false ),
 		'stacked SQL statements'           => array( 'SELECT 1; DELETE FROM wp_posts', false ),
 		'unterminated leading comment'     => array( '/* SELECT 1', false ),
+		'unterminated text'                => array( "SELECT 'x FROM wp_posts", false ),
+		'a quotation mark in a comment'    => array( "SELECT 1 /* it's */ , 'x' INTO OUTFILE '/tmp/x' -- '", false ),
+		'a quotation mark after a hash'    => array( "SELECT 1 # it's\n, 'x' INTO OUTFILE '/tmp/x' # '", false ),
+		'a comment in a text'              => array( "SELECT '/*', 'x' INTO OUTFILE '/tmp/x', '*/'", false ),
+		'a comment in a name'              => array( "SELECT 1 AS `/*`, GET_LOCK('x', 1) AS `*/`", false ),
+		'a comment in between'             => array( "SELECT 'x' INTO/**/OUTFILE '/tmp/x'", false ),
+		'what only MariaDB carries out'    => array( "SELECT 'x' /*M! INTO OUTFILE '/tmp/x' */", false ),
+		'what only newer ones carry out'   => array( "SELECT 'x' /*M!100100 INTO OUTFILE '/tmp/x' */", false ),
+		'a function in backticks'          => array( "SELECT `GET_LOCK`('x', 1)", false ),
+		'all locks'                        => array( 'SELECT RELEASE_ALL_LOCKS()', false ),
+		'the service for locks'            => array( "SELECT service_get_write_locks('a', 'b', 1)", false ),
+		'an explanation that does it'      => array( 'EXPLAIN ANALYZE DELETE a FROM wp_posts a JOIN wp_posts b', false ),
+		'a quotation mark in a name'       => array( "SELECT 1 AS `it's` FROM wp_posts WHERE post_title = 'Oak'", true ),
+		'comments and texts of all kinds'  => array( "SELECT /* it's */ 'a -- b', \"c # d\", 'it''s', 'it\\'s' -- it's\nFROM wp_posts # it's", true ),
+		'a table of locks'                 => array( 'SELECT * FROM `wp_post_lock` WHERE wp_post_lock.id IN (1)', true ),
+		'a hint'                           => array( 'SELECT /*+ MAX_EXECUTION_TIME(1000) */ 1', true ),
+		'two minus signs'                  => array( "SELECT 1--1, 'FOR UPDATE'", true ),
 	)
 );
 
@@ -86,11 +104,10 @@ it( 'validates PostingBlock structure strictly and avoids range() allocation on 
 	$with_crc = static fn ( string $raw ): string => $raw . pack( 'V', crc32( $raw ) );
 
 	$bad_blocks = array(
-		'invalid step width 3'          => $with_crc( pack( 'CVVC', 3, 1, 99, 0 ) ),
-		'numbered zero palette count'   => $with_crc( pack( 'CVC', 17, 1, 0 ) ),
-		'numbered out-of-range palette' => $with_crc( pack( 'CVCVCC', 17, 1, 1, 99, 0, 2 ) ),
-		'unnumbered misaligned payload' => $with_crc( pack( 'CVV', 1, 1, 99 ) ),
-		'numbered misaligned payload'   => $with_crc( pack( 'CVCVC', 17, 1, 1, 99, 0 ) ),
+		'a step has no size'        => $with_crc( pack( 'VVV', 8, 1, 99 ) ),
+		'half a code is missing'    => $with_crc( pack( 'VCCVv', 1, 1, 1, 99, 99 ) ),
+		'no posts after the codes'  => $with_crc( pack( 'VCVC', 1 | 8, 1, 99 << 8, 7 ) ),
+		'a number is missing'       => $with_crc( pack( 'VCVCCCC', 1 | 8, 1, 99 << 8, 7, 1, 1, 1 ) ),
 	);
 
 	foreach ( $bad_blocks as $label => $bad ) {
@@ -108,7 +125,7 @@ it( 'masks post_content_filtered and survives SQL comments with apostrophes in W
 } );
 
 it( 'hardens QueryEligibility::uses_only_tables() against STRAIGHT_JOIN, comments, double quotes, and comma-joins', function () {
-	[ , $db ] = phase4_db();
+	[ , $db ] = shop_database();
 	$allowed  = array( 'wp_posts', 'wp_term_relationships' );
 
 	$straight = new QueryEligibility( $db, 'wp_posts', 'STRAIGHT_JOIN wp_postmeta pm ON wp_posts.ID = pm.post_id', '' );
@@ -125,7 +142,7 @@ it( 'hardens QueryEligibility::uses_only_tables() against STRAIGHT_JOIN, comment
 } );
 
 it( 'optimizes WooCommerce-style PostFilter joins, handles multi-whitespace NOT YEAR, and filters via power-of-2 bitsets', function () {
-	[ $wpdb, $db ] = phase4_db();
+	[ $wpdb, $db ] = shop_database();
 
 	for ( $i = 1; $i <= 1200; $i++ ) {
 		$price = $i % 3 === 0 ? 150.0 : 25.0;
@@ -202,12 +219,11 @@ it( 'matches Hyyro 64-bit OSA, ASCII fast paths, EnglishStemmer switch, and Toke
 
 	// Tokenizer smart quotes and NBSP fold into ASCII fast path cleanly.
 	$tokenizer = analysis()->tokenizer;
-	expect( array_keys( $tokenizer->count( "Men\u{2019}s\u{00A0}TENT\u{2013}042" )->counts ) )->toBe( array( 'men', 'tent', '042' ) )
-		->and( Deletions::of( 'tent', 1 ) )->toEqualCanonicalizing( array( 'tent', 'ent', 'tnt', 'tet', 'ten' ) );
+	expect( array_keys( $tokenizer->count( "Men\u{2019}s\u{00A0}TENT\u{2013}042" )->counts ) )->toBe( array( 'men', 'tent', '042' ) );
 } );
 
-it( 'diffs per-term 4-byte codes in PackedEntry Format 2 and skips unchanged terms in WpdbIndex::apply()', function () {
-	[ $wpdb, $db ] = phase4_db();
+it( 'reads and writes only the words that are new in a post or gone from it', function () {
+	[ $wpdb, $db ] = shop_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
@@ -221,20 +237,14 @@ it( 'diffs per-term 4-byte codes in PackedEntry Format 2 and skips unchanged ter
 	$body_v1      = implode( ' ', $stable_words ) . ' oldtypo';
 	$body_v2      = implode( ' ', $stable_words ) . ' fixedword';
 
-	// Initial insert writes Format '2' row and all 41 terms.
 	$index->apply(
 		array( 10 => 1 ),
 		array( Entry::of( new Document( 10, 'post', 'publish', '2025-01-01 00:00:00', array( 'content' => $body_v1 ) ), $tokenizer ) )
 	);
 
-	$stored_terms = (string) $db->value( 'SELECT terms FROM %i WHERE post_id = 10', array( $tables->posts ) );
-	expect( $stored_terms[0] )->toBeIn( array( '2', '3' ) )
-		->and( PackedEntry::terms( $stored_terms ) )->toContain( 'oldtypo' )
-		->and( PackedEntry::term_codes( $stored_terms ) )->toHaveCount( 41 );
-
-	// Legacy Format '0' and '1' compatibility.
-	expect( PackedEntry::terms( '0alpha beta' ) )->toBe( array( 'alpha', 'beta' ) )
-		->and( PackedEntry::term_codes( '0alpha beta' ) )->toBeNull();
+	[ $lengths, $codes ] = PackedEntry::unpack( (string) $db->value( 'SELECT entry FROM %i WHERE post_id = 10', array( $tables->posts ) ), 1, CommonWords::of( array() ) );
+	expect( $lengths )->toBe( array( 1 => 41 ) )
+		->and( $codes )->toHaveCount( 41 )->toHaveKey( 'oldtypo' );
 
 	// Single-word typo fix with identical field length: ONLY 'oldtypo' and 'fixedword' touch _terms and _postings!
 	$wpdb->reset_log();
@@ -243,22 +253,21 @@ it( 'diffs per-term 4-byte codes in PackedEntry Format 2 and skips unchanged ter
 		array( Entry::of( new Document( 10, 'post', 'publish', '2025-01-02 00:00:00', array( 'content' => $body_v2 ) ), $tokenizer ) )
 	);
 
-	$term_lookups = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_starts_with( $sql, 'SELECT' ) && str_contains( $sql, "FROM `{$tables->terms}` WHERE term IN (" ) ) );
-	expect( $term_lookups )->toHaveCount( 1 )
-		->and( $term_lookups[0] )->toContain( "'oldtypo'" )
-		->and( $term_lookups[0] )->toContain( "'fixedword'" )
-		->and( $term_lookups[0] )->not->toContain( 'stableword1' );
+	// Once for where they are, and once for the words that have the same stem.
+	$term_lookups = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, "MAX( first ) AS first FROM `{$tables->terms}`" ) ) );
+	expect( $term_lookups )->toHaveCount( 2 )
+		->each->toContain( "'oldtypo'", "'fixedword'" )->not->toContain( 'stableword1' );
 
 	$lock->release();
 } );
 
-it( 'fuses _terms and _postings in WpdbIndexReader::prefetch_terms() so subsequent load() executes zero SQL', function () {
-	[ $wpdb, $db ] = phase4_db();
+it( 'reads the posts of words that are in few together with these words', function () {
+	[ $wpdb, $db ] = shop_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 42 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$tokenizer = analysis()->tokenizer;
@@ -275,10 +284,7 @@ it( 'fuses _terms and _postings in WpdbIndexReader::prefetch_terms() so subseque
 	$wpdb->reset_log();
 	$reader->prefetch_terms( array( 'ultralight', 'titanium' ), array( 'stov' ), 50 );
 
-	expect( $wpdb->log )->toHaveCount( 1 )
-		->and( $wpdb->log[0] )->toContain( 'LEFT JOIN' );
-
-	// Every matched term has posts <= 500 and is already primed: parts(), load(), and occurrences() execute 0 SQL!
+	expect( $wpdb->log )->toHaveCount( 1 );
 	$wpdb->reset_log();
 	expect( $reader->parts( array( 'ultralight', 'titanium', 'stove' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) );
 	$reader->load( array( 'ultralight', 'titanium', 'stove' ) );

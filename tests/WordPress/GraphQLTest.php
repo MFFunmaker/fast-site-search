@@ -202,7 +202,8 @@ it( 'does not mix up pages in a persistent cache', function ( string $order ) {
 
 		expect( $all )->toHaveCount( 8 )
 			->and( $pages() )->toBe( array( $all, $all ) )
-			->and( own_statements( fn () => expect( $pages() )->toBe( array( $all, $all ) ) ) )->toBe( array() );
+			// Only which revision the index has.
+			->and( array_filter( own_statements( fn () => expect( $pages() )->toBe( array( $all, $all ) ) ), fn ( string $sql ) => ! str_contains( $sql, '_fields' ) ) )->toBe( array() );
 	} finally {
 		wp_using_ext_object_cache( (bool) $was );
 	}

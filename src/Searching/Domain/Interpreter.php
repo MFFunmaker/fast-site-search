@@ -139,7 +139,7 @@ final readonly class Interpreter {
 			$corrections = $this->spelling->corrections( $term, $this->dictionary->near( $term, $edits ) );
 		}
 
-		$stems = $corrections ? array_values( array_unique( array_column( $corrections, 'stem' ) ) ) : array();
+		$stems = array_values( array_unique( array_map( fn ( KnownTerm $known ) => $this->stemmer->stem( $known->text ), $corrections ) ) );
 
 		if ( $stems ) {
 			$this->dictionary->prefetch( $stems, array() );

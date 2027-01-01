@@ -32,6 +32,11 @@ interface Changes {
 	public function set_aside( int $post_id, int $revision, string $reason ): void;
 
 	/**
+	 * Has a post of a new index read after all others.
+	 */
+	public function postpone( int $post_id ): void;
+
+	/**
 	 * Notes that a post could not be read into a new index.
 	 */
 	public function add_failure( int $post_id, string $reason ): void;

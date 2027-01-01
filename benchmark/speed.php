@@ -1,8 +1,14 @@
 <?php
+
+use IkesFastSiteSearch\Indexing\Infrastructure\TermPages;
+use IkesFastSiteSearch\Shared\Infrastructure\Database;
+
 /**
  * wp eval-file benchmark/speed.php [wordpress]: how long searches of several kinds take, each a whole WP_Query without
  * any cache. The words are the site's own, so this works on any site and changes nothing there.
  */
+
+PHP_SAPI === 'cli' || exit;
 
 global $wpdb;
 $state = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true );
@@ -11,13 +17,22 @@ if ( empty( $state['live']['number'] ) ) {
 	WP_CLI::error( 'The index is not ready. Run: wp ikes-fast-site-search rebuild' );
 }
 
-$terms    = "{$wpdb->prefix}ikes_fast_site_search_{$state['live']['number']}_terms";
+$pages    = new TermPages( new Database( $wpdb ), "{$wpdb->prefix}ikes_fast_site_search_{$state['live']['number']}_terms" );
+$all      = array_merge( ...array_map( fn ( string $letter ) => $pages->beginning_with( $letter ), range( 'a', 'z' ) ) );
+$all      = array_filter( $all, fn ( string $term ) => preg_match( '/^[a-z]{5,12}$/D', $term ) === 1, ARRAY_FILTER_USE_KEY );
 $posts    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->posts WHERE post_status = 'publish'" );
-$words    = fn ( string $which ) => $wpdb->get_col( "SELECT term FROM $terms WHERE term REGEXP '^[a-z]{5,12}$' AND $which LIMIT 20" );
-$common   = array_values( array_diff( $wpdb->get_col( "SELECT term FROM $terms WHERE term REGEXP '^[a-z]{5,12}$' ORDER BY posts DESC LIMIT 60" ), array( 'their', 'these', 'which', 'there', 'about', 'other', 'where', 'after', 'would', 'being', 'could', 'should', 'through', 'between' ) ) );
+$words    = function ( int $least, int $most ) use ( $all ) {
+	$some = array_keys( array_filter( $all, fn ( int $of_term ) => $of_term >= $least && $of_term <= $most ) );
+	usort( $some, fn ( string $one, string $other ) => crc32( $one ) <=> crc32( $other ) );
+
+	return array_slice( $some, 0, 20 );
+};
+$usual    = $words( (int) round( $posts / 200 ), (int) round( $posts / 50 ) );
+$rare     = $words( 3, 10 );
+arsort( $all );
+$common   = array_diff( array_slice( array_keys( $all ), 0, 60 ), array( 'their', 'these', 'which', 'there', 'about', 'other', 'where', 'after', 'would', 'being', 'could', 'should', 'through', 'between' ) );
 $common   = array_slice( $common, 0, 20 );
-$usual    = $words( sprintf( 'posts BETWEEN %d AND %d ORDER BY CRC32( term )', $posts / 200, $posts / 50 ) );
-$rare     = $words( 'posts BETWEEN 3 AND 10 ORDER BY CRC32( term )' );
+unset( $pages, $all );
 $category = (int) $wpdb->get_var( "SELECT term_id FROM $wpdb->term_taxonomy WHERE taxonomy = 'category' ORDER BY term_id DESC LIMIT 1" );
 $year     = (int) $wpdb->get_var( "SELECT YEAR( MIN( post_date ) ) FROM $wpdb->posts WHERE post_status = 'publish'" );
 $pairs    = fn ( array $some, array $others ) => array_map( fn ( string $one, string $other ) => "$one $other", array_slice( $some, 0, count( $others ) ), array_slice( $others, 0, count( $some ) ) );

@@ -112,7 +112,7 @@ final class RuleWatcher implements PassiveQueryFilter {
 			}
 
 			try {
-				$this->worker->compare_later();
+				$this->worker->compare_later_for_sure();
 			} finally {
 				if ( $is_elsewhere ) {
 					restore_current_blog();

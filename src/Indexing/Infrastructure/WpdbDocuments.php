@@ -27,10 +27,16 @@ final class WpdbDocuments implements Documents {
 	/** Maximum inline post_content bytes prefetched directly inside after() to avoid a second wp_posts read. */
 	private const int INLINE_CONTENT_BYTES = 8192;
 
+	/** Nobody has written more. But a post with pictures inside of its text can have more than PHP has memory. */
+	private const string CONTENT = 'LEFT( p.post_content, 10000000 ) AS post_content';
+
 	private readonly SearchablePosts $searchable;
 
 	/** Whether after() has been called, indicating a multi-batch bulk read where upfront table caching pays off. */
 	private bool $bulk_mode = false;
+
+	/** Whether to read all posts as if only members may read them. */
+	private bool $only_open = false;
 
 	/** @var array<int, array<string, string|null>> Prefetched wp_posts rows from after() (post_content is null when > INLINE_CONTENT_BYTES). */
 	private array $prefetched = array();
@@ -55,7 +61,9 @@ final class WpdbDocuments implements Documents {
 		$this->searchable = new SearchablePosts( $corpus );
 	}
 
-	public function read( array $post_ids ): iterable {
+	public function read( array $post_ids, bool $only_open = false ): iterable {
+		$this->only_open = $only_open;
+
 		try {
 			yield from $this->read_as_wanted( $post_ids );
 		} catch ( Throwable $error ) {
@@ -96,11 +104,18 @@ final class WpdbDocuments implements Documents {
 
 		foreach ( $rows as $post_id => $row ) {
 			$bytes = isset( $left_out[ $post_id ] ) ? 0 : (int) $row['size'];
+			// A new index has the words of many posts in memory. There a long one could end PHP, and nobody would know which it was.
+			$is_postponed = $this->bulk_mode && $bytes > ShownText::LONG;
 
-			if ( $group && $size + $bytes > self::MOST_BYTES ) {
+			if ( $group && ( $is_postponed || $size + $bytes > self::MOST_BYTES ) ) {
 				yield from $this->read_together( $group, $left_out );
 				$group = array();
 				$size  = 0;
+			}
+
+			if ( $is_postponed ) {
+				yield new Document( $post_id, (string) $row['post_type'], (string) $row['post_status'], (string) $row['post_modified'], array(), is_postponed: true );
+				continue;
 			}
 
 			$group[] = $post_id;
@@ -225,7 +240,7 @@ final class WpdbDocuments implements Documents {
 		if ( $need_body ) {
 			foreach (
 				$this->db->rows(
-					'SELECT ID, post_content FROM %i WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
+					'SELECT ID, ' . self::CONTENT . ' FROM %i p WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
 					array( $this->wpdb->posts, ...$need_body )
 				) as $row
 			) {
@@ -236,13 +251,13 @@ final class WpdbDocuments implements Documents {
 		if ( $need_full ) {
 			$fetched = $authors !== false
 				? $this->db->rows(
-					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author
+					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, ' . self::CONTENT . ', p.post_excerpt, p.post_author
 					FROM %i p
 					WHERE p.ID IN (' . Database::marks( $need_full, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
 					array( $this->wpdb->posts, ...$need_full, ...$this->searchable->values )
 				)
 				: $this->db->rows(
-					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_content, p.post_excerpt, p.post_author, u.display_name
+					'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, ' . self::CONTENT . ', p.post_excerpt, p.post_author, u.display_name
 					FROM %i p LEFT JOIN %i u ON u.ID = p.post_author
 					WHERE p.ID IN (' . Database::marks( $need_full, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
 					array( $this->wpdb->posts, $this->wpdb->users, ...$need_full, ...$this->searchable->values )
@@ -285,7 +300,7 @@ final class WpdbDocuments implements Documents {
 			}
 		}
 
-		$members_only = array_fill_keys( $this->members_only->among( $post_ids ), true );
+		$members_only = array_fill_keys( $this->only_open ? $post_ids : $this->members_only->among( $post_ids ), true );
 		$open_wanted  = array_values( array_diff( $wanted, array_keys( $members_only ) ) );
 		$fields       = $wanted ? array_replace_recursive( array_fill_keys( $wanted, array() ), $this->taxonomy_terms( $wanted ), $open_wanted ? $this->meta( $open_wanted ) : array() ) : array();
 
@@ -338,7 +353,7 @@ final class WpdbDocuments implements Documents {
 		foreach ( $this->text->of( $texts ) as $id => [ $text, $is_complete ] ) {
 			$post = $posts[ $id ];
 
-			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete );
+			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete && ! $this->only_open );
 		}
 	}
 
@@ -430,12 +445,19 @@ final class WpdbDocuments implements Documents {
 			return array();
 		}
 
-		$rows = $this->db->rows(
-			'SELECT post_id, meta_key AS name, meta_value AS text FROM %i
-			WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $keys, '%s' ) . ')
-			ORDER BY meta_id',
-			array( $this->wpdb->postmeta, ...$post_ids, ...$keys )
-		);
+		$rows = array();
+
+		foreach ( Database::portions( $keys ) as $portion ) {
+			array_push(
+				$rows,
+				...$this->db->rows(
+					'SELECT post_id, meta_key AS name, meta_value AS text FROM %i
+					WHERE post_id IN (' . Database::marks( $post_ids, '%d' ) . ') AND meta_key IN (' . Database::marks( $portion, '%s' ) . ')
+					ORDER BY meta_id',
+					array( $this->wpdb->postmeta, ...$post_ids, ...$portion )
+				)
+			);
+		}
 
 		// A serialized value is data for a program. The plugin that wrote it can add its text with a filter.
 		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'] ) ), Field::meta( ... ) );
@@ -451,11 +473,11 @@ final class WpdbDocuments implements Documents {
 		if ( $this->present_meta_keys === null ) {
 			$found = array();
 
-			foreach ( array_chunk( $this->corpus->meta_keys, 50 ) as $chunk ) {
+			foreach ( Database::portions( array_map( fn ( string $key ) => array( $key, $key ), $this->corpus->meta_keys ), 75 + strlen( $this->wpdb->postmeta ) ) as $chunk ) {
 				$branches = array();
 				$args     = array();
 
-				foreach ( $chunk as $key ) {
+				foreach ( $chunk as [ $key ] ) {
 					$branches[] = '(SELECT %s AS meta_key FROM %i WHERE meta_key = %s LIMIT 1)';
 					array_push( $args, $key, $this->wpdb->postmeta, $key );
 				}

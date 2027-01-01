@@ -38,6 +38,10 @@ final readonly class WpdbChanges implements Changes {
 		);
 	}
 
+	public function postpone( int $post_id ): void {
+		$this->db->run( 'INSERT INTO %i (post_id) VALUES (%d) ON DUPLICATE KEY UPDATE revision = revision', array( $this->tables->changes, $post_id ) );
+	}
+
 	public function add_failure( int $post_id, string $reason ): void {
 		// If the post has changed meanwhile, it is read again anyway.
 		$this->db->run(
@@ -55,7 +59,7 @@ final readonly class WpdbChanges implements Changes {
 		$unnoticed = $this->db->column(
 			"SELECT p.ID FROM %i p LEFT JOIN %i x ON x.post_id = p.ID LEFT JOIN %i k ON k.id = x.kind_id
 			WHERE {$this->searchable->condition}
-				AND ( x.post_id IS NULL OR x.lengths = '' OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( CAST( k.post_type AS BINARY ) <> CAST( p.post_type AS BINARY ) OR CAST( k.post_status AS BINARY ) <> CAST( p.post_status AS BINARY ) ) ) )",
+				AND ( x.post_id IS NULL OR x.entry = '' OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( CAST( k.post_type AS BINARY ) <> CAST( p.post_type AS BINARY ) OR CAST( k.post_status AS BINARY ) <> CAST( p.post_status AS BINARY ) ) ) )",
 			array( $this->wpdb->posts, $this->tables->posts, $this->tables->kinds, ...$this->searchable->values )
 		);
 		$gone      = $this->db->column(

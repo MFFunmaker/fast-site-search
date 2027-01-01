@@ -19,6 +19,12 @@ final class SqliteWpdb extends \wpdb {
 	/** @var list<string> Every raw SQL statement executed (after prepare). */
 	public array $log = array();
 
+	/** @var list<object>|null As in WordPress. */
+	public $last_result = null;
+
+	/** @var string|null As in WordPress. */
+	public $last_query = null;
+
 	public function __construct() {
 		if ( class_exists( \Pdo\Sqlite::class ) ) {
 			$pdo = new \Pdo\Sqlite( 'sqlite::memory:' );
@@ -200,6 +206,8 @@ final class SqliteWpdb extends \wpdb {
 			$clean = (string) preg_replace( '/\bUNSIGNED\b/i', '', $part );
 			$clean = (string) preg_replace( '/\bAUTO_INCREMENT\b/i', 'AUTOINCREMENT', $clean );
 			$clean = (string) preg_replace( '/\b(?:BIGINT|MEDIUMINT|SMALLINT|TINYINT|INT)\b/i', 'INTEGER', $clean );
+			// SQLite doesn't know this type and would compare "11" in it as a number.
+			$clean = (string) preg_replace( '/\bVARBINARY\b/i', 'TEXT', $clean );
 
 			if ( stripos( $clean, 'AUTOINCREMENT' ) !== false && stripos( $clean, 'PRIMARY KEY' ) === false ) {
 				$clean = str_ireplace( 'AUTOINCREMENT', 'PRIMARY KEY AUTOINCREMENT', $clean );

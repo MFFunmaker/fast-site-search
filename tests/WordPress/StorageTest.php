@@ -154,7 +154,7 @@ it( 'is the same whether it was made at once or changed post by post', function 
 
 	expect( contents( $this->db, 9001 ) )->toBe( array( array(), array(), array() ) );
 
-	foreach ( array( 'terms', 'postings', 'nearby', 'posts' ) as $table ) {
+	foreach ( array( 'terms', 'postings', 'words', 'posts' ) as $table ) {
 		expect( $this->db->value( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_9001_$table" ) )->toBe( '0' );
 	}
 } );
@@ -322,10 +322,37 @@ it( 'reads again what it could not read before', function ( string $statement, ?
 	while_failing( $statement, fn () => expect( $read )->toThrow( DatabaseError::class ) );
 	expect( $read() )->toBe( $right );
 } )->with( array(
-	'which words there are'  => array( '/SELECT id, term, stem, posts/', null, '1-1200' ),
+	'which words there are'  => array( '/SELECT first, terms/', null, '1-1200' ),
 	'where they are'         => array( '/SELECT term_id, first_post, postings/', null, '1-1200' ),
 	'whether a few have one' => array( '/SELECT term_id, first_post, postings/', array( 3 => true, 1100 => true ), '1-500, 1001-1200' ),
 ) );
+
+it( 'keeps the note of a post that is saved once more while it is indexed', function () {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$changes = "{$GLOBALS['wpdb']->prefix}ikes_fast_site_search_9001_changes";
+	$this->db->run( "INSERT INTO $changes (post_id, revision) VALUES (5, 1), (6, 1)" );
+	$other    = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
+	$is_saved = false;
+
+	with_filter(
+		'query',
+		function ( string $sql ) use ( $other, $changes, &$is_saved ): string {
+			if ( ! $is_saved && preg_match( '/^(?:INSERT|REPLACE) .*_9001_posts/', $sql ) ) {
+				$is_saved = true;
+				$other->query( "INSERT INTO $changes (post_id, revision) VALUES (5, 2), (7, 2) ON DUPLICATE KEY UPDATE revision = VALUES( revision )" );
+			}
+
+			return $sql;
+		},
+		fn () => $this->storage->index( $generation )->apply( array( 5 => 1, 6 => 1 ), entries_of( array( 5 => array( 'title' => 'Oak' ), 6 => array( 'title' => 'Oak' ) ) ) )
+	);
+
+	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint );
+	expect( $is_saved )->toBeTrue()
+		->and( all_occurrences( $reader, 'oak' ) )->toHaveCount( 2 )
+		->and( $this->db->column( "SELECT post_id FROM $changes ORDER BY post_id" ) )->toBe( array( '5', '7' ) );
+} );
 
 it( 'takes any text that the database can store', function () {
 	$generation = test_generation( 9001 );
@@ -342,4 +369,204 @@ it( 'takes any text that the database can store', function () {
 			expect( $found[0][0] )->toBe( 4294967295 );
 		}
 	}
+} );
+
+it( 'keeps words as they are, whatever character set the connection has', function ( string $charset, bool $is_new ) {
+	$generation = test_generation( 9001 );
+	$long       = 'превысокомногорассмотрительствующий';
+	$field      = str_repeat( 'ß', 150 );
+	$entries    = entries_of( array( 5 => array( $field => "Пшеница $long žluťoučký" ) ) );
+	$this->storage->create( $generation );
+
+	try {
+		mysqli_set_charset( $GLOBALS['wpdb']->dbh, $charset );
+
+		if ( $is_new ) {
+			$draft = $this->storage->draft( $generation );
+			array_map( $draft->add( ... ), $entries );
+			$draft->save( 1 );
+
+			while ( $draft->sort_next() ) {
+				continue;
+			}
+		} else {
+			$this->storage->index( $generation )->apply( array( 5 => 1 ), $entries );
+		}
+
+		$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint );
+		$texts  = fn ( string $beginning ) => array_column( $reader->terms_starting_with( $beginning, 10 ), 'text' );
+
+		expect( all_occurrences( $reader, $long ) )->toHaveCount( 1 )
+			->and( $texts( 'пш' ) )->toBe( array( 'пшеница' ) )
+			->and( $texts( 'пше' ) )->toBe( array( 'пшеница' ) )
+			->and( $texts( 'žl' ) )->toHaveCount( 1 )
+			->and( array_column( $reader->terms_near( 'пшенца', 1 ), 'text' ) )->toBe( array( 'пшеница' ) )
+			->and( array_column( $reader->fields(), 'name' ) )->toBe( array( $field ) );
+	} finally {
+		mysqli_set_charset( $GLOBALS['wpdb']->dbh, $GLOBALS['wpdb']->charset );
+	}
+} )->with( array( 'latin1', 'utf8', 'utf8mb4' ) )->with( array( 'a changed index' => false, 'a new index' => true ) );
+
+it( 'reads normal posts in one pass, and only very long ones on their own', function () {
+	$long = trim( str_repeat( 'alpine ', 1500 ) );
+	$ids  = array();
+
+	foreach ( array( 'Compact stove', 'Merino socks', $long, 'Camp lantern' ) as $i => $content ) {
+		$ids[] = $id = wp_insert_post( array( 'post_title' => "Item $i", 'post_content' => $content, 'post_status' => 'publish' ) );
+		update_post_meta( $id, 'material', "Silnylon $i" );
+	}
+
+	$db        = new Database( $GLOBALS['wpdb'] );
+	$corpus    = new Corpus( array( 'post' ), array( 'publish' ), array(), array( 'material', 'no_such_key' ) );
+	$storage   = new WpdbStorage( $db, $GLOBALS['wpdb'], index_lock( $db ), fn () => new EnglishStemmer() );
+	$documents = $storage->documents( new Generation( 9001, new Blueprint( Tables::LAYOUT, 'en_US', 'test', $corpus ) ) );
+	$log       = array();
+	$listen    = function ( string $sql ) use ( &$log ) {
+		$log[] = $sql;
+
+		return $sql;
+	};
+
+	[ $after, $read ] = with_filter(
+		'query',
+		$listen,
+		function () use ( $documents, $ids ) {
+			$after = $documents->after( $ids[0] - 1, 10 );
+
+			return array( $after, iterator_to_array( $documents->read( $after ), false ) );
+		}
+	);
+
+	expect( $after )->toBe( $ids )
+		->and( array_column( $read, 'post_id' ) )->toBe( $ids )
+		->and( $read[2]->fields['content'] )->toBe( $long )
+		->and( $read[3]->fields['content'] )->toBe( 'Camp lantern' )
+		->and( $read[0]->fields['meta:material'] )->toBe( 'Silnylon 0' );
+
+	$with = fn ( string ...$parts ) => array_values( array_filter( $log, fn ( string $sql ) => ! array_filter( $parts, fn ( string $part ) => ! str_contains( $sql, $part ) ) ) );
+
+	// Whether a custom field is used at all is seen from one row of it, not from all of them.
+	expect( $with( 'DISTINCT meta_key' ) )->toBe( array() )
+		->and( $with( $GLOBALS['wpdb']->postmeta, 'LIMIT 1' ) )->toHaveCount( 1 )
+		->and( $with( 'SELECT ID, LEFT( p.post_content' ) )->toHaveCount( 1 )
+		->and( $with( 'SELECT ID, LEFT( p.post_content' )[0] )->toContain( "ID IN ($ids[2])" );
+} );
+
+it( 'writes rows past WordPress, unless somebody listens to its statements', function () {
+	global $wpdb;
+	$db = new Database( $wpdb );
+	$db->run( 'CREATE TEMPORARY TABLE some_rows ( id INT, name VARCHAR(40), content MEDIUMBLOB ) CHARACTER SET utf8mb4' );
+
+	$write = function ( int $first ) use ( $db, $wpdb ): int {
+		$rows = array(
+			array( $first, "100 % \"Möbel\" it's \\", "\0\1\xff\xfe % %s ' \\" ),
+			array( $first + 1, '', '' ),
+			array( $first + 2, '木', random_bytes( 300_000 ) ),
+		);
+
+		$before = $wpdb->num_queries;
+		$db->insert( 'INSERT INTO %i (id, name, content)', array( 'some_rows' ), '(%d,%s,%b)', $rows );
+		$statements = $wpdb->num_queries - $before;
+		$written    = $db->rows( 'SELECT * FROM some_rows WHERE id >= %d ORDER BY id', array( $first ) );
+
+		expect( array_map( fn ( array $row ) => array( (int) $row['id'], $row['name'], $row['content'] ), $written ) )->toBe( $rows );
+
+		return $statements;
+	};
+
+	$heard  = array();
+	$listen = function ( string $sql ) use ( &$heard ): string {
+		$heard[] = $sql;
+
+		return $sql;
+	};
+
+	expect( $write( 1 ) )->toBe( 0 );
+
+	// Another plugin may have a connection of its own. For that one WordPress listens too, but only for its own percent signs.
+	$other = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
+	$other->placeholder_escape();
+	expect( has_filter( 'query', array( $other, 'remove_placeholder_escape' ) ) )->toBe( 0 )
+		->and( $write( 5 ) )->toBe( 0 );
+	remove_filter( 'query', array( $other, 'remove_placeholder_escape' ), 0 );
+	$other->close();
+
+	with_filter( 'query', $listen, fn () => $write( 11 ) );
+	expect( preg_grep( '/^INSERT INTO `some_rows`/', $heard ) )->toHaveCount( 1 );
+} );
+
+it( 'makes the same index where long statements are thrown away', function ( string $remark ) {
+	mt_srand( 11 );
+	$texts = array();
+
+	foreach ( range( 1, 1300 ) as $id ) {
+		$texts[ $id ] = array( 'title' => "oak $id", 'content' => some_text( 40 ) . ( $id % 100 ? '' : ' ' . implode( ' ', array_map( fn ( int $i ) => "столярный$i", range( 1, 900 ) ) ) ) );
+	}
+
+	$old  = entries_of( $texts );
+	$work = function ( int $number ) use ( $old ): array {
+		$generation = test_generation( $number );
+		$this->storage->create( $generation );
+		$index = $this->storage->index( $generation );
+
+		foreach ( array_chunk( $old, 400 ) as $entries ) {
+			$index->apply( array_fill_keys( array_column( $entries, 'post_id' ), 1 ), $entries );
+		}
+
+		// Old posts change, in the middle of the words that are in many.
+		mt_srand( 12 );
+		$ids = range( 3, 1300, 4 );
+		$index->apply( array_fill_keys( $ids, 1 ), entries_of( array_combine( $ids, array_map( fn ( int $id ) => array( 'title' => "elm $id", 'content' => some_text( 50 ) ), $ids ) ) ) );
+		$index->apply( array( 8 => 1, 12 => 1, 700 => 1 ), array() );
+
+		return contents( $this->db, $number );
+	};
+
+	$usual                  = $work( 9001 );
+	[ $same, $thrown_away ] = without_long_selects( fn () => $work( 9002 ), $remark );
+
+	expect( $thrown_away )->toBe( array() )->and( $same === $usual )->toBeTrue();
+} )->with( array( 'on the web' => '/* From somewhere */', 'on the command line' => '' ) );
+
+it( 'never takes the rows of another statement', function ( string $remark ) {
+	$long = 'SELECT 2 /*' . str_repeat( 'x', 17_000 ) . '*/';
+
+	without_long_selects(
+		function () use ( $long ) {
+			expect( $this->db->value( 'SELECT 1' ) )->toBe( '1' )
+				->and( fn () => $this->db->rows( $long ) )->toThrow( DatabaseError::class )
+				->and( $this->db->value( 'SELECT 1' ) )->toBe( '1' )
+				->and( fn () => $this->db->column( $long ) )->toThrow( DatabaseError::class )
+				->and( $this->db->column( 'SELECT 1 FROM DUAL WHERE 1 = 0' ) )->toBe( array() )
+				->and( $this->db->accepts( $long ) )->toBeFalse();
+		},
+		$remark
+	);
+
+	expect( $this->db->value( $long ) )->toBe( '2' )->and( $this->db->accepts( $long ) )->toBeTrue();
+} )->with( array( 'on the web' => '/* From somewhere */', 'on the command line' => '' ) );
+
+it( 'goes on after the server has ended the connection', function () {
+	$this->storage->create( test_generation( 9001 ) );
+	$table = ( new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ) )->changes;
+	$other = new Database( another_connection() );
+	$posts = fn () => $this->db->column( 'SELECT post_id FROM %i ORDER BY post_id', array( $table ) );
+	$idle  = function () use ( $other ): void {
+		$other->run( 'KILL %d', array( (int) $this->db->value( 'SELECT CONNECTION_ID()' ) ) );
+		( new ReflectionProperty( Database::class, 'last_used' ) )->setValue( null, 0.0 );
+	};
+
+	$idle();
+	expect( $this->db->value( 'SELECT 7' ) )->toBe( '7' );
+	$idle();
+	$this->db->insert( 'INSERT INTO %i (post_id, revision)', array( $table ), '(%d,%d)', array( array( 1, 1 ), array( 2, 1 ) ) );
+	expect( $posts() )->toBe( array( '1', '2' ) );
+
+	// What was done in a transaction is lost with the connection, so nothing may go on as if it weren't.
+	$work = function () use ( $idle, $table ) {
+		$this->db->run( 'DELETE FROM %i WHERE post_id = 1', array( $table ) );
+		$idle();
+		$this->db->value( 'SELECT 7' );
+	};
+	expect( fn () => $this->db->transaction( $work ) )->toThrow( DatabaseError::class )->and( $posts() )->toBe( array( '1', '2' ) );
 } );
