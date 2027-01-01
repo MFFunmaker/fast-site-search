@@ -37,12 +37,14 @@ final readonly class Engine {
 	 * @param list<string>         $optional_words Such as "the" and "of". They count when a post has them, but a post can
 	 *     do without.
 	 * @param list<string>         $code_fields    Those with product numbers.
+	 * @param bool                 $corrects       Whether it looks for similar words when the site doesn't have one.
 	 */
 	public function __construct(
 		private array $weights,
 		public Synonyms $synonyms,
 		private array $optional_words = array(),
 		private array $code_fields = array(),
+		public bool $corrects = true,
 	) {
 		foreach ( $weights as $weight ) {
 			if ( ! is_finite( $weight ) || $weight < 0 ) {
@@ -99,7 +101,7 @@ final readonly class Engine {
 	 * @param list<string> $fields
 	 */
 	public function only( array $fields ): self {
-		return new self( array_combine( $fields, array_map( $this->weight( ... ), $fields ) ), $this->synonyms, $this->optional_words, $this->code_fields );
+		return new self( array_combine( $fields, array_map( $this->weight( ... ), $fields ) ), $this->synonyms, $this->optional_words, $this->code_fields, $this->corrects );
 	}
 
 	/**
@@ -115,7 +117,7 @@ final readonly class Engine {
 	 * @param array<string, float> $weights
 	 */
 	public function with_weights( array $weights ): self {
-		return new self( $weights + $this->weights, $this->synonyms, $this->optional_words, $this->code_fields );
+		return new self( $weights + $this->weights, $this->synonyms, $this->optional_words, $this->code_fields, $this->corrects );
 	}
 
 	/**
@@ -139,6 +141,6 @@ final readonly class Engine {
 			$weight_parts[] = $field . ':' . $weight;
 		}
 
-		return md5( implode( '|', $weight_parts ) . "\0" . $this->synonyms->signature() . "\0" . implode( ',', $this->optional_words ) . "\0" . implode( "\0", $this->code_fields ) );
+		return md5( implode( '|', $weight_parts ) . "\0" . $this->synonyms->signature() . "\0" . implode( ',', $this->optional_words ) . "\0" . implode( "\0", $this->code_fields ) . "\0" . (int) $this->corrects );
 	}
 }

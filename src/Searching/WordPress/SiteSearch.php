@@ -7,7 +7,6 @@ use IkesFastSiteSearch\Language\Domain\Analysis;
 use IkesFastSiteSearch\Searching\Application\SearchPosts;
 use IkesFastSiteSearch\Searching\Domain\Breadth;
 use IkesFastSiteSearch\Searching\Domain\Engine;
-use IkesFastSiteSearch\Searching\Domain\Ranking;
 use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
 use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
 use IkesFastSiteSearch\Shared\Infrastructure\Cache;
@@ -23,6 +22,9 @@ final readonly class SiteSearch {
 
 	/** So many posts more than the page has are ranked, in case that some have been deleted or hidden a moment ago. */
 	private const int SPARE = 20;
+
+	/** In so many posts of a page the words are looked for that were meant by misspelled ones. */
+	private const int MOST_CORRECTED = 100;
 
 	public function __construct(
 		private IndexReader $index,
@@ -106,10 +108,13 @@ final readonly class SiteSearch {
 	/**
 	 * All posts that a search finds, for WordPress to do with them what the index can't.
 	 *
-	 * @return Ranking|null Null when the search has no words.
+	 * @return array{list<int>, array<mixed>}|null The posts, and what corrections() needs. Null when the search has no words.
 	 */
-	public function all( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility ): ?Ranking {
-		return ( $this->search_posts )( (string) $query->get( 's' ), $this->engine( $query, $search ), $eligibility, Breadth::OTHER_ORDER );
+	public function all( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility ): ?array {
+		$engine  = $this->engine( $query, $search );
+		$ranking = ( $this->search_posts )( (string) $query->get( 's' ), $engine, $eligibility, Breadth::OTHER_ORDER );
+
+		return $ranking ? array( $ranking->posts(), $this->search_posts->corrections( $ranking, $ranking->posts(), $engine ) ) : null;
 	}
 
 	/**
@@ -117,8 +122,8 @@ final readonly class SiteSearch {
 	 * @param PostOrder|null   $order   Null for the best first.
 	 * @param GraphQLPage|null $graphql Where the page is, when WPGraphQL asks for it.
 	 *
-	 * @return array{list<int>, int}|null The posts of the page and how many there are on all pages, or null when WordPress
-	 *     has to answer.
+	 * @return array{list<int>, int, array<mixed>}|null The posts of the page, how many there are on all pages, and what
+	 *     corrections() needs. Null when WordPress has to answer.
 	 */
 	public function page( WP_Query $query, WordPressSearch $search, QueryEligibility $eligibility, int $skipped, ?int $count, ?PostOrder $order = null, ?GraphQLPage $graphql = null ): ?array {
 		$engine  = $this->engine( $query, $search );
@@ -142,6 +147,8 @@ final readonly class SiteSearch {
 		if ( ! $ranking ) {
 			return null;
 		}
+
+		$all = $ranking;
 
 		if ( $is_cut ) {
 			$ranking = $ranking->between( $graphql->after, $graphql->before );
@@ -192,13 +199,21 @@ final readonly class SiteSearch {
 			$is_short = $missing > 0 && $count !== null && count( $page ) < $count && $tries < 5;
 		} while ( $is_short );
 
-		$found = array( $count === null ? $page : array_slice( $page, 0, $count ), $total );
+		$page  = $count === null ? $page : array_slice( $page, 0, $count );
+		$found = array( $page, $total, $this->search_posts->corrections( $all, array_slice( $page, 0, self::MOST_CORRECTED ), $engine ) );
 
 		if ( $key !== null && count( $found[0] ) <= self::MOST_KEPT && Cache::may_keep( $version ) ) {
 			wp_cache_set( $key, $found, Cache::GROUP, HOUR_IN_SECONDS );
 		}
 
 		return $found;
+	}
+
+	/**
+	 * @param array<mixed> $found As page() and all() give it.
+	 */
+	public function corrections( array $found ): ?Corrections {
+		return $found ? new Corrections( $found, $this->analysis ) : null;
 	}
 
 	/**
@@ -271,6 +286,6 @@ final readonly class SiteSearch {
 		// WordPress writes "%" in another way in every request.
 		$request = $GLOBALS['wpdb']->remove_placeholder_escape( (string) wp_json_encode( $request ) );
 
-		return 'page:' . md5( "$request\0{$this->index->revision()}\0$version" );
+		return 'results:' . md5( "$request\0{$this->index->revision()}\0$version" );
 	}
 }

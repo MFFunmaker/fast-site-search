@@ -27,6 +27,7 @@ final class SiteEngine {
 	public function for( WP_Query $query, Analysis $analysis ): Engine {
 		$is_unfiltered = ! has_filter( 'ikes_fast_site_search_weights' )
 			&& ! has_filter( 'ikes_fast_site_search_synonyms' )
+			&& ! has_filter( 'ikes_fast_site_search_corrects' )
 			&& ! has_filter( 'wp_search_stopwords' );
 		$sig           = $is_unfiltered ? $analysis->signature() : '';
 
@@ -55,7 +56,16 @@ final class SiteEngine {
 		$synonyms = (array) apply_filters( 'ikes_fast_site_search_synonyms', $this->tuning->others(), $query );
 		$synonyms = array_map( fn ( mixed $others ) => array_filter( (array) $others, is_string( ... ) ), $synonyms );
 
-		$engine = new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ), $this->code_fields );
+		/**
+		 * Filters whether typos are corrected: whether a search looks for the most similar words of the site when the site
+		 * doesn't have a word.
+		 *
+		 * @param bool     $corrects True unless another plugin says something else.
+		 * @param WP_Query $query    The search.
+		 */
+		$corrects = (bool) apply_filters( 'ikes_fast_site_search_corrects', true, $query );
+
+		$engine = new Engine( array_map( floatval( ... ), $weights ), Synonyms::of( $synonyms, $analysis->tokenizer, $analysis->stemmer ), $this->stopwords( $analysis ), $this->code_fields, $corrects );
 
 		if ( $is_unfiltered ) {
 			$this->default_engines[ $sig ] = $engine;

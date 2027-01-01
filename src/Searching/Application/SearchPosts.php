@@ -8,6 +8,7 @@ use IkesFastSiteSearch\Searching\Domain\Dictionary;
 use IkesFastSiteSearch\Searching\Domain\DictionaryWithout;
 use IkesFastSiteSearch\Searching\Domain\Eligibility;
 use IkesFastSiteSearch\Searching\Domain\Engine;
+use IkesFastSiteSearch\Searching\Domain\Findings;
 use IkesFastSiteSearch\Searching\Domain\Interpreter;
 use IkesFastSiteSearch\Searching\Domain\Occurrences;
 use IkesFastSiteSearch\Searching\Domain\Ranking;
@@ -61,8 +62,8 @@ final readonly class SearchPosts {
 	 */
 	private function best( SearchPhrase $phrase, Engine $engine, Relevance $relevance, Breadth $breadth, ?int $most, bool $is_doubtful, array &$left_out ): Ranking {
 		for ( $tries = 1; ; $tries++ ) {
-			$dictionary  = $left_out ? new DictionaryWithout( $this->dictionary, $left_out, corrects: $tries < self::MOST_TRIES ) : $this->dictionary;
-			$requirement = Requirement::of( ( new Interpreter( $dictionary, $this->analysis->stemmer, new Spelling() ) )->read( $phrase, $engine->synonyms, $is_doubtful ), $engine );
+			$interpreter = $this->interpreter( $left_out, $engine->corrects && $tries < self::MOST_TRIES );
+			$requirement = Requirement::of( $interpreter->read( $phrase, $engine->synonyms, $is_doubtful ), $engine );
 			$ranking     = $relevance->rank( $requirement, $breadth, $most );
 
 			if ( ! $ranking->nowhere ) {
@@ -83,9 +84,16 @@ final readonly class SearchPosts {
 			return null;
 		}
 
-		$interpreter = new Interpreter( $this->dictionary, $this->analysis->stemmer, new Spelling() );
+		return Requirement::of( $this->interpreter( array(), $engine->corrects )->read( $phrase, $engine->synonyms, $is_doubtful ), $engine );
+	}
 
-		return Requirement::of( $interpreter->read( $phrase, $engine->synonyms, $is_doubtful ), $engine );
+	/**
+	 * @param array<int|string, true> $left_out Terms that count as if no post had them.
+	 */
+	private function interpreter( array $left_out, bool $corrects ): Interpreter {
+		$dictionary = $left_out || ! $corrects ? new DictionaryWithout( $this->dictionary, $left_out, $corrects ) : $this->dictionary;
+
+		return new Interpreter( $dictionary, $this->analysis->stemmer, new Spelling() );
 	}
 
 	/**
@@ -93,6 +101,20 @@ final readonly class SearchPosts {
 	 */
 	public function rank( Requirement $requirement, Engine $engine, Eligibility $eligibility, Breadth $breadth = Breadth::BEST_FIRST, ?int $most = null ): Ranking {
 		return ( new Relevance( $this->occurrences, $engine, $eligibility, $this->dictionary->posts() ) )->rank( $requirement, $breadth, $most );
+	}
+
+	/**
+	 * Where posts have the words that were looked for instead of misspelled ones.
+	 *
+	 * @param list<int> $post_ids Some of the posts in the ranking.
+	 *
+	 * @return array<int|string, array<int|string, array<string, array<int, true>>>> See Findings.
+	 */
+	public function corrections( Ranking $ranking, array $post_ids, Engine $engine ): array {
+		$corrections = ( new Findings( $this->occurrences ) )->corrections( $ranking, $post_ids, $engine );
+		$this->occurrences->release();
+
+		return $corrections;
 	}
 
 	private function phrase( string $search ): SearchPhrase {
