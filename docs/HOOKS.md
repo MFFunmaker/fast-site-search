@@ -16,6 +16,8 @@ Other plugins may rely on these and on nothing else. Each is documented where it
 | `ikes_fast_site_search_members_only` | Which posts only members may read. Of these the index has only the title, the terms and the author | within an hour, or soon after the action below |
 | `ikes_fast_site_search_weights` | What each field is worth | at once |
 | `ikes_fast_site_search_synonyms` | What else to look for when a word is typed (one-directional) | at once |
+| `ikes_fast_site_search_corrects` | Whether typos are corrected in a search | at once |
+| `ikes_fast_site_search_notice` | What stands above the results when a typo was corrected | at once |
 | `ikes_fast_site_search_answers` | Whether the index or WordPress answers a search. Say no, and WordPress also finds the posts that are not indexed | at once |
 | `ikes_fast_site_search_cache_query` | Whether the results of a search are kept in the object cache | at once |
 
@@ -27,6 +29,8 @@ and changes this in the REST API too, in the field `ikes_fast_site_search_left_o
 
 Once an hour the action `ikes_fast_site_search_check` runs, and the index is compared with the site. A plugin that hides posts can use
 it to look for what nobody told it of.
+
+[Corrected words](#corrected-words), below, has an action that shows the notice about them, and a filter that tells which they are.
 
 The index gives its answer in WordPress's filter `posts_clauses_request`, with the priority `PHP_INT_MAX`. It is added as soon as
 this plugin is loaded. So a filter with the same priority that is added on `plugins_loaded` sees what became of the search.
@@ -80,3 +84,42 @@ $ids = ( new WP_Query( array( 's' => 'oak cabinet', 'fields' => 'ids', 'posts_pe
 
 `get_posts()` needs `'suppress_filters' => false` for that. Without it WordPress searches on its own, also in the texts that only
 members may read.
+
+## Corrected words
+
+When the site doesn't have a word that somebody typed, the search looks for the words that are spelled most like it. Above the
+results then stands "Showing results for oak **cabinet**", in a paragraph with the class `ikes-fast-site-search-notice`.
+
+```php
+// No typos are corrected. The second argument is the WP_Query, to decide that for each search.
+add_filter( 'ikes_fast_site_search_corrects', '__return_false' );
+
+// They are corrected, but nothing is shown.
+add_filter( 'ikes_fast_site_search_notice', '__return_empty_string' );
+
+// Something else is shown. This is the HTML in the paragraph.
+add_filter( 'ikes_fast_site_search_notice', fn ( $html, $corrections, $query ) => 'We looked for ' . esc_html( implode( ', ', $corrections ) ), 10, 3 );
+```
+
+To show it somewhere else, put the block "Showing results for…" into the template for search results. The editor has it from
+WordPress 7.0 on. In a classic theme a line of code does the same, anywhere before the results:
+
+```php
+do_action( 'ikes_fast_site_search_show_notice' );
+```
+
+Both show nothing when nothing was corrected, and the notice isn't shown a second time. In a template part or a widget the block has
+to come before the results too.
+
+Code that shows results in its own way, such as a live search, asks for the corrected words of a query after it has run:
+
+```php
+$query       = new WP_Query( array( 's' => 'Oak cabnet' ) );
+$corrections = apply_filters( 'ikes_fast_site_search_corrections', array(), $query );
+// array( 'cabnet' => 'cabinet' )
+```
+
+Each word is there as it was typed, with the one that was looked for instead. Both are plain text, so escape them. The array is empty
+when nothing was corrected, and when WordPress or another plugin answered the search. Each word that was meant is in one of the posts
+that the query has given, so it gives away nothing else. If you take posts away or change their titles after the query has run, do that
+in `$query->posts` before you ask.

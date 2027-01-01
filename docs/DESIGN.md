@@ -64,7 +64,7 @@ An index of them takes about 38 seconds and 129 MB, where the posts themselves t
 |---|---|---|
 | `Language` | Turns text into terms, the same way for posts and for searches | Word, term, stem, tokenizer, analysis |
 | `Indexing` | Keeps an index equal to what the site's visitors may read | Document, field, corpus, blueprint, generation, stage, change, failure |
-| `Searching` | Ranks posts for what somebody typed | Phrase, clause, reading, closeness, engine, weight, requirement, eligibility, ranking |
+| `Searching` | Ranks posts for what somebody typed | Phrase, clause, reading, closeness, engine, weight, requirement, eligibility, correction, ranking |
 | `Administration` | Lets an owner set the search and see what that does | Setting, status, preview, in the words of WordPress: categories, pages, products |
 | `Insights` (later) | Shows owners what visitors look for and don't find | Search record |
 
@@ -571,6 +571,57 @@ One mistake is looked for in words of four to seven letters, up to two in longer
 with the trigrams of the first version, this finds the word that was meant for 81 % of made-up typos in words of four or five
 letters instead of 74 %, and as many in longer words, two to four times as fast.
 
+### The word that was meant, above the results
+
+Somebody types "oak cabnet" and reads "Showing results for oak **cabinet**" above the results, so they know why they see them.
+
+- **It names one word, where the search may have looked for several.** That is the nearest one, and of those the most common.
+- **A post on the page must have that word,** in a field that counts. Otherwise it could be a word that only stands in posts which
+  this visitor can't see. Many plugins take such posts away only after the search (`the_posts`), and the index learns a moment
+  late that a post was made private. So `Findings` notes which posts of the page have which of the words, and `Corrections` looks
+  at the posts again when the query has run. If another plugin shows a different title, the word must be in that one. And
+  when another plugin gives its own results, nothing was corrected in them.
+- **Only a word that the site doesn't have is corrected.** So nobody reads this because of a synonym, another form of a word or an
+  unfinished one. There is no link to search for what was typed, because it would always lead to an empty page.
+- **Everything else stays as it was typed** (`CorrectedSearch`). In a script without spaces, such as Japanese, two characters are
+  corrected and not a word. Then nothing is shown.
+- **The word is written as the posts on the page write it.** The index has its words without accents, "etagere" for "étagère". So
+  `Corrections` looks for it in the title, the names of categories and tags, the excerpt and the text of five posts, and of a long
+  text in the first 100 KB. What only a shortcode prints, and the values of custom fields, aren't looked at. Then the word is
+  written as in the index.
+- **It is a plain paragraph** without a style or a script. What was typed is escaped, and "[" too: when the block stands in a text,
+  WordPress runs the shortcodes after the blocks, and then anybody could run one with an address. `<bdi>` keeps a search from
+  left to right in order on a page from right to left. It is an ordinary part of a new page, so a screen reader comes to it
+  right before the results, and nothing has to announce it.
+- **It stands on the later pages of the results too.** Themes repeat their heading there, and a link can lead right to the second
+  one. Each page names a word that is on it, so it can be another form of the same word. If none is, nothing is shown.
+- **A page on which nothing was corrected does nothing for it.** The block isn't registered, and none of the three classes is loaded.
+  After a correction the index is read once more if more than 500 posts have the word. On 6,000 posts that takes .3 to .6 ms.
+  Everything else comes from posts that WordPress has read anyway. Finding out how a word is written takes less than .2 ms if a
+  title has it, and 2 to 4 ms in a text of 100 KB. What is found in the index is kept in the object cache together with the page.
+
+Nobody has to do anything for it, so it must find its place above the results by itself:
+
+| The page | Where the paragraph comes in |
+|---|---|
+| Blocks | Before the list of posts or products whose query is that of the page, and as wide. If the list goes from one edge of the window to the other, before the block around it, where the theme keeps texts away from the edges. |
+| A classic theme | When the loop of the page begins (`loop_start`). Not in the head of the page, where some plugins read the posts. |
+| The same, with the loop in a `<ul>` or `<ol>` | Only list items may stand in there, so it is moved before the list in the finished page. WordPress lets plugins do that from 6.9 on, and then holds back this page until it is finished. Before 6.9 the paragraph is the first thing in the list. |
+| A template without a head | Nowhere. It answers a script, mostly in JSON, and the paragraph would break that. |
+| A theme that makes the results first and the head afterwards, as with Blade | When the loop begins. What is made before the head is held back in an output buffer there, and that tells it from the JSON. |
+| Astra, Blocksy, Neve | At an action of the theme above its grid. In the loop it would become one of the posts in the grid. |
+| GeneratePress, Twenty Sixteen, Twenty Nineteen, Twenty Twenty, Twenty Twenty-One | As in other classic themes, with the class that the theme gives to a text. Without it the paragraph would touch the edge of the window. |
+| Sydney | In the loop, with the class for a row of its own. This theme has no action above its grid, and without the class the paragraph would take the place of the first post. |
+| WooCommerce's own templates | At `woocommerce_before_shop_loop`. This is not in the add-on, because a shop without it would have the paragraph among its products. |
+
+The owner can put it somewhere else with a block or a line of code ([HOOKS.md](HOOKS.md#corrected-words)). It is shown once: the block
+in the template always wins, and otherwise whatever comes first on the page. The editor offers the block from WordPress 7.0 on,
+which needs no script for it. Some lists need this help: a grid of `<div>` in a classic theme that isn't named here, and the
+lists of other page builders, where the notice may be missing or stand in the grid.
+
+`tests/WordPress/CorrectionNoticeTest.php` makes whole pages. They were also looked at in a browser, with four block themes and 18
+classic ones, and a search for products with 16 of these.
+
 ## The settings page
 
 An owner can't know whether a title should count 5 or 6. They can see which of two results belongs at the top. So the page
@@ -661,7 +712,8 @@ cost more than that: 0.75 ms, or 5.6 instead of 3.0 without the code cache.
 
 In this plugin itself is only what keeps a site with another plugin from going wrong. That is the support for membership plugins
 and for the pages of WPGraphQL. A site without these loads one class of it in the admin and for the REST API, and none on other
-pages. It also knows TablePress, which would keep the index from answering. As a built-in default so shops work out of the box, it
+pages. It also knows TablePress, which would keep the index from answering, and [the places above the results](#the-word-that-was-meant-above-the-results)
+in some themes and in WooCommerce. As a built-in default so shops work out of the box, it
 indexes `_sku`, weighs `meta:_sku` at 5, and lists the SKU slider when a `product` post type exists.
 
 ## Later
