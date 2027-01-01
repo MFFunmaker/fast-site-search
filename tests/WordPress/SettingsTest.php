@@ -470,6 +470,40 @@ it( 'shows the site as it is', function () {
 	unregister_taxonomy( 'mood' );
 } );
 
+it( 'has tabs with addresses of their own, and the settings of all of them on the page', function ( mixed $asked, string $shown ) {
+	$_GET['tab'] = $asked;
+	$tags        = new WP_HTML_Tag_Processor( settings_page()['html'] );
+	$tabs        = array();
+	$sections    = array();
+	unset( $_GET['tab'] );
+
+	while ( $tags->next_tag() ) {
+		if ( $tags->get_attribute( 'data-tab' ) ) {
+			$tabs[ $tags->get_attribute( 'data-tab' ) ] = array( $tags->get_attribute( 'href' ), $tags->get_attribute( 'aria-current' ) );
+		} elseif ( $tags->get_tag() === 'SECTION' ) {
+			$sections[ $tags->get_attribute( 'aria-labelledby' ) ] = array( $tags->get_attribute( 'data-on' ), $tags->get_attribute( 'hidden' ) );
+		}
+	}
+
+	$address = 'http://example.test/wp-admin/options-general.php?page=ikes-fast-site-search&tab=';
+	$is_on   = fn ( string $tab ) => array( $tab, $tab === $shown ? null : true );
+
+	expect( $tabs )->toBe( array(
+		'ranking' => array( $address . 'ranking', $shown === 'ranking' ? 'page' : null ),
+		'content' => array( $address . 'content', $shown === 'content' ? 'page' : null ),
+	) )->and( $sections )->toMatchArray( array(
+		'fss-fields'   => $is_on( 'ranking' ),
+		'fss-synonyms' => $is_on( 'ranking' ),
+		'fss-types'    => $is_on( 'content' ),
+	) );
+} )->with( array(
+	'the plain address'         => array( null, 'ranking' ),
+	'Ranking'                   => array( 'ranking', 'ranking' ),
+	'Content'                   => array( 'content', 'content' ),
+	'a tab that there is not'   => array( 'weather', 'ranking' ),
+	'something that is no name' => array( array( 'content' ), 'ranking' ),
+) );
+
 it( 'tells when other plugins have a say', function () {
 	$others = fn () => array_intersect_key( settings_page()['data'], array( 'has_other_weights' => 1, 'has_other_contents' => 1 ) );
 
