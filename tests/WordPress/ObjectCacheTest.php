@@ -110,6 +110,24 @@ it( 'keeps nothing right after a change when a copy of the database may be behin
 	}
 } );
 
+it( 'leaves the text of a post that is in the cache alone', function () {
+	$id = a_post( 'Oak bench' );
+	get_post( $id );
+	// Somebody saves the post between the moment when a search has read it and the one when it puts that into the cache.
+	$save = function ( string $sql ) use ( $id ) {
+		if ( ! str_contains( $sql, 'post_password' ) || ! preg_match( '/^SELECT \S+\.\* /', $sql ) ) {
+			return $sql;
+		}
+
+		wp_cache_delete( $id, 'posts' );
+
+		return (string) preg_replace( '/^SELECT (\S+)\.\* /', "SELECT $1.*, 'Old bench' AS post_title ", $sql );
+	};
+
+	with_filter( 'query', $save, fn () => new WP_Query( array( 's' => 'bench' ) ) );
+	expect( get_post( $id )->post_title )->toBe( 'Oak bench' );
+} );
+
 it( 'changes no option that WordPress reads on every page when a post is saved', function () {
 	a_post( 'Oak bench' );
 	$options = fn () => $GLOBALS['wpdb']->get_results( "SELECT option_name, option_value FROM {$GLOBALS['wpdb']->options} WHERE option_name NOT IN ( 'cron' ) AND option_name NOT LIKE '%transient%' ORDER BY option_name", ARRAY_N );

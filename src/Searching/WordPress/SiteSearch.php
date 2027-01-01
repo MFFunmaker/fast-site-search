@@ -124,20 +124,8 @@ final readonly class SiteSearch {
 		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all', 'id=>parent' ), true ) && $eligibility->can_prime_posts();
 
 		// Somebody may have hidden one of these posts while this plugin was not there to notice.
-		// On a cache hit that will hydrate WP_Post objects, verify and prime full rows in one SQL round-trip.
-		if ( is_array( $cached ) ) {
-			if ( $cached[0] && $can_prime && count( $cached[0] ) <= 100 ) {
-				$rows = $eligibility->among_with_rows( $cached[0] );
-
-				if ( array_keys( $rows ) === $cached[0] ) {
-					$objects = array_values( $rows );
-					update_post_cache( $objects );
-
-					return $cached;
-				}
-			} elseif ( $eligibility->among( $cached[0] ) === $cached[0] ) {
-				return $cached;
-			}
+		if ( is_array( $cached ) && self::still_there( $cached[0], $eligibility, $can_prime ) === $cached[0] ) {
+			return $cached;
 		}
 
 		$is_cut  = $graphql && ! $order && ! $graphql->is_first();
@@ -181,18 +169,7 @@ final readonly class SiteSearch {
 				return null;
 			}
 
-			if ( $next && $can_prime && count( $next ) <= 100 ) {
-				$rows = $eligibility->among_with_rows( $next );
-
-				if ( $rows ) {
-					$objects = array_values( $rows );
-					update_post_cache( $objects );
-				}
-
-				$now = array_keys( $rows );
-			} else {
-				$now = $next ? $eligibility->among( $next ) : array();
-			}
+			$now     = self::still_there( $next, $eligibility, $can_prime );
 			$missing = count( $next ) - count( $now );
 
 			// PostOrder queries wp_posts directly, so already-deleted posts are absent from $next rather than $now.
@@ -215,6 +192,32 @@ final readonly class SiteSearch {
 		}
 
 		return $found;
+	}
+
+	/**
+	 * @param list<int> $post_ids
+	 * @param bool      $will_be_read Whether WordPress needs these posts right after this. Then it finds in its cache what this has read.
+	 *
+	 * @return list<int> Those that meet the conditions of the query at this moment, in the same order.
+	 */
+	private static function still_there( array $post_ids, QueryEligibility $eligibility, bool $will_be_read ): array {
+		if ( ! $post_ids ) {
+			return array();
+		}
+
+		// Only posts that WordPress would read from the database too. Somebody may be saving one right now, and what was read a moment
+		// before would stay in an object cache as the post's text.
+		$unread = $will_be_read && count( $post_ids ) <= 100 ? _get_non_cached_ids( $post_ids, 'posts' ) : array();
+
+		if ( ! $unread ) {
+			return $eligibility->among( $post_ids );
+		}
+
+		$rows = $eligibility->among_with_rows( $post_ids );
+		$read = array_values( array_intersect_key( $rows, array_flip( $unread ) ) );
+		update_post_cache( $read );
+
+		return array_keys( $rows );
 	}
 
 	private function engine( WP_Query $query, WordPressSearch $search ): Engine {
