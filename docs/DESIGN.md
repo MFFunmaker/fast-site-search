@@ -305,6 +305,10 @@ its terms and its author (`Field::is_open()`), and no result, count or correctio
   below another one, whose rules it may get. Then all posts are asked about again in the background. The index knows what the
   answer was before, so only posts with another answer are read again. The same happens every hour, and when a plugin is turned
   on or off.
+- **WordPress can lose the event for that.** It keeps all events in one list, and after each one WP-Cron writes the list as it was
+  when that process began. So while a slow event of another plugin runs, new ones get lost. An option says that posts are still
+  to be compared (`Worker::UNCOMPARED_OPTION`). It is loaded with all others, and a minute later the next page that somebody opens
+  asks for the event again. Tried with Members and an event of four seconds: before, the text was found until the hourly check.
 - **Why it is not one of the corpus's `influences`:** then a whole new index would be made, and until that is ready the old one
   would go on answering with the text.
 - **A rule for very many posts takes a while.** Each post is found by its old text until it is read again. That takes about 10 ms

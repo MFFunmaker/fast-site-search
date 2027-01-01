@@ -215,6 +215,12 @@ $check  = function ( string $what, bool $is_right ) use ( &$failed ): void {
 	WP_CLI::log( ( $is_right ? '  ok      ' : '  FAILED  ' ) . $what );
 };
 
+// The clock of a virtual machine may be put back by most of a second, and then an event of just now is not due yet.
+$background = function () use ( $run ): void {
+	sleep( 1 );
+	$run( 'cron event run --due-now' );
+};
+
 $category = (int) ( term_exists( 'Lounge', 'category' )['term_id'] ?? wp_insert_term( 'Lounge', 'category' )['term_id'] );
 $tried    = 0;
 
@@ -262,11 +268,11 @@ foreach ( $plugins as $plugin => $rules ) {
 		$run( "comment create --comment_post_ID=$post --comment_author=Reader --comment_content='Thank you.' --comment_approved=1" );
 		// WP-Members keeps all posts for members until somebody decides otherwise.
 		$step( 'off' );
-		$run( 'cron event run --due-now' );
+		$background();
 		$check( 'open: the page shows the word, and a search finds it', $is_shown() && $is_found( $secret ) && $is_found( $phrase ) && $is_found( $secret, $feed ) );
 
 		$step( 'on' );
-		$run( 'cron event run --due-now' );
+		$background();
 		$check( 'protected: the page keeps the word', ! $is_shown() );
 		$check( 'protected: a search doesn\'t find the word', ! $is_found( $secret ) );
 		$check( 'protected: the index has the title, whoever asks', $by_admin( $name ) );
@@ -277,7 +283,7 @@ foreach ( $plugins as $plugin => $rules ) {
 		WP_CLI::log( '          the title ' . ( $is_found( $name ) ? 'is still found' : 'isn\'t found either: the plugin leaves the post out of searches' ) );
 
 		$step( 'off' );
-		$run( 'cron event run --due-now' );
+		$background();
 		$check( 'open again: the page shows the word, and a search finds it', $is_shown() && $is_found( $secret ) );
 
 		$run( "post delete --force $post " . ( $parent ? $parent : '' ) );

@@ -40,6 +40,13 @@ final readonly class Worker {
 	 */
 	public const string CHECKED_OPTION = 'ikes_fast_site_search_last_check_time';
 
+	/**
+	 * The last change of a rule about who may read posts, as long as not all posts were compared since then. With each event
+	 * WordPress writes its list of events as it was when the process began. So a slow one of another plugin takes away those
+	 * that were added meanwhile, and without this, everybody would find the text of a protected post until the hourly check.
+	 */
+	public const string UNCOMPARED_OPTION = 'ikes_fast_site_search_uncompared';
+
 	/** Seconds after a response, when a process of the web server is kept busy. */
 	private const float AFTER_RESPONSE = 2;
 
@@ -88,7 +95,11 @@ final readonly class Worker {
 		add_action( self::CHECK, fn () => $this->attempt( $this->check( ... ) ) );
 		add_action(
 			self::COMPARE,
-			fn ( int $after = 0 ) => $this->attempt( fn () => $this->compare( $after, $this->for_some_time() ), fn ( int $seconds ) => $this->compare_later( $after, $seconds ) )
+			function ( int $after = 0, string $change = '' ): void {
+				$this->attempt( fn () => $this->compare( $after, $change, $this->for_some_time() ), fn ( int $seconds ) => $this->compare_later( $after, $seconds, $change ) );
+			},
+			10,
+			2
 		);
 		// This is all that a visitor's request does, also on a new site of a network. The event does the rest.
 		add_action( 'init', $this->schedule_checks( ... ) );
@@ -144,12 +155,19 @@ final readonly class Worker {
 	}
 
 	/**
-	 * Has somebody look in the background, soon, which posts others may read than before.
-	 *
-	 * @param int $after The last post that was looked at.
+	 * Has somebody look in the background, soon, which posts others may read than before, also if WordPress loses that event.
 	 */
-	public function compare_later( int $after = 0, int $seconds = 0 ): void {
-		wp_schedule_single_event( time() + $seconds, self::COMPARE, array( $after ) );
+	public function compare_later_for_sure(): void {
+		update_option( self::UNCOMPARED_OPTION, time() . '-' . bin2hex( random_bytes( 4 ) ), true );
+		$this->compare_later();
+	}
+
+	/**
+	 * @param int    $after  The last post that was looked at.
+	 * @param string $change The last change of a rule when the first post was.
+	 */
+	private function compare_later( int $after = 0, int $seconds = 0, string $change = '' ): void {
+		wp_schedule_single_event( time() + $seconds, self::COMPARE, $change === '' ? array( $after ) : array( $after, $change ) );
 	}
 
 	/**
@@ -325,6 +343,14 @@ final readonly class Worker {
 		if ( ! wp_next_scheduled( self::CHECK ) ) {
 			wp_schedule_event( time(), 'hourly', self::CHECK );
 		}
+
+		// WordPress has loaded all of these options already, so this doesn't ask the database.
+		$change = (int) ( wp_load_alloptions()[ self::UNCOMPARED_OPTION ] ?? 0 );
+
+		// While the event runs it isn't on the list either.
+		if ( $change && $change < time() - MINUTE_IN_SECONDS && ! array_column( _get_cron_array(), self::COMPARE ) ) {
+			$this->compare_later();
+		}
 	}
 
 	/**
@@ -368,20 +394,32 @@ final readonly class Worker {
 			update_option( self::CHECKED_OPTION, time(), false );
 		}
 
-		$this->compare( 0, $this->for_some_time() );
+		$this->compare( 0, '', $this->for_some_time() );
 	}
 
 	/**
 	 * @param int             $after     The last post that was looked at.
+	 * @param string          $change    The last change of a rule when the first post was. Not known when that is now.
 	 * @param Closure(): bool $may_go_on
 	 */
-	private function compare( int $after, Closure $may_go_on ): void {
+	private function compare( int $after, string $change, Closure $may_go_on ): void {
+		if ( $after === 0 ) {
+			$change = (string) get_option( self::UNCOMPARED_OPTION, '' );
+		}
+
 		do {
 			$after = ( $this->compare_next )( $after );
 		} while ( $after !== null && $may_go_on() );
 
 		if ( $after !== null ) {
-			$this->compare_later( $after );
+			$this->compare_later( $after, 0, $change );
+		} elseif ( $change !== '' ) {
+			// If a rule has changed since then, all posts have to be compared once more.
+			$this->free_memory();
+
+			if ( get_option( self::UNCOMPARED_OPTION ) === $change ) {
+				delete_option( self::UNCOMPARED_OPTION );
+			}
 		}
 
 		$this->keep( $may_go_on );

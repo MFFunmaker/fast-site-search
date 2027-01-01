@@ -37,6 +37,13 @@ function compare_in_background(): void {
 }
 
 /**
+ * What happens on each page that somebody opens, whatever it shows.
+ */
+function open_a_page(): void {
+	with_filter( 'doing_it_wrong_trigger_error', '__return_false', fn () => do_action( 'init' ) );
+}
+
+/**
  * One that can only schedule work.
  */
 function a_worker(): Worker {
@@ -327,6 +334,50 @@ it( 'follows soon when a rule changes, or what it is about', function ( string $
 	array( 'a category is moved', true ),
 ) );
 
+it( 'follows soon also when WordPress loses the event for that', function () {
+	$id = a_post( 'Handbook', 'The door code is zanzibar.' );
+
+	while_members_only(
+		array( $id ),
+		function () {
+			do_action( 'activated_plugin', 'members/members.php', false );
+			// A slow event of another plugin writes the list as it was before.
+			wp_clear_scheduled_hook( 'ikes_fast_site_search_compare', array( 0 ) );
+			new_request();
+			open_a_page();
+			// It could also be running at this moment.
+			expect( wp_next_scheduled( 'ikes_fast_site_search_compare', array( 0 ) ) )->toBeFalse();
+
+			$change = get_option( Worker::UNCOMPARED_OPTION );
+			update_option( Worker::UNCOMPARED_OPTION, str_replace( (string) (int) $change, (string) ( time() - 61 ), $change ) );
+			open_a_page();
+			compare_in_background();
+			expect( found( 'zanzibar' ) )->toBe( array() );
+
+			open_a_page();
+			expect( wp_next_scheduled( 'ikes_fast_site_search_compare', array( 0 ) ) )->toBeFalse()
+				->and( get_option( Worker::UNCOMPARED_OPTION ) )->toBeFalse();
+		}
+	);
+} );
+
+it( 'compares all posts once more when a rule changes meanwhile', function () {
+	a_post( 'Handbook', 'The door code is zanzibar.' );
+	do_action( 'activated_plugin', 'members/members.php', false );
+	$first = get_option( Worker::UNCOMPARED_OPTION );
+	$look  = function ( array $members_only ) {
+		do_action( 'activated_plugin', 'groups/groups.php', false );
+
+		return $members_only;
+	};
+
+	with_filter( 'ikes_fast_site_search_members_only', $look, fn () => compare_in_background() );
+	expect( get_option( Worker::UNCOMPARED_OPTION ) )->not->toBeFalse()->not->toBe( $first );
+
+	compare_in_background();
+	expect( get_option( Worker::UNCOMPARED_OPTION ) )->toBeFalse();
+} );
+
 it( 'waits with the comparison until no other process is at work', function () {
 	$id   = a_post( 'Handbook', 'The door code is zanzibar.' );
 	$lock = index_lock( new Database( another_connection() ) );
@@ -361,6 +412,8 @@ it( 'goes on later with a comparison that takes too long', function () {
 		return $post_ids;
 	};
 
+	do_action( 'activated_plugin', 'members/members.php', false );
+	$change = get_option( Worker::UNCOMPARED_OPTION );
 	set_time_limit( 1 );
 
 	try {
@@ -369,12 +422,14 @@ it( 'goes on later with a comparison that takes too long', function () {
 		set_time_limit( 0 );
 	}
 
-	expect( wp_next_scheduled( 'ikes_fast_site_search_compare', array( $last - 1 ) ) )->not->toBeFalse()
-		->and( index()->waiting )->toBeGreaterThan( 0 );
+	expect( wp_next_scheduled( 'ikes_fast_site_search_compare', array( $last - 1, $change ) ) )->not->toBeFalse()
+		->and( index()->waiting )->toBeGreaterThan( 0 )
+		->and( get_option( Worker::UNCOMPARED_OPTION ) )->toBe( $change );
 
 	// The rest is one post. What was found before is still known.
-	with_filter( 'ikes_fast_site_search_members_only', fn ( array $members_only, array $post_ids ) => $post_ids, fn () => do_action( 'ikes_fast_site_search_compare', $last - 1 ) );
-	expect( found( 'zanzibar' ) )->toBe( array() )->and( index()->waiting )->toBe( 0 );
+	with_filter( 'ikes_fast_site_search_members_only', fn ( array $members_only, array $post_ids ) => $post_ids, fn () => do_action( 'ikes_fast_site_search_compare', $last - 1, $change ) );
+	expect( found( 'zanzibar' ) )->toBe( array() )->and( index()->waiting )->toBe( 0 )
+		->and( get_option( Worker::UNCOMPARED_OPTION ) )->toBeFalse();
 } );
 
 it( 'follows in every index, also in one that is being made', function () {

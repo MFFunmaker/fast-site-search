@@ -165,7 +165,7 @@ final class IndexingModule {
 	 */
 	public function look_soon(): void {
 		$this->worker()->continue_later();
-		$this->worker()->compare_later();
+		$this->worker()->compare_later_for_sure();
 		// What ended PHP may be repaired now.
 		SharedTextWatcher::retry_unprinted_later();
 	}
@@ -193,7 +193,7 @@ final class IndexingModule {
 		$this->worker()->unschedule();
 		$this->printing()->forget();
 		Tables::drop_all( $this->database(), $GLOBALS['wpdb']->prefix );
-		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, self::LOCK_OPTION ) );
+		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, Worker::UNCOMPARED_OPTION, self::LOCK_OPTION ) );
 	}
 
 	private function worker(): Worker {
