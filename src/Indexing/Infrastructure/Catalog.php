@@ -14,7 +14,7 @@ final class Catalog {
 	/**
 	 * This row of the table with fields is none. Its length is a random number that is another one after every change of the
 	 * index. It changes in the same transaction, so whoever has read it knows which index that is, whatever became of the
-	 * object cache meanwhile.
+	 * object cache meanwhile. Its number of posts is the highest number that a term has got.
 	 */
 	public const int REVISION = 0;
 
@@ -22,6 +22,8 @@ final class Catalog {
 	 * Stands for every kind of post that came after all numbers were taken.
 	 */
 	private const int OTHER_KIND = 0;
+
+	private int $terms = 0;
 
 	/**
 	 * @var array<int, array{string, int, int}> Name, posts and total length, by number.
@@ -67,6 +69,7 @@ final class Catalog {
 		foreach ( $rows as $row ) {
 			if ( $row['kind'] === 'f' ) {
 				if ( (int) $row['id'] === self::REVISION ) {
+					$this->terms = (int) $row['posts'];
 					continue;
 				}
 
@@ -115,6 +118,13 @@ final class Catalog {
 	}
 
 	/**
+	 * @return int A number for a new term, which no other one has or had.
+	 */
+	public function new_term(): int {
+		return ++$this->terms;
+	}
+
+	/**
 	 * Counts a post, or no longer counts it. One without any words is not counted, because no search finds it.
 	 *
 	 * @param array<int, int> $lengths By field number.
@@ -136,7 +146,7 @@ final class Catalog {
 	}
 
 	public function save(): void {
-		$fields = array( array( self::REVISION, '', 0, random_int( 1, PHP_INT_MAX ) ) );
+		$fields = array( array( self::REVISION, '', $this->terms, random_int( 1, PHP_INT_MAX ) ) );
 		$kinds  = array();
 
 		foreach ( array_keys( $this->dirty_fields ) as $number ) {

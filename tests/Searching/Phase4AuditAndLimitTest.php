@@ -2,7 +2,7 @@
 
 use IkesFastSiteSearch\Indexing\Domain\Blueprint;
 use IkesFastSiteSearch\Indexing\Domain\Corpus;
-use IkesFastSiteSearch\Indexing\Domain\Deletions;
+
 use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Domain\Generation;
@@ -10,6 +10,7 @@ use IkesFastSiteSearch\Indexing\Domain\IndexState;
 use IkesFastSiteSearch\Indexing\Domain\Stage;
 use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
+use IkesFastSiteSearch\Indexing\Infrastructure\CommonWords;
 use IkesFastSiteSearch\Indexing\Infrastructure\PackedEntry;
 use IkesFastSiteSearch\Indexing\Infrastructure\PostingBlock;
 use IkesFastSiteSearch\Indexing\Infrastructure\PostText;
@@ -219,11 +220,10 @@ it( 'matches Hyyro 64-bit OSA, ASCII fast paths, EnglishStemmer switch, and Toke
 
 	// Tokenizer smart quotes and NBSP fold into ASCII fast path cleanly.
 	$tokenizer = analysis()->tokenizer;
-	expect( array_keys( $tokenizer->count( "Men\u{2019}s\u{00A0}TENT\u{2013}042" )->counts ) )->toBe( array( 'men', 'tent', '042' ) )
-		->and( Deletions::of( 'tent', 1 ) )->toEqualCanonicalizing( array( 'tent', 'ent', 'tnt', 'tet', 'ten' ) );
+	expect( array_keys( $tokenizer->count( "Men\u{2019}s\u{00A0}TENT\u{2013}042" )->counts ) )->toBe( array( 'men', 'tent', '042' ) );
 } );
 
-it( 'diffs per-term 4-byte codes in PackedEntry Format 2 and skips unchanged terms in WpdbIndex::apply()', function () {
+it( 'reads and writes only the words that are new in a post or gone from it', function () {
 	[ $wpdb, $db ] = phase4_db();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
@@ -238,20 +238,15 @@ it( 'diffs per-term 4-byte codes in PackedEntry Format 2 and skips unchanged ter
 	$body_v1      = implode( ' ', $stable_words ) . ' oldtypo';
 	$body_v2      = implode( ' ', $stable_words ) . ' fixedword';
 
-	// Initial insert writes Format '2' row and all 41 terms.
+
 	$index->apply(
 		array( 10 => 1 ),
 		array( Entry::of( new Document( 10, 'post', 'publish', '2025-01-01 00:00:00', array( 'content' => $body_v1 ) ), $tokenizer ) )
 	);
 
-	$stored_terms = (string) $db->value( 'SELECT terms FROM %i WHERE post_id = 10', array( $tables->posts ) );
-	expect( $stored_terms[0] )->toBeIn( array( '2', '3' ) )
-		->and( PackedEntry::terms( $stored_terms ) )->toContain( 'oldtypo' )
-		->and( PackedEntry::term_codes( $stored_terms ) )->toHaveCount( 41 );
-
-	// Legacy Format '0' and '1' compatibility.
-	expect( PackedEntry::terms( '0alpha beta' ) )->toBe( array( 'alpha', 'beta' ) )
-		->and( PackedEntry::term_codes( '0alpha beta' ) )->toBeNull();
+	[ $lengths, $codes ] = PackedEntry::unpack( (string) $db->value( 'SELECT entry FROM %i WHERE post_id = 10', array( $tables->posts ) ), 1, CommonWords::of( array() ) );
+	expect( $lengths )->toBe( array( 1 => 41 ) )
+		->and( $codes )->toHaveCount( 41 )->toHaveKey( 'oldtypo' );
 
 	// Single-word typo fix with identical field length: ONLY 'oldtypo' and 'fixedword' touch _terms and _postings!
 	$wpdb->reset_log();

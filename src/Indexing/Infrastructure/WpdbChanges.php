@@ -59,7 +59,7 @@ final readonly class WpdbChanges implements Changes {
 		$unnoticed = $this->db->column(
 			"SELECT p.ID FROM %i p LEFT JOIN %i x ON x.post_id = p.ID LEFT JOIN %i k ON k.id = x.kind_id
 			WHERE {$this->searchable->condition}
-				AND ( x.post_id IS NULL OR x.lengths = '' OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( CAST( k.post_type AS BINARY ) <> CAST( p.post_type AS BINARY ) OR CAST( k.post_status AS BINARY ) <> CAST( p.post_status AS BINARY ) ) ) )",
+				AND ( x.post_id IS NULL OR x.entry = '' OR x.modified <> p.post_modified OR ( k.post_type <> '' AND ( CAST( k.post_type AS BINARY ) <> CAST( p.post_type AS BINARY ) OR CAST( k.post_status AS BINARY ) <> CAST( p.post_status AS BINARY ) ) ) )",
 			array( $this->wpdb->posts, $this->tables->posts, $this->tables->kinds, ...$this->searchable->values )
 		);
 		$gone      = $this->db->column(

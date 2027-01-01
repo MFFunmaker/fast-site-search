@@ -154,7 +154,7 @@ it( 'is the same whether it was made at once or changed post by post', function 
 
 	expect( contents( $this->db, 9001 ) )->toBe( array( array(), array(), array() ) );
 
-	foreach ( array( 'terms', 'postings', 'nearby', 'posts' ) as $table ) {
+	foreach ( array( 'terms', 'postings', 'words', 'posts' ) as $table ) {
 		expect( $this->db->value( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_9001_$table" ) )->toBe( '0' );
 	}
 } );

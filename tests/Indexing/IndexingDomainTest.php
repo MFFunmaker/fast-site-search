@@ -2,7 +2,7 @@
 
 use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use IkesFastSiteSearch\Indexing\Domain\Corpus;
-use IkesFastSiteSearch\Indexing\Domain\Deletions;
+
 use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Domain\Generation;
@@ -10,7 +10,6 @@ use IkesFastSiteSearch\Indexing\Domain\IndexState;
 use IkesFastSiteSearch\Indexing\Domain\Stage;
 use IkesFastSiteSearch\Indexing\Infrastructure\Posting;
 use IkesFastSiteSearch\Language\Domain\Typos;
-use IkesFastSiteSearch\Searching\Domain\Spelling;
 
 function entry( array $fields, string $status = 'publish', string $modified = '2020-01-01 00:00:00' ): Entry {
 	return Entry::of( new Document( 7, 'post', $status, $modified, $fields ), analysis()->tokenizer );
@@ -52,41 +51,6 @@ it( 'keeps all of a posting in 32 bits', function ( int $kind, int $field, int $
 	'very often' => array( 1, 2, 5000, 90_000 ),
 ) );
 
-it( 'files two words together that are spelled alike', function () {
-	mt_srand( 11 );
-	$letters  = str_split( 'abcdefgh' );
-	$random   = fn () => $letters[ mt_rand( 0, 7 ) ];
-	$spelling = new Spelling();
-	$compared = 0;
-
-	for ( $i = 0; $i < 5000; $i++ ) {
-		$meant = implode( '', array_map( $random, range( 1, mt_rand( 3, 14 ) ) ) );
-		$typed = $meant;
-
-		foreach ( range( 1, mt_rand( 1, 2 ) ) as $ignored ) {
-			$at    = mt_rand( 0, strlen( $typed ) - 1 );
-			$typed = match ( mt_rand( 1, 4 ) ) {
-				1 => substr_replace( $typed, '', $at, 1 ),
-				2 => substr_replace( $typed, $random(), $at, 0 ),
-				3 => substr_replace( $typed, $random(), $at, 1 ),
-				4 => substr_replace( $typed, strrev( substr( $typed, $at, 2 ) ), $at, 2 ),
-			};
-		}
-
-		$edits = $spelling->most_edits( $typed );
-
-		if ( $edits && $spelling->distance( $typed, $meant ) <= $edits ) {
-			++$compared;
-			expect( array_intersect( Deletions::of( $typed, $edits ), Deletions::of( $meant, Deletions::edits_for( $meant ) ) ) )->not->toBeEmpty( "$typed for $meant" );
-		}
-	}
-
-	expect( $compared )->toBeGreaterThan( 2000 );
-} );
-
-it( 'does not file numbers and very short words', function ( string $term ) {
-	expect( Deletions::edits_for( $term ) )->toBe( 0 );
-} )->with( array( '1911', 'ab1234', 'of' ) );
 
 it( 'does not mind in which order a corpus is described', function () {
 	expect( new Corpus( array( 'post', 'page' ), array( 'publish' ), array( 'b', 'a', 'a' ), array() ) )

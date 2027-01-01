@@ -72,7 +72,7 @@ it( 'replaces a post completely or not at all', function ( string $table ) {
 		->and( found( 'oak' ) )->toBe( array( $id ) )
 		// Its other words were counted once.
 		->and( found( 'cabinett' ) )->toBe( array( $id ) );
-} )->with( array( 'postings', 'terms', 'nearby', 'posts', 'fields', 'kinds' ) );
+} )->with( array( 'postings', 'terms', 'words', 'posts', 'fields', 'kinds' ) );
 
 it( 'replaces a post completely or not at all, also where its rows go past WordPress', function ( string $table ) {
 	global $wpdb;
@@ -96,7 +96,7 @@ it( 'replaces a post completely or not at all, also where its rows go past WordP
 		->and( found( 'walnut' ) )->toBe( array() )
 		->and( found( 'oak' ) )->toBe( array( $id ) )
 		->and( found( 'cabinett' ) )->toBe( array( $id ) );
-} )->with( array( 'postings', 'terms', 'nearby', 'posts' ) );
+} )->with( array( 'postings', 'terms', 'words', 'posts' ) );
 
 it( 'loses no change while the whole index is out of order', function () {
 	$id = a_post( 'Walnut cabinet' );

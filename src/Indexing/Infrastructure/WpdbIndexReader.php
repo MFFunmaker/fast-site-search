@@ -14,6 +14,8 @@ final class WpdbIndexReader implements IndexReader {
 
 	private readonly PostingReader $postings;
 
+	private readonly WordLists $words;
+
 	/**
 	 * @var array<int, IndexedField>|null
 	 */
@@ -63,6 +65,7 @@ final class WpdbIndexReader implements IndexReader {
 		bool $retain_postings = true,
 	) {
 		$this->postings = new PostingReader( $db, $tables->postings, $retain_postings );
+		$this->words    = new WordLists( $db, $tables->words );
 	}
 
 	public function revision(): string {
@@ -292,8 +295,8 @@ final class WpdbIndexReader implements IndexReader {
 
 		$found = array();
 
-		foreach ( array_chunk( ( new NearbyWords( $this->db, $this->tables->nearby ) )->near_ids( $term, $edits ), 500 ) as $chunk ) {
-			array_push( $found, ...$this->terms_where( 'id IN (' . Database::marks( $chunk, '%d' ) . ')', $chunk ) );
+		foreach ( Database::portions( $this->words->near( $term, $edits ) ) as $chunk ) {
+			array_push( $found, ...$this->terms_where( 'term IN (' . Database::marks( $chunk, '%s' ) . ')', $chunk ) );
 		}
 
 		$this->by_near[ $key ] = $found;

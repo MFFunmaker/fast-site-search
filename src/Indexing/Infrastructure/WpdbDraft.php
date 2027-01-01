@@ -27,9 +27,8 @@ final class WpdbDraft implements Draft {
 	/** Bytes in one row. As hexadecimal digits they still fit in a statement that every server accepts. */
 	private const int ROW = 100_000;
 
-	/** The slices from this number on are not of terms but of the places in NearbyWords, which come out of the terms. */
-	private const int PLACES       = 1000;
-	private const int PLACE_SLICES = 64;
+	/** The slices from this number on are not of terms but of words with so many letters, for WordLists. They come out of the terms. */
+	private const int WORDS = 1000;
 
 	/** Not a slice, but how far reading and sorting have gone and where the alphabet is cut. */
 	private const int SORTED = 65533;
@@ -37,6 +36,11 @@ final class WpdbDraft implements Draft {
 	private const int CUTS   = 65535;
 
 	private ?Catalog $catalog = null;
+
+	/** Null until the first posts are saved. */
+	private ?CommonWords $common = null;
+
+	private readonly WordLists $words;
 
 	/** @var array<int|string, string> By term, since the last save. */
 	private array $postings = array();
@@ -51,7 +55,9 @@ final class WpdbDraft implements Draft {
 		private readonly Tables $tables,
 		private readonly IndexTransaction $transaction,
 		private readonly Stemmer $stemmer,
-	) {}
+	) {
+		$this->words = new WordLists( $db, $tables->words );
+	}
 
 	public function last_post(): int {
 		$saved  = (int) $this->db->value( 'SELECT MAX( post_id ) FROM %i', array( $this->tables->posts ) );
@@ -61,12 +67,15 @@ final class WpdbDraft implements Draft {
 	}
 
 	public function add( Entry $entry ): void {
-		$this->catalog ??= new Catalog( $this->db, $this->tables );
+		if ( $this->catalog === null ) {
+			$this->catalog = new Catalog( $this->db, $this->tables );
+			$this->common  = $this->words->common();
+		}
 
 		$packed       = PackedEntry::of( $entry, $this->catalog );
-		$row          = $packed->row();
+		$row          = $packed->row( $this->common ?? CommonWords::of( array() ) );
 		$this->rows[] = $row;
-		$this->size  += 631 + strlen( (string) $row[3] ) + strlen( (string) $row[4] ) + strlen( (string) $row[5] );
+		$this->size  += 631 + strlen( $row[3] ) + strlen( $row[4] );
 		$this->catalog->count( $packed->kind, $packed->lengths, 1 );
 
 		foreach ( $packed->postings as $term => $postings ) {
@@ -105,6 +114,13 @@ final class WpdbDraft implements Draft {
 				}
 
 				if ( $this->rows ) {
+					if ( $this->common === null ) {
+						$common     = $this->most_common();
+						$this->rows = array_map( fn ( array $row ) => PackedEntry::row_with( $common, $row, CommonWords::of( array() ) ), $this->rows );
+						$this->words->save_common( $common );
+						$this->common = $common;
+					}
+
 					PackedEntry::save( $this->rows, $this->db, $this->tables->posts );
 					$this->catalog->save();
 				}
@@ -140,10 +156,11 @@ final class WpdbDraft implements Draft {
 			function () use ( $slice ): void {
 				$contents = $this->db->column( 'SELECT content FROM %i WHERE slice = %d ORDER BY source, part', array( $this->tables->drafts, (int) $slice ) );
 
-				if ( (int) $slice < self::PLACES ) {
+				if ( (int) $slice < self::WORDS ) {
 					$this->finish_terms( (int) $slice, $contents );
 				} else {
-					$this->finish_places( $contents );
+					// They came from one slice of the alphabet after the other.
+					$this->words->add( (int) $slice - self::WORDS, explode( "\n", rtrim( implode( '', $contents ), "\n" ) ) );
 				}
 
 				$this->db->run(
@@ -179,12 +196,12 @@ final class WpdbDraft implements Draft {
 	private function cut( float $times ): array {
 		$sizes = array_map( fn ( string $postings ) => self::TERM + strlen( $postings ), $this->postings );
 		$total = array_sum( $sizes );
-		$slice = $total / min( self::PLACES - 1, max( 1, ceil( $total * $times / self::SLICE ) ) );
+		$slice = $total / min( self::WORDS - 1, max( 1, ceil( $total * $times / self::SLICE ) ) );
 		$cuts  = array();
 		$size  = 0;
 
 		foreach ( $sizes as $term => $of_term ) {
-			if ( $size >= $slice && count( $cuts ) < self::PLACES - 2 ) {
+			if ( $size >= $slice && count( $cuts ) < self::WORDS - 2 ) {
 				$cuts[] = (string) $term;
 				$size   = 0;
 			}
@@ -195,6 +212,27 @@ final class WpdbDraft implements Draft {
 		$this->write( array( array( self::CUTS, implode( ' ', $cuts ) ) ), 0 );
 
 		return $cuts;
+	}
+
+	/**
+	 * @return CommonWords Of the posts since the last save.
+	 */
+	private function most_common(): CommonWords {
+		$sizes = array_filter( array_map( strlen( ... ), $this->postings ), fn ( int $size ) => $size >= CommonWords::LEAST_POSTS * PackedEntry::BYTES );
+		arsort( $sizes );
+		$words = array();
+
+		foreach ( array_keys( $sizes ) as $term ) {
+			if ( self::count_posts( $this->postings[ $term ] ) >= CommonWords::LEAST_POSTS ) {
+				$words[] = (string) $term;
+
+				if ( count( $words ) === CommonWords::MOST ) {
+					break;
+				}
+			}
+		}
+
+		return CommonWords::of( $words );
 	}
 
 	/**
@@ -310,13 +348,13 @@ final class WpdbDraft implements Draft {
 
 		ksort( $postings, SORT_STRING );
 
-		$next_id  = 1 + (int) $this->db->value( 'SELECT COALESCE( MAX( id ), 0 ) FROM %i', array( $this->tables->terms ) );
+		$catalog  = new Catalog( $this->db, $this->tables );
 		$term_ids = array();
 
-		$terms = function () use ( $postings, &$next_id, &$term_ids ) {
+		$terms = function () use ( $postings, $catalog, &$term_ids ) {
 			foreach ( $postings as $term => $of_term ) {
 				$word              = (string) $term;
-				$id                = $next_id++;
+				$id                = $catalog->new_term();
 				$term_ids[ $word ] = $id;
 				$prefix            = mb_substr( $word, 0, 2 );
 
@@ -325,6 +363,7 @@ final class WpdbDraft implements Draft {
 		};
 
 		$this->db->insert( 'INSERT INTO %i (id, term, stem, prefix, posts)', array( $this->tables->terms ), '(%d,%s,%s,%s,%d)', $terms() );
+		$catalog->save();
 
 		$by_term_id = function () use ( $postings, $term_ids ) {
 			foreach ( $postings as $term => $of_term ) {
@@ -334,47 +373,17 @@ final class WpdbDraft implements Draft {
 
 		( new Blocks( $this->db, $this->tables->postings ) )->add( $by_term_id() );
 
-		// Range-partition places by high bits so finish_places() appends strictly monotonically to _nearby's PRIMARY KEY.
-		$places = function () use ( $term_ids ) {
-			foreach ( $term_ids as $word => $id ) {
-				$buckets = NearbyWords::places( $word );
+		$words = function () use ( $term_ids ) {
+			foreach ( array_keys( $term_ids ) as $word ) {
+				$length = WordLists::length( (string) $word );
 
-				if ( ! $buckets ) {
-					continue;
-				}
-
-				$packed = NearbyWords::encode( $id, $word );
-
-				foreach ( $buckets as $place ) {
-					yield array( self::PLACES + intdiv( $place * self::PLACE_SLICES, NearbyWords::PLACES ), pack( 'VV', $place, $packed ) );
+				if ( $length > 0 ) {
+					yield array( self::WORDS + $length, "$word\n" );
 				}
 			}
 		};
 
-		$this->write( $places(), $slice );
-	}
-
-	/**
-	 * Accumulates 4-byte encoded (term_id, length) records directly into flat binary strings per bucket. Every
-	 * (place, packed) pair emitted by finish_terms() is unique because NearbyWords::places() deduplicates buckets per term
-	 * and each term receives a distinct monotonic term_id.
-	 *
-	 * @param list<string> $contents
-	 */
-	private function finish_places( array $contents ): void {
-		$places = array();
-
-		foreach ( $contents as $i => $content ) {
-			for ( $at = 0, $end = strlen( $content ); $at + 8 <= $end; $at += 8 ) {
-				$place            = unpack( 'V', $content, $at )[1];
-				$places[ $place ] = ( $places[ $place ] ?? '' ) . substr( $content, $at + 4, 4 );
-			}
-
-			unset( $contents[ $i ] );
-		}
-
-		ksort( $places, SORT_NUMERIC );
-		( new NearbyWords( $this->db, $this->tables->nearby ) )->add( $places );
+		$this->write( $words(), $slice );
 	}
 
 	private static function count_posts( string $postings ): int {

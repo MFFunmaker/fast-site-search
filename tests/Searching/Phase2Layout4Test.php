@@ -5,7 +5,7 @@ use IkesFastSiteSearch\Indexing\Domain\Corpus;
 use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use IkesFastSiteSearch\Indexing\Infrastructure\NearbyWords;
+
 use IkesFastSiteSearch\Indexing\Infrastructure\PostingBlock;
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
@@ -75,18 +75,7 @@ it( 'notices that a packed block was cut off or changed anywhere', function ( ar
 	'another one everywhere' => array( array_merge( ...array_map( fn ( int $i ) => array( 300 * $i, 1000 + $i ), range( 1, 200 ) ) ) ),
 ) );
 
-it( 'packs 4-byte NearbyWords entries, builds deferred indexes once, and serves 2-char prefixes via prefix_posts', function () {
-	// Verify 26-bit term_id + 6-bit length encoding boundaries.
-	$packed_max = NearbyWords::encode( NearbyWords::MAX_TERM_ID, str_repeat( 'a', 64 ) );
-	expect( $packed_max >> 6 )->toBe( NearbyWords::MAX_TERM_ID )
-		->and( ( $packed_max & 63 ) + 1 )->toBe( 64 );
-
-	$packed_utf8 = NearbyWords::encode( 42, 'žluťoučký' );
-	expect( $packed_utf8 >> 6 )->toBe( 42 )
-		->and( ( $packed_utf8 & 63 ) + 1 )->toBe( 9 );
-
-	expect( fn () => NearbyWords::encode( NearbyWords::MAX_TERM_ID + 1, 'word' ) )->toThrow( RuntimeException::class );
-
+it( 'builds deferred indexes once, and serves 2-char prefixes via prefix_posts', function () {
 	// Full build with deferred secondary indexes.
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
@@ -144,11 +133,7 @@ it( 'packs 4-byte NearbyWords entries, builds deferred indexes once, and serves 
 		->and( $prefixed[0]->text )->toBe( 'covid' )
 		->and( $prefixed[1]->text )->toBe( 'coronavirus' );
 
-	// Typo lookup uses integer IDs from 4-byte packed nearby table.
-	$wpdb->reset_log();
-	$near = $reader->terms_near( 'cabnet', 1 );
-	expect( array_column( $near, 'text' ) )->toContain( 'cabinet' )
-		->and( implode( "\n", $wpdb->log ) )->toContain( 'WHERE id IN (' );
+	expect( array_column( $reader->terms_near( 'cabnet', 1 ), 'text' ) )->toBe( array( 'cabinet' ) );
 
 	$lock->release();
 } );

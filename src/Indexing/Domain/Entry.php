@@ -33,7 +33,7 @@ final readonly class Entry {
 	public static function of( Document $document, Tokenizer $tokenizer ): self {
 		$fields = array();
 		$left   = self::MOST_TERMS;
-		$hash   = hash_init( 'xxh128' );
+		$hash   = hash_init( 'xxh3' );
 		hash_update( $hash, $document->type . "\0" . $document->status . "\0" . ( $document->is_members_only ? '1' : '0' ) );
 
 		foreach ( $document->fields as $name => $value ) {

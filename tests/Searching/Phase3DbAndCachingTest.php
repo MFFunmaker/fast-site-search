@@ -7,7 +7,7 @@ use IkesFastSiteSearch\Indexing\Domain\Document;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
 use IkesFastSiteSearch\Indexing\Infrastructure\IndexTransaction;
-use IkesFastSiteSearch\Indexing\Infrastructure\NearbyWords;
+
 use IkesFastSiteSearch\Indexing\Infrastructure\Posting;
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
 use IkesFastSiteSearch\Indexing\Infrastructure\WpdbDraft;
@@ -41,7 +41,7 @@ function phase3_db(): array {
 	return array( $wpdb, $db );
 }
 
-it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE INTO statements', function () {
+it( 'replaces no row as a whole, and writes only the date of posts that have the same words', function () {
 	[ $wpdb, $db ] = phase3_db();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
@@ -63,50 +63,6 @@ it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE 
 
 	$draft->save( 80 );
 
-	// Sort only the term slices first so the place slices (1000..1063) are sitting in _drafts for inspection.
-	while ( true ) {
-		$min = $db->value( 'SELECT MIN( slice ) FROM %i WHERE slice < 1000', array( $tables->drafts ) );
-
-		if ( $min === null ) {
-			break;
-		}
-
-		$sorted = $db->value( 'SELECT content FROM %i WHERE slice = 65533', array( $tables->drafts ) );
-
-		if ( $sorted !== null && (int) $sorted >= (int) $min && $db->value( 'SELECT MIN( slice ) FROM %i WHERE slice > %d AND slice < 1000', array( $tables->drafts, (int) $sorted ) ) === null ) {
-			break;
-		}
-
-		$draft->sort_next();
-	}
-
-	$place_rows = $db->rows( 'SELECT slice, content FROM %i WHERE slice >= 1000 AND slice < 65533 ORDER BY slice', array( $tables->drafts ) );
-	expect( $place_rows )->not->toBeEmpty();
-
-	$prev_max_place = -1;
-	$by_slice       = array();
-
-	foreach ( $place_rows as $row ) {
-		$slice = (int) $row['slice'];
-		$ints  = unpack( 'V*', (string) $row['content'] );
-
-		for ( $i = 1, $end = count( $ints ); $i < $end; $i += 2 ) {
-			$by_slice[ $slice ][] = $ints[ $i ];
-		}
-	}
-
-	ksort( $by_slice, SORT_NUMERIC );
-
-	foreach ( $by_slice as $slice => $places ) {
-		$min_place = min( $places );
-		$max_place = max( $places );
-		expect( $min_place )->toBeGreaterThan( $prev_max_place );
-		$prev_max_place = $max_place;
-	}
-
-	// Finish sorting all place slices and verify zero REPLACE INTO statements anywhere in build or incremental updates.
-	$wpdb->reset_log();
-
 	while ( $draft->sort_next() ) {
 	}
 
@@ -123,8 +79,7 @@ it( 'range-partitions _nearby draft slices monotonically and eliminates REPLACE 
 	$case_upd = array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, 'SET modified = CASE post_id' ) );
 
 	expect( $replaces )->toBe( array() )
-		->and( $case_upd )->toHaveCount( 1 )
-		->and( NearbyWords::PLACES )->toBe( 1 << 18 );
+		->and( $case_upd )->toHaveCount( 1 );
 
 	// Lock::release() marks expired in place with UPDATE rather than DELETE and immediately re-acquires.
 	$wpdb->reset_log();

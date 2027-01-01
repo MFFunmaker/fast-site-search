@@ -554,8 +554,8 @@ it( 'gives nothing away either when there are too many such posts for one statem
 	$cookbook = a_post( 'Cookbook of doors', 'Pepper from Zanzibar.' );
 	while_members_only( array( $handbook ), fn () => hourly_check() );
 	$table = $wpdb->get_var( "SHOW TABLES LIKE '{$wpdb->prefix}ikes\\_fast\\_site\\_search\\_%\\_posts'" );
-	$rows  = array_map( fn ( int $id ) => "( $id, 1, '2020-01-01', '', '', '', 1 )", range( 1_000_000_001, 1_000_025_000 ) );
-	$wpdb->query( "INSERT INTO $table ( post_id, kind_id, modified, fingerprint, lengths, terms, members_only ) VALUES " . implode( ',', $rows ) );
+	$rows  = array_map( fn ( int $id ) => "( $id, 1, '2020-01-01', '', '', 1 )", range( 1_000_000_001, 1_000_025_000 ) );
+	$wpdb->query( "INSERT INTO $table ( post_id, kind_id, modified, fingerprint, entry, members_only ) VALUES " . implode( ',', $rows ) );
 
 	try {
 		with_filter(
