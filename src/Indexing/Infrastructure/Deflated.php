@@ -13,7 +13,7 @@ final readonly class Deflated {
 
 	public static function pack( string $content ): string {
 		// Nearly every server has zlib.
-		$deflated = function_exists( 'gzdeflate' ) ? gzdeflate( $content, 9 ) : false;
+		$deflated = function_exists( 'gzdeflate' ) ? gzdeflate( $content, 6 ) : false;
 		$stored   = $deflated !== false && strlen( $deflated ) < strlen( $content ) ? "1$deflated" : "0$content";
 
 		return $stored . pack( 'V', crc32( $stored ) );

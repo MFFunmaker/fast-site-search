@@ -322,7 +322,7 @@ it( 'reads again what it could not read before', function ( string $statement, ?
 	while_failing( $statement, fn () => expect( $read )->toThrow( DatabaseError::class ) );
 	expect( $read() )->toBe( $right );
 } )->with( array(
-	'which words there are'  => array( '/SELECT id, term, stem, posts/', null, '1-1200' ),
+	'which words there are'  => array( '/SELECT first, terms/', null, '1-1200' ),
 	'where they are'         => array( '/SELECT term_id, first_post, postings/', null, '1-1200' ),
 	'whether a few have one' => array( '/SELECT term_id, first_post, postings/', array( 3 => true, 1100 => true ), '1-500, 1001-1200' ),
 ) );

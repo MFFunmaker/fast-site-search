@@ -41,7 +41,7 @@ final readonly class WpdbStorage implements Storage {
 	}
 
 	public function create( Generation $generation ): void {
-		$this->tables( $generation )->create( defer_indexes: true );
+		$this->tables( $generation )->create();
 	}
 
 	public function has( Generation $generation ): bool {

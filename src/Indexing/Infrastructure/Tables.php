@@ -10,15 +10,15 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 final readonly class Tables {
 
 	/** Names this way to store an index. One that was stored in another way can't be read, and has to be made again. */
-	public const string LAYOUT = '10';
+	public const string LAYOUT = '11';
 
 	/** Every table of this plugin has this in its name, after the site's prefix. */
 	private const string PREFIX = 'ikes_fast_site_search_';
 
-	/** Every term, with its stem and in how many posts it is. */
+	/** Every term, in how many posts it is and, if these are few, in which ones. See TermPages. */
 	public string $terms;
 
-	/** Where each term occurs. See Blocks. */
+	/** Where the other terms occur. See Blocks. */
 	public string $postings;
 
 	/** The words that a misspelled one may have been meant to be. See WordLists. */
@@ -54,16 +54,13 @@ final readonly class Tables {
 		$this->drafts   = $this->name( 'drafts' );
 	}
 
-	public function create( bool $defer_indexes = false ): void {
+	public function create(): void {
 		// Up to 64 letters, as the bytes that they are in PHP. Some hosts connect with another character set, and letters that it
 		// doesn't know would need more room there.
-		$word       = 'VARBINARY(256) NOT NULL';
-		$post_id    = 'INT UNSIGNED NOT NULL';
-		$terms_keys = $defer_indexes
-			? 'PRIMARY KEY (term)'
-			: 'PRIMARY KEY (term), KEY stem (stem, posts, id), KEY prefix_posts (prefix, posts, term, id)';
-		$tables     = array(
-			$this->terms    => "id INT UNSIGNED NOT NULL, term $word, stem $word, prefix VARBINARY(8) NOT NULL, posts INT UNSIGNED NOT NULL, $terms_keys",
+		$word    = 'VARBINARY(256) NOT NULL';
+		$post_id = 'INT UNSIGNED NOT NULL';
+		$tables  = array(
+			$this->terms    => "first $word, terms MEDIUMBLOB NOT NULL, PRIMARY KEY (first)",
 			$this->postings => "term_id INT UNSIGNED NOT NULL, first_post $post_id, postings BLOB NOT NULL, PRIMARY KEY (term_id, first_post)",
 			$this->words    => "length TINYINT UNSIGNED NOT NULL, first $word, words BLOB NOT NULL, PRIMARY KEY (length, first)",
 			$this->posts    => "post_id $post_id, kind_id TINYINT UNSIGNED NOT NULL, modified DATETIME NOT NULL, fingerprint BINARY(8) NOT NULL, entry MEDIUMBLOB NOT NULL, members_only TINYINT UNSIGNED NOT NULL, PRIMARY KEY (post_id), KEY members_only (members_only)",
@@ -79,32 +76,6 @@ final readonly class Tables {
 		}
 	}
 
-	/**
-	 * Builds deferred secondary indexes on the terms table in one sequential merge-sort pass after bulk loading.
-	 * Safe to call repeatedly if a process resumes after crashing between DDL and saving index state.
-	 */
-	public function finish_indexes(): void {
-		$existing = array_flip(
-			array_map(
-				static fn ( array $row ) => (string) ( $row['Key_name'] ?? '' ),
-				$this->db->rows( 'SHOW INDEX FROM %i', array( $this->terms ) )
-			)
-		);
-
-		$missing = array();
-
-		if ( ! isset( $existing['stem'] ) ) {
-			$missing[] = 'ADD KEY stem (stem, posts, id)';
-		}
-
-		if ( ! isset( $existing['prefix_posts'] ) ) {
-			$missing[] = 'ADD KEY prefix_posts (prefix, posts, term, id)';
-		}
-
-		if ( $missing ) {
-			$this->db->run( 'ALTER TABLE %i ' . implode( ', ', $missing ), array( $this->terms ) );
-		}
-	}
 
 	/**
 	 * @return list<string> All table names of this generation.

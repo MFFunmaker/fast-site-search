@@ -122,7 +122,7 @@ it( 'fails when the database does', function () {
 	a_post( 'Oak cabinet' );
 	$error = null;
 
-	while_failing( '/(INSERT|REPLACE) INTO \S*_postings/', function () use ( &$error ) {
+	while_failing( '/INSERT INTO \S*_terms/', function () use ( &$error ) {
 		try {
 			command( 'rebuild' );
 		} catch ( RuntimeException $error ) {

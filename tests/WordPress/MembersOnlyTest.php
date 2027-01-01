@@ -383,7 +383,7 @@ it( 'follows in every index, also in one that is being made', function () {
 	// The new index has read all posts, and waits because too many of them failed.
 	$fail = fn ( array $fields, int $post_id ) => $post_id === $ids[1] ? throw new RuntimeException( 'A faulty plugin' ) : $fields;
 	with_filter( 'ikes_fast_site_search_taxonomies', fn () => array( 'category' ), fn () => with_filter( 'ikes_fast_site_search_fields', $fail, fn () => hourly_check() ) );
-	expect( stored_generations() )->toBe( 2 )->and( tables_with_word( 'zanzibar' ) )->toHaveCount( 4 );
+	expect( stored_generations() )->toBe( 2 )->and( tables_with_word( 'zanzibar' ) )->toHaveCount( 2 * count( array( 'terms', 'words', 'posts' ) ) );
 
 	while_members_only(
 		array( $ids[0] ),

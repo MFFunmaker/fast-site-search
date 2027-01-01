@@ -39,23 +39,6 @@ final class PostingReader {
 	) {}
 
 	/**
-	 * Takes all blocks of some terms from a statement that has read them together with the terms.
-	 *
-	 * @param array<int, array<int, string>> $blocks_by_term Raw posting blocks keyed by term_id => [first_post => blob].
-	 */
-	public function prime_many( array $blocks_by_term ): void {
-		foreach ( $blocks_by_term as $term_id => $blocks ) {
-			if ( ! $blocks || $this->has( $term_id, 0, PHP_INT_MAX ) ) {
-				continue;
-			}
-
-			ksort( $blocks, SORT_NUMERIC );
-			$this->blocks[ $term_id ] = $blocks;
-			$this->range[ $term_id ]  = array( 0, PHP_INT_MAX );
-		}
-	}
-
-	/**
 	 * @param array<int|string, array{int, int}> $terms The number of each, and how many posts it is in.
 	 * @param int                                $most
 	 *
@@ -334,7 +317,7 @@ final class PostingReader {
 	 *
 	 * @return array{int, array<int, int>, array<int, int>|null, array<int, int>}
 	 */
-	private static function cut( array $of_block, int $first, int $last ): array {
+	public static function cut( array $of_block, int $first, int $last ): array {
 		[ $post_id, $steps, $numbers, $codes ] = $of_block;
 		$before                                = $post_id;
 		$taken                                 = array();

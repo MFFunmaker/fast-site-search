@@ -202,7 +202,7 @@ final readonly class Blocks {
 	 *
 	 * @param non-empty-array<int, string> $posts The postings that some posts should have now.
 	 */
-	private static function merge( string $block, array $posts ): string {
+	public static function merge( string $block, array $posts ): string {
 		ksort( $posts );
 		$length = strlen( $block );
 

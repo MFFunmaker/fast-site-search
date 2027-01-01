@@ -204,12 +204,12 @@ it( 'combines metadata into one query, point-seeks sparse candidates, binary-sea
 	// 5. release() drops loaded blobs when retain_postings is false.
 	$reader->release();
 	$wpdb->reset_log();
-	$reader->load( array( 'rare' ) );
+	$reader->load( array( 'common' ) );
 	expect( $wpdb->log )->toHaveCount( 1 );
-	$reader->load( array( 'rare' ) );
+	$reader->load( array( 'common' ) );
 	expect( $wpdb->log )->toHaveCount( 1 );
 	$reader->release();
-	$reader->load( array( 'rare' ) );
+	$reader->load( array( 'common' ) );
 	expect( $wpdb->log )->toHaveCount( 2 );
 
 	$lock->release();

@@ -47,7 +47,7 @@ it( 'replaces no row as a whole, and writes only the date of posts that have the
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 31 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$draft     = new WpdbDraft( $db, $tables, new IndexTransaction( $db, $lock ), new EnglishStemmer() );
 	$tokenizer = analysis()->tokenizer;
@@ -96,7 +96,7 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 32 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$tokenizer = analysis()->tokenizer;
@@ -111,7 +111,7 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 			$content = 'commonword targetword short';
 		} else {
 			$title   = 'plain heading';
-			$content = $filler . 'commonword' . ( $i < 10 ? ' rareword' : '' );
+			$content = $filler . 'commonword' . ( $i < 100 ? ' rareword' : '' );
 		}
 
 		$draft->add( Entry::of( new Document( $id, 'post', 'publish', '2025-01-01 00:00:00', array( 'title' => $title, 'content' => $content ) ), $tokenizer ) );
@@ -121,16 +121,14 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 	while ( $draft->sort_next() ) {
 	}
 
-	// 1. 2-char prefix lookup selects only id, term, posts (100% covering on prefix_posts) and never selects stem.
+	// 1. One statement finds the words that begin with two letters.
 	$reader = new WpdbIndexReader( $db, $tables, $bp, retain_postings: false );
 	$wpdb->reset_log();
 	$prefixed = $reader->terms_starting_with( 'co', 10 );
 
-	expect( $prefixed[0]->text )->toBe( 'commonword' )
-		->and( $wpdb->log[0] )->toContain( 'SELECT id, term, posts FROM' )
-		->and( $wpdb->log[0] )->not->toContain( 'stem' );
+	expect( $prefixed[0]->text )->toBe( 'commonword' )->and( $wpdb->log )->toHaveCount( 1 );
 
-	// 2. Single-block term (rareword, posts = 10 <= 500) skips 16-way LIMIT 1 point-seek duplication!
+	// 2. Single-block term (rareword, posts = 100 <= 500) skips 16-way LIMIT 1 point-seek duplication!
 	$reader->terms_with_stems( array( 'rareword' ) );
 	$wpdb->reset_log();
 	$only_ten = array_fill_keys( range( 100, 235, 15 ), true );
@@ -282,13 +280,13 @@ it( 'computes deterministic Engine::signature() and a Catalog::save() that write
 		->and( $field_writes[0] )->not->toContain( "'content'" );
 } );
 
-it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-block terms completely, and does not cut a small site into parts', function () {
+it( 'looks up all words of a search with one statement, reads no more for words with few posts, and does not cut a small site into parts', function () {
 	[ $wpdb, $db ] = phase3_db();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 34 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$analysis  = analysis();
@@ -311,7 +309,7 @@ it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-blo
 	while ( $draft->sort_next() ) {
 	}
 
-	// 1. Batched _terms prefetch: "tent", "TENT-042", and "co" each issue ONLY ONE _terms query via UNION ALL!
+
 	foreach ( array( 'tent', 'TENT-042', 'co' ) as $query_text ) {
 		$reader      = new WpdbIndexReader( $db, $tables, $bp );
 		$interpreter = new Interpreter( new IndexDictionary( $reader ), $analysis->stemmer, new Spelling() );
@@ -321,9 +319,7 @@ it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-blo
 		$clauses = $interpreter->read( $phrase, Synonyms::none() );
 
 		$term_queries = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, $tables->terms ) ) );
-		expect( $clauses )->not->toBeEmpty()
-			->and( $term_queries )->toHaveCount( 1 )
-			->and( $term_queries[0] )->toContain( 'UNION ALL' );
+		expect( $clauses )->not->toBeEmpty()->and( $term_queries )->toHaveCount( 1 );
 
 		// Repeat lookups for the same stems/beginnings must hit in-memory cache with 0 SQL.
 		$wpdb->reset_log();
@@ -331,26 +327,18 @@ it( 'batches stem and prefix _terms lookups into one UNION ALL, loads single-blo
 		expect( $wpdb->log )->toBe( array() );
 	}
 
-	// 2. Single-block term loaded with > 16 candidate post IDs must fetch completely (no first_post <=, and 0 SQL on subsequent full load).
+	// All posts of this word came with it.
 	$reader = new WpdbIndexReader( $db, $tables, $bp );
-	$reader->terms_with_stems( array( 'waterproof' ) );
-	$only_20 = array_fill_keys( range( 1, 20 ), true );
-
+	$reader->terms_with_stems( array( 'sleep' ) );
 	$wpdb->reset_log();
-	$reader->load( array( 'waterproof' ), $only_20 );
-	expect( $wpdb->log )->toHaveCount( 1 )
-		->and( $wpdb->log[0] )->not->toContain( 'first_post <=' );
-
-	$wpdb->reset_log();
-	$reader->load( array( 'waterproof' ) );
-	expect( $wpdb->log )->toBe( array() );
-
-	// 3. Nothing has to be read to know that.
-	$wpdb->reset_log();
-	expect( $reader->parts( array( 'waterproof' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) )
+	expect( array_unique( array_column( occurrences_in( $reader->occurrences( array( 'sleeping' ) ) ), 0 ) ) )->toHaveCount( 39 )
 		->and( $wpdb->log )->toBe( array() );
 
-	// 4. Direct bitfield occurrence() decoding matches Posting::from() bit-for-bit.
+	$wpdb->reset_log();
+	expect( $reader->parts( array( 'waterproof', 'sleeping' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) )
+		->and( $wpdb->log )->toBe( array() );
+
+	// Direct bitfield occurrence() decoding matches Posting::from() bit-for-bit.
 	$code = Posting::code( 3, 7, 12, 85 );
 	$occ  = $reader->occurrence( $code );
 	$post = Posting::from( $code );

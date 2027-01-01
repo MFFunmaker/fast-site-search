@@ -76,7 +76,7 @@ it( 'finds a post also when PHP ends right after it was indexed', function () {
 	expect( found( 'walnut' ) )->toBe( array() );
 
 	// Nothing after the end of the transaction is done.
-	$code = '$has_index = false; add_filter( "query", function ( $sql ) use ( &$has_index ) { static $is_over = false; if ( $is_over ) { posix_kill( getmypid(), 9 ); } $has_index = $has_index || str_contains( $sql, "_postings" ); $is_over = $has_index && str_starts_with( $sql, "COMMIT" ); return $sql; } );'
+	$code = '$has_index = false; add_filter( "query", function ( $sql ) use ( &$has_index ) { static $is_over = false; if ( $is_over ) { posix_kill( getmypid(), 9 ); } $has_index = $has_index || str_contains( $sql, "_terms" ); $is_over = $has_index && str_starts_with( $sql, "COMMIT" ); return $sql; } );'
 		. 'echo wp_insert_post( array( "post_title" => "Walnut bench", "post_type" => "page", "post_status" => "publish" ) ), " "; do_action( "shutdown" ); echo "still here";';
 	$said = without_object_cache( $code );
 	expect( $said )->not->toContain( 'still here' )
@@ -92,10 +92,15 @@ it( 'keeps nothing right after a change when a copy of the database may be behin
 	};
 	$GLOBALS['wpdb']->set_prefix( $wpdb->prefix );
 	$was  = wp_using_ext_object_cache( true );
-	$read = fn () => count( own_statements( fn () => expect( found( 'bench' ) )->toBe( array( $id ) ) ) );
+	$read = function () use ( $id ) {
+		new_request();
+
+		// How often the word is looked up.
+		return count( preg_grep( '/SELECT first, terms/', own_statements( fn () => expect( found( 'bench' ) )->toBe( array( $id ) ) ) ) );
+	};
 
 	try {
-		expect( $read() )->toBeGreaterThan( 1 )->and( $read() )->toBeGreaterThan( 1 );
+		expect( $read() )->toBe( 1 )->and( $read() )->toBe( 1 );
 
 		// Eleven seconds later.
 		foreach ( array( 'posts', 'terms', Cache::GROUP ) as $group ) {
@@ -103,7 +108,7 @@ it( 'keeps nothing right after a change when a copy of the database may be behin
 		}
 
 		wp_cache_set( 'followed', wp_cache_get( 'last_changed', 'posts' ), Cache::GROUP );
-		expect( $read() )->toBeGreaterThan( 1 )->and( $read() )->toBe( 1 );
+		expect( $read() )->toBe( 1 )->and( $read() )->toBe( 0 );
 	} finally {
 		$GLOBALS['wpdb'] = $wpdb;
 		wp_using_ext_object_cache( (bool) $was );

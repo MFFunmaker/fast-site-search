@@ -27,8 +27,16 @@ final class WpdbDraft implements Draft {
 	/** Bytes in one row. As hexadecimal digits they still fit in a statement that every server accepts. */
 	private const int ROW = 100_000;
 
-	/** The slices from this number on are not of terms but of words with so many letters, for WordLists. They come out of the terms. */
-	private const int WORDS = 1000;
+	/**
+	 * Terms are in the slices from this number on, and these are sorted from the last one to the first. So when a stem comes before
+	 * its other forms, as nearly all do, these are known when its slice is sorted. They wait in the slice with its number and FORMS.
+	 * The slices before the terms are of words with so many letters, for WordLists. They come out of the terms too.
+	 */
+	private const int TERMS = 100;
+	private const int FORMS = 2000;
+
+	/** So many slices there are of terms at most. */
+	private const int MOST_SLICES = 1000;
 
 	/** Not a slice, but how far reading and sorting have gone and where the alphabet is cut. */
 	private const int SORTED = 65533;
@@ -141,26 +149,23 @@ final class WpdbDraft implements Draft {
 
 	public function sort_next(): bool {
 		$last  = $this->db->value( 'SELECT content FROM %i WHERE slice = %d', array( $this->tables->drafts, self::SORTED ) );
-		$slice = $last === null
-			? $this->db->value( 'SELECT MIN( slice ) FROM %i WHERE slice < %d', array( $this->tables->drafts, self::SORTED ) )
-			: $this->db->value( 'SELECT MIN( slice ) FROM %i WHERE slice > %d AND slice < %d', array( $this->tables->drafts, (int) $last, self::SORTED ) );
+		$slice = $this->db->value( 'SELECT MAX( slice ) FROM %i WHERE slice < %d', array( $this->tables->drafts, $last ?? self::FORMS ) );
 
 		if ( $slice === null ) {
 			$this->db->run( 'TRUNCATE TABLE %i', array( $this->tables->drafts ) );
-			$this->tables->finish_indexes();
 
 			return false;
 		}
 
 		( $this->transaction )(
 			function () use ( $slice ): void {
-				$contents = $this->db->column( 'SELECT content FROM %i WHERE slice = %d ORDER BY source, part', array( $this->tables->drafts, (int) $slice ) );
+				$contents = $this->contents( (int) $slice );
 
-				if ( (int) $slice < self::WORDS ) {
+				if ( (int) $slice >= self::TERMS ) {
 					$this->finish_terms( (int) $slice, $contents );
 				} else {
-					// They came from one slice of the alphabet after the other.
-					$this->words->add( (int) $slice - self::WORDS, explode( "\n", rtrim( implode( '', $contents ), "\n" ) ) );
+					// Their sources are the slices of the alphabet, so they are in its order.
+					$this->words->add( (int) $slice, explode( "\n", rtrim( implode( '', $contents ), "\n" ) ) );
 				}
 
 				$this->db->run(
@@ -171,6 +176,13 @@ final class WpdbDraft implements Draft {
 		);
 
 		return true;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private function contents( int $slice ): array {
+		return $this->db->column( 'SELECT content FROM %i WHERE slice = %d ORDER BY source, part', array( $this->tables->drafts, $slice ) );
 	}
 
 	/**
@@ -196,12 +208,12 @@ final class WpdbDraft implements Draft {
 	private function cut( float $times ): array {
 		$sizes = array_map( fn ( string $postings ) => self::TERM + strlen( $postings ), $this->postings );
 		$total = array_sum( $sizes );
-		$slice = $total / min( self::WORDS - 1, max( 1, ceil( $total * $times / self::SLICE ) ) );
+		$slice = $total / min( self::MOST_SLICES - 1, max( 1, ceil( $total * $times / self::SLICE ) ) );
 		$cuts  = array();
 		$size  = 0;
 
 		foreach ( $sizes as $term => $of_term ) {
-			if ( $size >= $slice && count( $cuts ) < self::WORDS - 2 ) {
+			if ( $size >= $slice && count( $cuts ) < self::MOST_SLICES - 2 ) {
 				$cuts[] = (string) $term;
 				$size   = 0;
 			}
@@ -250,7 +262,7 @@ final class WpdbDraft implements Draft {
 			}
 
 			foreach ( str_split( $of_term, self::ROW - self::ROW % PackedEntry::BYTES ) as $some ) {
-				yield array( $slice, pack( 'vV', strlen( (string) $term ), strlen( $some ) ) . $term . $some );
+				yield array( self::TERMS + $slice, pack( 'vV', strlen( (string) $term ), strlen( $some ) ) . $term . $some );
 			}
 		}
 	}
@@ -346,44 +358,96 @@ final class WpdbDraft implements Draft {
 			unset( $contents[ $i ] );
 		}
 
-		ksort( $postings, SORT_STRING );
+		$cuts   = $this->cuts() ?? array();
+		$lowest = $cuts[ $slice - self::TERMS - 1 ] ?? '';
+		$end    = $cuts[ $slice - self::TERMS ] ?? null;
+		$forms  = array();
+		$before = array();
+		$after  = array();
 
-		$catalog  = new Catalog( $this->db, $this->tables );
-		$term_ids = array();
-
-		$terms = function () use ( $postings, $catalog, &$term_ids ) {
-			foreach ( $postings as $term => $of_term ) {
-				$word              = (string) $term;
-				$id                = $catalog->new_term();
-				$term_ids[ $word ] = $id;
-				$prefix            = mb_substr( $word, 0, 2 );
-
-				yield array( $id, $word, $this->stemmer->stem( $word ), $prefix, self::count_posts( $of_term ) );
+		foreach ( $this->contents( self::FORMS + $slice ) as $content ) {
+			foreach ( explode( "\n", rtrim( $content, "\n" ) ) as $line ) {
+				[ $stem, $form ]  = explode( ' ', $line, 2 );
+				$forms[ $stem ][] = $form;
 			}
-		};
+		}
 
-		$this->db->insert( 'INSERT INTO %i (id, term, stem, prefix, posts)', array( $this->tables->terms ), '(%d,%s,%s,%s,%d)', $terms() );
+		foreach ( array_keys( $postings ) as $term ) {
+			$stem = $this->stemmer->stem( (string) $term );
+			$form = StoredTerm::form( (string) $term, $stem );
+
+			if ( strcmp( $stem, $lowest ) < 0 ) {
+				$before[] = array( self::FORMS + self::TERMS + self::slice_of( $stem, $cuts ), "$stem $form\n" );
+			} elseif ( $end !== null && strcmp( $stem, $end ) >= 0 ) {
+				$after[ $stem ][] = $form;
+			} else {
+				$forms[ $stem ][] = $form;
+			}
+		}
+
+		$this->write( $before, $slice );
+
+		$all     = $postings + array_fill_keys( array_keys( $forms ), '' );
+		$catalog = new Catalog( $this->db, $this->tables );
+		$blocks  = array();
+		ksort( $all, SORT_STRING );
+
+		foreach ( $all as $term => $of_term ) {
+			$posts = $of_term === '' ? 0 : self::count_posts( $of_term );
+			$id    = 0;
+
+			if ( strlen( $of_term ) > TermPage::FEW * PackedEntry::BYTES ) {
+				$id            = $catalog->new_term();
+				$blocks[ $id ] = $of_term;
+				$of_term       = '';
+			}
+
+			$all[ $term ] = new StoredTerm( $posts, $id, $of_term, $forms[ $term ] ?? array() );
+		}
+
+		$pages = new TermPages( $this->db, $this->tables->terms );
+		$pages->add( $all );
+		( new Blocks( $this->db, $this->tables->postings ) )->add( $blocks );
 		$catalog->save();
 
-		$by_term_id = function () use ( $postings, $term_ids ) {
-			foreach ( $postings as $term => $of_term ) {
-				yield $term_ids[ (string) $term ] => $of_term;
-			}
-		};
+		if ( $after ) {
+			$pages->change( array_map( strval( ... ), array_keys( $after ) ), fn ( string $stem, StoredTerm $stored ) => $stored->with_forms( array( ...$stored->forms, ...$after[ $stem ] ) ) );
+		}
 
-		( new Blocks( $this->db, $this->tables->postings ) )->add( $by_term_id() );
-
-		$words = function () use ( $term_ids ) {
-			foreach ( array_keys( $term_ids ) as $word ) {
-				$length = WordLists::length( (string) $word );
+		$words = function () use ( $postings ) {
+			foreach ( array_keys( $postings ) as $term ) {
+				$length = WordLists::length( (string) $term );
 
 				if ( $length > 0 ) {
-					yield array( self::WORDS + $length, "$word\n" );
+					yield array( $length, "$term\n" );
 				}
 			}
 		};
 
+		ksort( $postings, SORT_STRING );
 		$this->write( $words(), $slice );
+	}
+
+	/**
+	 * @param list<string> $cuts
+	 *
+	 * @return int The slice that a term belongs in, from 0.
+	 */
+	private static function slice_of( string $term, array $cuts ): int {
+		$low  = 0;
+		$high = count( $cuts );
+
+		while ( $low < $high ) {
+			$middle = ( $low + $high ) >> 1;
+
+			if ( strcmp( $cuts[ $middle ], $term ) <= 0 ) {
+				$low = $middle + 1;
+			} else {
+				$high = $middle;
+			}
+		}
+
+		return $low;
 	}
 
 	private static function count_posts( string $postings ): int {

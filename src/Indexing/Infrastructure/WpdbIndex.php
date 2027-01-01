@@ -9,7 +9,6 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final readonly class WpdbIndex implements Index {
 
-
 	public function __construct(
 		private Database $db,
 		private Tables $tables,
@@ -109,7 +108,10 @@ final readonly class WpdbIndex implements Index {
 			return;
 		}
 
-		$this->sync_terms_and_blocks( $postings, $counts, $catalog, $words );
+		if ( $postings ) {
+			$this->write( $postings, $counts, $catalog, $words );
+		}
+
 		PackedEntry::save( $rows, $this->db, $this->tables->posts );
 
 		if ( $gone ) {
@@ -174,83 +176,91 @@ final readonly class WpdbIndex implements Index {
 	/**
 	 * Writes the terms of the changed posts, where they occur, and the words that a misspelled one may mean.
 	 *
-	 * @param array<int|string, array<int, string>> $postings By term and post.
-	 * @param array<int|string, int>                $counts   Net change in post count by term.
+	 * @param non-empty-array<int|string, array<int, string>> $postings By term and post: those that the post should have now, or an
+	 *     empty string.
+	 * @param array<int|string, int>                          $counts   By term: in how many more posts it is.
 	 */
-	private function sync_terms_and_blocks( array $postings, array $counts, Catalog $catalog, WordLists $words ): void {
-		if ( ! $postings && ! $counts ) {
-			return;
-		}
+	private function write( array $postings, array $counts, Catalog $catalog, WordLists $words ): void {
+		$pages      = new TermPages( $this->db, $this->tables->terms );
+		$blocks     = new Blocks( $this->db, $this->tables->postings );
+		$new        = array();
+		$gone       = array();
+		$in_blocks  = array();
+		$new_blocks = array();
 
-		$all_terms = array_map( strval( ... ), array_keys( $postings + $counts ) );
-		$new       = array();
-		$gone      = array();
-		$by_id     = array();
+		$pages->change(
+			array_map( strval( ... ), array_keys( $postings ) ),
+			function ( string $term, StoredTerm $before ) use ( $postings, $counts, $catalog, &$new, &$gone, &$in_blocks, &$new_blocks ): StoredTerm {
+				$posts = $before->posts + ( $counts[ $term ] ?? 0 );
 
-		foreach ( Database::portions( $all_terms ) as $terms ) {
-			$before = array_column(
-				$this->db->rows( 'SELECT id, term, posts FROM %i WHERE term IN (' . Database::marks( $terms, '%s' ) . ')', array( $this->tables->terms, ...$terms ) ),
-				null,
-				'term'
-			);
-			$rows   = array();
-			$unused = array();
-
-			foreach ( $terms as $term ) {
-				$delta     = $counts[ $term ] ?? 0;
-				$had       = isset( $before[ $term ] );
-				$old_posts = $had ? (int) $before[ $term ]['posts'] : 0;
-				$posts     = $old_posts + $delta;
+				if ( $before->id ) {
+					$in_blocks[ $before->id ] = $postings[ $term ];
+				}
 
 				if ( $posts <= 0 ) {
-					if ( $had ) {
-						$unused[] = $term;
-						$gone[]   = $term;
-
-						if ( isset( $postings[ $term ] ) ) {
-							$by_id[ (int) $before[ $term ]['id'] ] = $postings[ $term ];
-						}
+					if ( $before->posts > 0 ) {
+						$gone[] = $term;
 					}
 
-					continue;
+					return new StoredTerm( forms: $before->forms );
 				}
 
-				if ( $had ) {
-					$id = (int) $before[ $term ]['id'];
-
-					if ( $delta !== 0 ) {
-						$rows[] = array( $id, $term, '', '', $posts );
-					}
-				} else {
-					$id     = $catalog->new_term();
-					$new[]  = $term;
-					$rows[] = array( $id, $term, $this->stemmer->stem( $term ), mb_substr( $term, 0, 2 ), $posts );
+				if ( $before->posts === 0 ) {
+					$new[] = $term;
 				}
 
-				if ( isset( $postings[ $term ] ) ) {
-					$by_id[ $id ] = $postings[ $term ];
+				if ( $before->id ) {
+					return $posts === $before->posts ? $before : new StoredTerm( $posts, $before->id, '', $before->forms );
 				}
+
+				$after = Blocks::merge( $before->postings, $postings[ $term ] );
+
+				if ( strlen( $after ) > TermPage::FEW * PackedEntry::BYTES ) {
+					$id                = $catalog->new_term();
+					$new_blocks[ $id ] = $after;
+					$after             = '';
+				}
+
+				return new StoredTerm( $posts, $id ?? 0, $after, $before->forms );
 			}
+		);
 
-			if ( $rows ) {
-				$this->db->insert(
-					'INSERT INTO %i (id, term, stem, prefix, posts)',
-					array( $this->tables->terms ),
-					'(%d,%s,%s,%s,%d)',
-					$rows,
-					'ON DUPLICATE KEY UPDATE posts = VALUES( posts )'
-				);
-			}
+		if ( $in_blocks ) {
+			$blocks->change( $in_blocks );
+		}
 
-			if ( $unused ) {
-				$this->db->run( 'DELETE FROM %i WHERE term IN (' . Database::marks( $unused, '%s' ) . ')', array( $this->tables->terms, ...$unused ) );
+		if ( $new_blocks ) {
+			$blocks->add( $new_blocks );
+		}
+
+		if ( $new || $gone ) {
+			$this->change_forms( $pages, $new, $gone );
+			$words->change( $new, $gone );
+		}
+	}
+
+	/**
+	 * @param list<string> $added   Terms that had no posts before.
+	 * @param list<string> $removed Terms that have none any more.
+	 */
+	private function change_forms( TermPages $pages, array $added, array $removed ): void {
+		$forms = array();
+
+		foreach ( array( array( $added, true ), array( $removed, false ) ) as [ $terms, $is_there ] ) {
+			foreach ( $terms as $term ) {
+				$stem = $this->stemmer->stem( $term );
+
+				$forms[ $stem ][ StoredTerm::form( $term, $stem ) ] = $is_there;
 			}
 		}
 
-		if ( $by_id ) {
-			( new Blocks( $this->db, $this->tables->postings ) )->change( $by_id );
-		}
+		$pages->change(
+			array_map( strval( ... ), array_keys( $forms ) ),
+			function ( string $stem, StoredTerm $before ) use ( $forms ): StoredTerm {
+				$after = array_diff( $before->forms, array_map( strval( ... ), array_keys( $forms[ $stem ] ) ) );
 
-		$words->change( $new, $gone );
+				return $before->with_forms( array( ...$after, ...array_map( strval( ... ), array_keys( array_filter( $forms[ $stem ] ) ) ) ) );
+			}
+		);
 	}
 }

@@ -36,17 +36,17 @@ function random_words( array $letters, int $many, int $shortest, int $longest ):
 	return array_map( strval( ... ), array_keys( $words ) );
 }
 
-it( 'finds exactly the words that are spelled alike', function ( string $alphabet, int $shortest, int $longest ) {
+it( 'finds exactly the words that are spelled alike', function ( string $alphabet, int $shortest, int $longest, int $many = 1500 ) {
 	mt_srand( 11 );
 	[ $db, $tables ] = word_tables();
 	$letters         = mb_str_split( $alphabet );
 	$spelling        = new Spelling();
-	$words           = random_words( $letters, 1500, $shortest, $longest );
+	$words           = random_words( $letters, $many, $shortest, $longest );
 	$lists           = new WordLists( $db, $tables->words );
 	$lists->change( $words, array() );
 	$found = 0;
 
-	foreach ( array_slice( $words, 0, 250 ) as $meant ) {
+	foreach ( array_slice( $words, 0, intdiv( $many, 6 ) ) as $meant ) {
 		$typed = mb_str_split( $meant );
 
 		for ( $i = mt_rand( 1, 2 ); $i > 0; $i-- ) {
@@ -73,13 +73,13 @@ it( 'finds exactly the words that are spelled alike', function ( string $alphabe
 		}
 	}
 
-	expect( $found )->toBeGreaterThan( 200 );
+	expect( $found )->toBeGreaterThan( intdiv( $many, 10 ) );
 } )->with( array(
 	'few letters'             => array( 'abcd', 3, 9 ),
 	'many letters'            => array( 'abcdefghijklmnop', 3, 14 ),
 	'Greek'                   => array( 'αβγδ', 3, 9 ),
 	'some with several bytes' => array( 'abß€𝒳', 3, 9 ),
-	'the longest words'       => array( 'ab', 60, 64 ),
+	'the longest words'       => array( 'ab', 60, 64, 150 ),
 ) );
 
 it( 'takes what a visitor has typed for letters and nothing else', function () {

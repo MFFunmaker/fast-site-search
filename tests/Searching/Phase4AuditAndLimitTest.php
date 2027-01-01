@@ -104,11 +104,10 @@ it( 'validates PostingBlock structure strictly and avoids range() allocation on 
 	$with_crc = static fn ( string $raw ): string => $raw . pack( 'V', crc32( $raw ) );
 
 	$bad_blocks = array(
-		'invalid step width 3'          => $with_crc( pack( 'CVVC', 3, 1, 99, 0 ) ),
-		'numbered zero palette count'   => $with_crc( pack( 'CVC', 17, 1, 0 ) ),
-		'numbered out-of-range palette' => $with_crc( pack( 'CVCVCC', 17, 1, 1, 99, 0, 2 ) ),
-		'unnumbered misaligned payload' => $with_crc( pack( 'CVV', 1, 1, 99 ) ),
-		'numbered misaligned payload'   => $with_crc( pack( 'CVCVC', 17, 1, 1, 99, 0 ) ),
+		'a step has no size'        => $with_crc( pack( 'VVV', 8, 1, 99 ) ),
+		'half a code is missing'    => $with_crc( pack( 'VCCVv', 1, 1, 1, 99, 99 ) ),
+		'no posts after the codes'  => $with_crc( pack( 'VCVC', 1 | 8, 1, 99 << 8, 7 ) ),
+		'a number is missing'       => $with_crc( pack( 'VCVCCCC', 1 | 8, 1, 99 << 8, 7, 1, 1, 1 ) ),
 	);
 
 	foreach ( $bad_blocks as $label => $bad ) {
@@ -238,7 +237,6 @@ it( 'reads and writes only the words that are new in a post or gone from it', fu
 	$body_v1      = implode( ' ', $stable_words ) . ' oldtypo';
 	$body_v2      = implode( ' ', $stable_words ) . ' fixedword';
 
-
 	$index->apply(
 		array( 10 => 1 ),
 		array( Entry::of( new Document( 10, 'post', 'publish', '2025-01-01 00:00:00', array( 'content' => $body_v1 ) ), $tokenizer ) )
@@ -255,22 +253,21 @@ it( 'reads and writes only the words that are new in a post or gone from it', fu
 		array( Entry::of( new Document( 10, 'post', 'publish', '2025-01-02 00:00:00', array( 'content' => $body_v2 ) ), $tokenizer ) )
 	);
 
-	$term_lookups = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_starts_with( $sql, 'SELECT' ) && str_contains( $sql, "FROM `{$tables->terms}` WHERE term IN (" ) ) );
-	expect( $term_lookups )->toHaveCount( 1 )
-		->and( $term_lookups[0] )->toContain( "'oldtypo'" )
-		->and( $term_lookups[0] )->toContain( "'fixedword'" )
-		->and( $term_lookups[0] )->not->toContain( 'stableword1' );
+	// Once for where they are, and once for the words that have the same stem.
+	$term_lookups = array_values( array_filter( $wpdb->log, fn ( string $sql ) => str_contains( $sql, "MAX( first ) AS first FROM `{$tables->terms}`" ) ) );
+	expect( $term_lookups )->toHaveCount( 2 )
+		->each->toContain( "'oldtypo'", "'fixedword'" )->not->toContain( 'stableword1' );
 
 	$lock->release();
 } );
 
-it( 'fuses _terms and _postings in WpdbIndexReader::prefetch_terms() so subsequent load() executes zero SQL', function () {
+it( 'reads the posts of words that are in few together with these words', function () {
 	[ $wpdb, $db ] = phase4_db();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
 	$tables = new Tables( $db, 'wp_', 42 );
-	$tables->create( defer_indexes: true );
+	$tables->create();
 
 	$bp        = new Blueprint( Tables::LAYOUT, 'en_US', 'test', new Corpus( array( 'post' ), array( 'publish' ), array(), array() ) );
 	$tokenizer = analysis()->tokenizer;
@@ -287,10 +284,7 @@ it( 'fuses _terms and _postings in WpdbIndexReader::prefetch_terms() so subseque
 	$wpdb->reset_log();
 	$reader->prefetch_terms( array( 'ultralight', 'titanium' ), array( 'stov' ), 50 );
 
-	expect( $wpdb->log )->toHaveCount( 1 )
-		->and( $wpdb->log[0] )->toContain( 'LEFT JOIN' );
-
-	// Every matched term has posts <= 500 and is already primed: parts(), load(), and occurrences() execute 0 SQL!
+	expect( $wpdb->log )->toHaveCount( 1 );
 	$wpdb->reset_log();
 	expect( $reader->parts( array( 'ultralight', 'titanium', 'stove' ), 500 ) )->toBe( array( array( 0, PHP_INT_MAX ) ) );
 	$reader->load( array( 'ultralight', 'titanium', 'stove' ) );
