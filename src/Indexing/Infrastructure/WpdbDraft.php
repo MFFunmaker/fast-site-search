@@ -6,7 +6,6 @@ use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 use IkesFastSiteSearch\Indexing\Domain\Draft;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Language\Domain\Stemmer;
-use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
@@ -133,8 +132,6 @@ final class WpdbDraft implements Draft {
 		if ( $slice === null ) {
 			$this->db->run( 'TRUNCATE TABLE %i', array( $this->tables->drafts ) );
 			$this->tables->finish_indexes();
-			( new Catalog( $this->db, $this->tables ) )->save_snapshot();
-			Cache::bump_index();
 
 			return false;
 		}

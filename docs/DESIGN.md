@@ -56,7 +56,7 @@ Each time is for a whole `WP_Query` of ten results without any cache, on the 171
 The last row is the slowest search found. None of these took more than 20 MB of memory, or more than 1 MB on a site with 3,633
 posts.
 
-An index of them takes about 38 seconds and 260 MB. For 3,633 posts it is 2 seconds.
+An index of them takes about 38 seconds and 284 MB. For 3,633 posts it is 2 seconds.
 
 ## Bounded contexts
 
@@ -365,8 +365,19 @@ and reading many of its rows is by far the slowest part of a search. The time fo
   comments start anew then too, because WordPress says that the terms have changed whenever anybody saves a post or comments on
   one. A change that is made while this plugin isn't loaded, as with `wp --skip-plugins`, ends all that was kept: WordPress marks
   every change of a post, and this is a mark that the plugin hasn't seen. The posts of a kept page are checked against the query
-  each time, like those of a new one. On most sites this cache lasts only for one page. With Redis or Memcached it lasts longer,
-  and what searches read most often from the index is kept there too.
+  each time, like those of a new one. On most sites this cache lasts only for one page. With Redis or Memcached it lasts longer.
+- **Nobody has to tell an object cache that the index has changed.** A process may not reach it: PHP on the command line often has
+  no extension for Redis, some cache plugins do nothing in the admin, and PHP can end right after it has saved something. So each
+  index has a random number in the database, in the table with the fields, that is another one after every change and is written
+  in the same transaction. A search reads it first, together with the fields and the kinds of posts, and a kept page counts only
+  with the same number. The state of the index itself is an option, and WordPress may have an old one in its cache. A search that
+  meets an index that is gone asks the database, and so does everybody who writes to the index.
+- **Words and postings are not kept in an object cache.** With Redis, a search was not quicker when they were there (2.8 ms and 2.6
+  for a rare word, 4.0 and 4.2 for a usual one), and the first search for a word took twice as long, because it had to put them
+  there. InnoDB has them in memory as well.
+- **Visitors can't fill an object cache.** They can ask for any year, author or category, and the list of all posts of one of
+  these can be large. So there are 16 places for such lists, each with one bit for every post, and a new one takes the place of an
+  old one.
   A search with conditions on other tables, such as the prices of a shop, or in an order that comes from one, is not kept,
   because nobody says when these change. `ikes_fast_site_search_cache_query` has the last word.
 

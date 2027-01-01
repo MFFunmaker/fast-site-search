@@ -5,13 +5,9 @@ namespace IkesFastSiteSearch\Indexing\Infrastructure;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Indexing\Domain\Index;
 use IkesFastSiteSearch\Language\Domain\Stemmer;
-use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final readonly class WpdbIndex implements Index {
-
-	/** The object cache group whose last change is that of the index. */
-	public const string CACHE_GROUP = Cache::GROUP;
 
 	public function __construct(
 		private Database $db,
@@ -25,13 +21,9 @@ final readonly class WpdbIndex implements Index {
 			return;
 		}
 
-		$changed = false;
-		$catalog = null;
-
 		( $this->transaction )(
-			function () use ( $changes, $entries, &$changed, &$catalog ): void {
-				$catalog = $this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
-				$changed = $catalog !== null;
+			function () use ( $changes, $entries ): void {
+				$this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
 
 				// Last, because a request that notes one of these posts meanwhile waits from here on.
 				foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
@@ -42,11 +34,6 @@ final readonly class WpdbIndex implements Index {
 				}
 			}
 		);
-
-		if ( $changed ) {
-			$catalog->save_snapshot();
-			Cache::bump_index();
-		}
 	}
 
 	public function posts(): int {
@@ -56,10 +43,8 @@ final readonly class WpdbIndex implements Index {
 	/**
 	 * @param non-empty-list<int> $post_ids
 	 * @param array<int, Entry>   $entries  By post.
-	 *
-	 * @return Catalog|null Updated catalog when index tables changed, or null when nothing changed.
 	 */
-	private function replace( array $post_ids, array $entries ): ?Catalog {
+	private function replace( array $post_ids, array $entries ): void {
 		$catalog       = new Catalog( $this->db, $this->tables );
 		$stored        = $this->stored( $post_ids );
 		$gone          = array();
@@ -136,7 +121,7 @@ final readonly class WpdbIndex implements Index {
 		$this->update_modified_dates( $modified_only );
 
 		if ( ! $postings && ! $rows && ! $gone ) {
-			return null;
+			return;
 		}
 
 		$this->sync_terms_and_blocks( $postings, $counts );
@@ -147,8 +132,6 @@ final readonly class WpdbIndex implements Index {
 		}
 
 		$catalog->save();
-
-		return $catalog;
 	}
 
 	/**

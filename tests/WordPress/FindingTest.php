@@ -178,7 +178,7 @@ it( 'keeps an answer in a persistent cache until something changes', function ()
 	try {
 		$search = fn () => found( 'oak cabinet' );
 		expect( own_statements( $search ) )->not->toBe( array() )
-			->and( own_statements( $search ) )->toBe( array() )
+			->and( own_statements( $search ) )->toHaveCount( 1 )
 			->and( $search() )->toBe( array( $oak, $pine ) );
 
 		// Anything that the answer depends on makes it another question.

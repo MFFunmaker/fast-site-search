@@ -34,6 +34,15 @@ final class PostFilter {
 	/** Comparisons of columns with values. */
 	private const string COMPARISON = '\w+\.\w+|' . self::TEXT . '|-?\d++(?:\.\d++)?|[,=<>!]|\b(?:NOT|IN|LIKE|REGEXP|BETWEEN|CAST|AS|SIGNED|UNSIGNED|CHAR|BINARY|DATE|DATETIME|TIME|DECIMAL)\b';
 
+	/**
+	 * So many lists of posts are kept in an object cache at most. A shop has one condition for all its searches, but visitors can
+	 * ask for any year, author and category, and each list has one bit for every post of the site.
+	 */
+	private const int KEPT = 16;
+
+	/** With a higher post ID than this a list is not kept. Memcached takes nothing above 1 MB. */
+	private const int HIGHEST = 7_000_000;
+
 	/** @var array<int, int>|null All posts that meet the conditions, as bits. */
 	private ?array $all = null;
 
@@ -200,14 +209,11 @@ final class PostFilter {
 	 * @return array<int, int>
 	 */
 	private function all(): array {
-		$cache_key = $this->bitset_cache_key();
+		[ $key, $is_for ] = $this->place_in_cache();
+		$kept             = $key === null ? null : wp_cache_get( $key, Cache::GROUP );
 
-		if ( $cache_key !== null ) {
-			$cached = wp_cache_get( $cache_key, Cache::RESULTS_GROUP );
-
-			if ( is_array( $cached ) ) {
-				return $cached;
-			}
+		if ( is_array( $kept ) && ( $kept['for'] ?? null ) === $is_for && is_string( $kept['posts'] ?? null ) ) {
+			return array_values( (array) unpack( 'V*', $kept['posts'] ) );
 		}
 
 		$place = "( {$this->id} >> " . self::SHIFT . ' )';
@@ -215,25 +221,31 @@ final class PostFilter {
 		$rows  = $this->db->rows( "SELECT $place AS place, BIT_OR( 1 << $bit ) AS found FROM {$this->from} WHERE {$this->where} GROUP BY $place" );
 		$bits  = array_map( intval( ... ), array_column( $rows, 'found', 'place' ) );
 
-		if ( $cache_key !== null && function_exists( 'wp_cache_set' ) ) {
-			wp_cache_set( $cache_key, $bits, Cache::RESULTS_GROUP, defined( 'HOUR_IN_SECONDS' ) ? HOUR_IN_SECONDS : 3600 );
+		$places = $bits ? 1 + max( array_keys( $bits ) ) : 0;
+
+		if ( $key !== null && $places * self::BITS <= self::HIGHEST ) {
+			$list = array(
+				'for'   => $is_for,
+				'posts' => $places ? pack( 'V*', ...array_replace( array_fill( 0, $places, 0 ), $bits ) ) : '',
+			);
+			wp_cache_set( $key, $list, Cache::GROUP, HOUR_IN_SECONDS );
 		}
 
 		return $bits;
 	}
 
-	private function bitset_cache_key(): ?string {
+	/**
+	 * @return array{string|null, string} One of a few keys, and what has to be there. Another list may have taken the place.
+	 */
+	private function place_in_cache(): array {
 		if ( $this->version === null ) {
-			return null;
+			return array( null, '' );
 		}
 
-		$raw = $this->id . "\0" . $this->from . "\0" . $this->where;
+		// WordPress writes "%" in another way in every request.
+		$is_for = md5( $GLOBALS['wpdb']->remove_placeholder_escape( "{$this->id}\0{$this->from}\0{$this->where}" ) );
 
-		if ( isset( $GLOBALS['wpdb'] ) && method_exists( $GLOBALS['wpdb'], 'remove_placeholder_escape' ) ) {
-			$raw = $GLOBALS['wpdb']->remove_placeholder_escape( $raw );
-		}
-
-		return 'pf:' . md5( $raw ) . ':' . $this->version;
+		return array( 'posts:' . hexdec( substr( $is_for, 0, 4 ) ) % self::KEPT, "$is_for:{$this->version}" );
 	}
 
 	/**

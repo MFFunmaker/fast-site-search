@@ -13,10 +13,10 @@ use IkesFastSiteSearch\Indexing\Application\KeepIndex;
 use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
 use IkesFastSiteSearch\Indexing\Application\SelectContent;
 use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\Generation;
 use IkesFastSiteSearch\Indexing\Domain\IndexStates;
 use IkesFastSiteSearch\Indexing\Domain\Storage;
 use IkesFastSiteSearch\Indexing\Infrastructure\AddedFields;
-use IkesFastSiteSearch\Indexing\Infrastructure\Catalog;
 use IkesFastSiteSearch\Indexing\Infrastructure\ChangeNotes;
 use IkesFastSiteSearch\Indexing\Infrastructure\MembersOnly;
 use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
@@ -35,8 +35,8 @@ use IkesFastSiteSearch\Indexing\WordPress\Worker;
 use IkesFastSiteSearch\Language\Domain\Stemmer;
 use IkesFastSiteSearch\Language\Domain\Tokenizer;
 use IkesFastSiteSearch\Language\LanguageModule;
-use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
 use WeakMap;
@@ -55,7 +55,7 @@ final class IndexingModule {
 	/** @var array<string, Lock> By site. Whoever writes to an index has to hold the same one as the worker. */
 	private array $locks = array();
 
-	/** @var array<string, WpdbIndexReader> Request-local readers keyed by site, generation, analysis, retention, and cache version. */
+	/** @var array<string, WpdbIndexReader> The last ones of this request, by what they read. */
 	private array $readers = array();
 
 	/** @var WeakMap<wpdb, Database> One write wrapper per connection so locks and transactions share transaction state. */
@@ -108,25 +108,29 @@ final class IndexingModule {
 	 * @param bool $retain_postings Keep loaded posting blobs in memory across repeated rankings (for previews).
 	 */
 	public function reader( bool $retain_postings = true ): ?IndexReader {
-		$db   = $this->read_database();
-		$live = ( new OptionIndexStates( $db, $GLOBALS['wpdb']->options ) )->current()->searchable();
+		$db     = $this->read_database();
+		$states = new OptionIndexStates( $db, $GLOBALS['wpdb']->options );
 
+		try {
+			return $this->reader_of( $states->current()->searchable(), $db, $retain_postings );
+		} catch ( DatabaseError ) {
+			// The tables are gone when there is a new index, but an object cache has not heard of it.
+			return $this->reader_of( $states->latest()->searchable(), $db, $retain_postings );
+		}
+	}
+
+	private function reader_of( ?Generation $live, Database $db, bool $retain_postings ): ?IndexReader {
 		if ( ! $live || ! $this->matches_analysis( $live->blueprint ) ) {
 			return null;
 		}
 
-		$prefix = (string) $GLOBALS['wpdb']->prefix;
-		$key    = $prefix . ':' . $live->number . ':' . $live->blueprint->analysis . ':' . ( $retain_postings ? '1' : '0' ) . ':' . Cache::index_version();
+		$reader = new WpdbIndexReader( $db, new Tables( $db, $GLOBALS['wpdb']->prefix, $live->number ), $live->blueprint, $retain_postings );
+		// This asks the database, so a reader that has read something before is used again only as long as the index is the same.
+		$key = $reader->revision() . ':' . $live->blueprint->analysis . ':' . ( $retain_postings ? '1' : '0' );
 
-		if ( isset( $this->readers[ $key ] ) ) {
-			return $this->readers[ $key ];
+		if ( ! isset( $this->readers[ $key ] ) ) {
+			$this->readers = array( $key => $reader ) + array_slice( $this->readers, 0, 3, true );
 		}
-
-		if ( count( $this->readers ) >= 4 ) {
-			array_shift( $this->readers );
-		}
-
-		$this->readers[ $key ] = new WpdbIndexReader( $db, new Tables( $db, $prefix, $live->number ), $live->blueprint, $retain_postings );
 
 		return $this->readers[ $key ];
 	}
@@ -182,7 +186,7 @@ final class IndexingModule {
 		$this->worker()->unschedule();
 		$this->printing()->forget();
 		Tables::drop_all( $this->database(), $GLOBALS['wpdb']->prefix );
-		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, Catalog::SNAPSHOT_OPTION, self::LOCK_OPTION ) );
+		array_map( delete_option( ... ), array( OptionIndexStates::OPTION, OptionSelections::OPTION, Worker::CHECKED_OPTION, self::LOCK_OPTION ) );
 	}
 
 	private function worker(): Worker {

@@ -106,7 +106,7 @@ It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5
 
 = How large is the index? =
 
-It depends on your texts. 171,332 scientific abstracts take about 260 MB. It is kept in tables of its own, whose names begin with your site's prefix and `ikes_fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
+It depends on your texts. 171,332 scientific abstracts take about 284 MB. It is kept in tables of its own, whose names begin with your site's prefix and `ikes_fast_site_search_`. While a new index is made, and for up to an hour after that, there are two.
 
 = What happens when I turn it off or delete it? =
 

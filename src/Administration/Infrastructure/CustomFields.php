@@ -50,7 +50,7 @@ final class CustomFields {
 		}
 
 		$cache_key = $this->cache_key( 'custom-fields', $types );
-		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::RESULTS_GROUP ) : false;
+		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::GROUP ) : false;
 
 		if ( is_array( $cached ) ) {
 			return array_map(
@@ -129,7 +129,7 @@ final class CustomFields {
 					),
 					$fields
 				),
-				Cache::RESULTS_GROUP,
+				Cache::GROUP,
 				5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 )
 			);
 		}
@@ -150,7 +150,7 @@ final class CustomFields {
 		}
 
 		$cache_key = $this->cache_key( 'custom-field-posts', $types );
-		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::RESULTS_GROUP ) : false;
+		$cached    = $cache_key !== null ? wp_cache_get( $cache_key, Cache::GROUP ) : false;
 
 		if ( is_array( $cached ) ) {
 			return $cached;
@@ -159,7 +159,7 @@ final class CustomFields {
 		$counts = array_count_values( $this->newest_posts( $types ) );
 
 		if ( $cache_key !== null && function_exists( 'wp_cache_set' ) ) {
-			wp_cache_set( $cache_key, $counts, Cache::RESULTS_GROUP, 5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 ) );
+			wp_cache_set( $cache_key, $counts, Cache::GROUP, 5 * ( defined( 'MINUTE_IN_SECONDS' ) ? MINUTE_IN_SECONDS : 60 ) );
 		}
 
 		return $counts;

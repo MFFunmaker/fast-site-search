@@ -3,32 +3,25 @@
 namespace IkesFastSiteSearch\Shared\Infrastructure;
 
 /**
- * Coordinates WordPress object-cache groups and invalidation salts across contexts without leaking storage details.
+ * What an object cache may keep of searches, and when that is out of date.
+ *
+ * Nobody has to tell the cache that the index has changed: what was found in it is kept together with the revision that the
+ * index itself has in the database. This is about all else that decides what a search finds.
  */
 final readonly class Cache {
 
-	/** Index primitives (metadata, dictionary, postings): bumped only when index tables change. */
 	public const string GROUP = 'ikes-fast-site-search';
-
-	/** Search result pages and filters: bumped when searchable posts are noted or indexed, never by orders/revisions. */
-	public const string RESULTS_GROUP = 'ikes-fast-site-search-results';
 
 	/** WordPress's mark for the last change of any post, as it was when all changes up to it were taken care of. */
 	private const string FOLLOWED = 'followed';
 
-	public static function bump_index(): void {
-		if ( function_exists( 'wp_cache_set_last_changed' ) ) {
-			wp_cache_set_last_changed( self::GROUP );
-			self::bump_results();
-		}
-	}
-
+	/** Notes that searches may find something else from now on. */
 	public static function bump_results(): void {
 		if ( function_exists( 'wp_cache_set_last_changed' ) ) {
 			// Read first, so that a change that comes in between isn't taken for one that this has seen.
 			$last_change = wp_cache_get_last_changed( 'posts' );
-			wp_cache_set_last_changed( self::RESULTS_GROUP );
-			wp_cache_set( self::FOLLOWED, $last_change, self::RESULTS_GROUP );
+			wp_cache_set_last_changed( self::GROUP );
+			wp_cache_set( self::FOLLOWED, $last_change, self::GROUP );
 		}
 	}
 
@@ -39,13 +32,9 @@ final readonly class Cache {
 	 * @param mixed $before The one for the change before it. If that one was not taken care of, neither is this one.
 	 */
 	public static function follow( mixed $time, mixed $before ): void {
-		if ( wp_cache_get( self::FOLLOWED, self::RESULTS_GROUP ) === $before ) {
-			wp_cache_set( self::FOLLOWED, $time, self::RESULTS_GROUP );
+		if ( wp_cache_get( self::FOLLOWED, self::GROUP ) === $before ) {
+			wp_cache_set( self::FOLLOWED, $time, self::GROUP );
 		}
-	}
-
-	public static function index_version(): string {
-		return function_exists( 'wp_cache_get_last_changed' ) ? (string) wp_cache_get_last_changed( self::GROUP ) : '';
 	}
 
 	/**
@@ -60,26 +49,26 @@ final readonly class Cache {
 		$posts_changed = wp_cache_get_last_changed( 'posts' );
 
 		if ( function_exists( 'wp_cache_get_multiple' ) ) {
-			$values = wp_cache_get_multiple( array( self::FOLLOWED, 'last_changed' ), self::RESULTS_GROUP );
+			$values = wp_cache_get_multiple( array( self::FOLLOWED, 'last_changed' ), self::GROUP );
 
 			if ( ( $values[ self::FOLLOWED ] ?? false ) !== $posts_changed ) {
 				self::bump_results();
 
-				return (string) wp_cache_get_last_changed( self::RESULTS_GROUP );
+				return (string) wp_cache_get_last_changed( self::GROUP );
 			}
 
 			if ( isset( $values['last_changed'] ) && $values['last_changed'] !== false ) {
 				return (string) $values['last_changed'];
 			}
 
-			return (string) wp_cache_get_last_changed( self::RESULTS_GROUP );
+			return (string) wp_cache_get_last_changed( self::GROUP );
 		}
 
-		if ( wp_cache_get( self::FOLLOWED, self::RESULTS_GROUP ) !== $posts_changed ) {
+		if ( wp_cache_get( self::FOLLOWED, self::GROUP ) !== $posts_changed ) {
 			self::bump_results();
 		}
 
-		return (string) wp_cache_get_last_changed( self::RESULTS_GROUP );
+		return (string) wp_cache_get_last_changed( self::GROUP );
 	}
 
 	/** Changes with every term that a post gets or loses, but also whenever WordPress saves any post, even a draft. */
@@ -87,14 +76,8 @@ final readonly class Cache {
 		return function_exists( 'wp_cache_get_last_changed' ) ? (string) wp_cache_get_last_changed( 'terms' ) : '';
 	}
 
+	/** Whether what is kept is still there for the next request, as with Redis or Memcached. */
 	public static function using_external(): bool {
 		return function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
-	}
-
-	/**
-	 * Whether process-shared APCu is available for single-host L1 caching when no external object cache is active.
-	 */
-	public static function apcu_available(): bool {
-		return ! self::using_external() && function_exists( 'apcu_enabled' ) && apcu_enabled();
 	}
 }

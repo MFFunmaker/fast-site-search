@@ -28,26 +28,22 @@ final class PostingReader {
 	private array $looked_up = array();
 
 	/**
-	 * @param Database   $db
-	 * @param string     $table
-	 * @param IndexCache $cache
-	 * @param bool       $retain_postings Whether to keep all that was read, because it will be asked for again and again.
+	 * @param Database $db
+	 * @param string   $table
+	 * @param bool     $retain_postings Whether to keep all that was read, because it will be asked for again and again.
 	 */
 	public function __construct(
 		private readonly Database $db,
 		private readonly string $table,
-		private readonly IndexCache $cache,
 		private readonly bool $retain_postings,
 	) {}
 
 	/**
-	 * Pre-populates complete block maps for multiple terms from a fused dictionary+postings query in one batched cache write.
+	 * Takes all blocks of some terms from a statement that has read them together with the terms.
 	 *
 	 * @param array<int, array<int, string>> $blocks_by_term Raw posting blocks keyed by term_id => [first_post => blob].
 	 */
 	public function prime_many( array $blocks_by_term ): void {
-		$to_cache = array();
-
 		foreach ( $blocks_by_term as $term_id => $blocks ) {
 			if ( ! $blocks || $this->has( $term_id, 0, PHP_INT_MAX ) ) {
 				continue;
@@ -56,11 +52,6 @@ final class PostingReader {
 			ksort( $blocks, SORT_NUMERIC );
 			$this->blocks[ $term_id ] = $blocks;
 			$this->range[ $term_id ]  = array( 0, PHP_INT_MAX );
-			$to_cache[ $term_id ]     = $blocks;
-		}
-
-		if ( $to_cache ) {
-			$this->cache->set_postings( $to_cache );
 		}
 	}
 
@@ -142,17 +133,8 @@ final class PostingReader {
 			$common = array_filter( $missing, fn ( int $posts ) => $posts > Blocks::MOST_POSTINGS );
 
 			if ( $common && count( $common ) * count( $only ) <= self::MOST_LOOKUPS ) {
-				// Check persistent cache before issuing point-lookup SQL.
-				foreach ( $this->cache->get_postings( array_keys( $common ) ) as $id => $blocks ) {
-					$this->blocks[ $id ] = $blocks;
-					$this->range[ $id ]  = array( 0, PHP_INT_MAX );
-					unset( $common[ $id ], $missing[ $id ] );
-				}
-
-				if ( $common ) {
-					$this->look_up( array_keys( $common ), $only );
-					$missing = array_diff_key( $missing, $common );
-				}
+				$this->look_up( array_keys( $common ), $only );
+				$missing = array_diff_key( $missing, $common );
 			}
 		}
 
@@ -243,11 +225,6 @@ final class PostingReader {
 	private function read( array $ids, int $first, int $last ): void {
 		$groups = array();
 
-		foreach ( $this->cache->get_postings( array_values( array_filter( $ids, fn ( int $id ) => ! isset( $this->range[ $id ] ) ) ) ) as $id => $blocks ) {
-			$this->blocks[ $id ] = $blocks;
-			$this->range[ $id ]  = array( 0, PHP_INT_MAX );
-		}
-
 		foreach ( $ids as $id ) {
 			if ( ! $this->has( $id, $first, $last ) ) {
 				$this->forget_before( $id, $first );
@@ -269,10 +246,6 @@ final class PostingReader {
 			// Not before, because the statement may have failed.
 			foreach ( $group as $id ) {
 				$this->range[ $id ][1] = $last;
-			}
-
-			if ( $until < 0 && $last === PHP_INT_MAX ) {
-				$this->cache->set_postings( array_intersect_key( $this->blocks, array_flip( $group ) ) );
 			}
 		}
 	}

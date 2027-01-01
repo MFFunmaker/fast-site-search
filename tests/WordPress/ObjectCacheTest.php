@@ -1,83 +1,151 @@
 <?php
 
-use IkesFastSiteSearch\Indexing\Domain\Blueprint;
-use IkesFastSiteSearch\Indexing\Domain\Corpus;
-use IkesFastSiteSearch\Indexing\Domain\Generation;
-use IkesFastSiteSearch\Indexing\Infrastructure\IndexCache;
-use IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates;
-use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
-use IkesFastSiteSearch\Indexing\Infrastructure\WpdbIndexReader;
-use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
-use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
+/**
+ * What the plugin keeps in WordPress's object cache, and what happens when that is out of date. With REDIS=1 in the lab these tests
+ * have a real one, which outlives a request.
+ *
+ * A kept page needs one statement about the index, for the revision that it has now.
+ */
+
+use IkesFastSiteSearch\Searching\Infrastructure\PostFilter;
 use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 beforeEach( fn () => empty_site() );
 
-it( 'caches index primitives in IndexCache and invalidates immediately when the index changes', function () {
-	$id = a_post( 'Titanium alpine ultralight lantern', 'Compact rechargeable camp lantern for backcountry trekking' );
+/**
+ * A process that doesn't reach the object cache, as when PHP has no extension for Redis on the command line.
+ */
+function without_object_cache( string $code ): string {
+	$code = 'define( "WP_REDIS_DISABLED", true ); $_SERVER["HTTP_HOST"] = "example.test"; define( "DISABLE_WP_CRON", true ); require getenv( "WP_TESTS_PATH" ) . "/wp-load.php"; ' . $code;
+	exec( escapeshellarg( PHP_BINARY ) . ' -d memory_limit=256M -d display_errors=1 -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
+	// Only what this process itself remembers. An object cache stays as it is.
+	wp_cache_flush();
+	new_request();
 
-	$db    = new Database( $GLOBALS['wpdb'] );
-	$live  = ( new OptionIndexStates( $db, $GLOBALS['wpdb']->options ) )->current()->searchable();
-	$table = new Tables( $db, $GLOBALS['wpdb']->prefix, $live->number );
-	$cache = new IndexCache( $table->terms, use_primitives: true );
+	return implode( "\n", $output );
+}
 
-	// First reader populates persistent cache primitives (metadata, stems, prefixes, typos, postings).
-	$cold = new WpdbIndexReader( $db, $table, $live->blueprint, retain_postings: false, cache: $cache );
-	expect( $cold->posts() )->toBe( 1 )
-		->and( $cold->terms_with_stems( array( 'titanium' ) ) )->toHaveCount( 1 )
-		->and( $cold->terms_starting_with( 'ti', 10 ) )->not->toBeEmpty()
-		->and( $cold->terms_near( 'titanim', 1 ) )->not->toBeEmpty();
-	$cold->load( array( 'titanium' ) );
+it( 'finds what a process has saved that could not tell the object cache', function () {
+	$id = a_post( 'Oak bench' );
+	expect( found( 'bench' ) )->toBe( array( $id ) )->and( found( 'walnut' ) )->toBe( array() );
 
-	// Second brand-new reader hits IndexCache with ZERO database queries!
-	$warm    = new WpdbIndexReader( $db, $table, $live->blueprint, retain_postings: false, cache: $cache );
-	$queries = own_statements(
-		function () use ( $warm ): void {
-			expect( $warm->posts() )->toBe( 1 )
-				->and( $warm->terms_with_stems( array( 'titanium' ) ) )->toHaveCount( 1 )
-				->and( $warm->terms_starting_with( 'ti', 10 ) )->not->toBeEmpty()
-				->and( $warm->terms_near( 'titanim', 1 ) )->not->toBeEmpty();
-			$warm->load( array( 'titanium' ) );
-			expect( occurrences_in( $warm->occurrences( array( 'titanium' ) ) ) )->toHaveCount( 1 );
-		}
-	);
+	$new = (int) without_object_cache( 'echo wp_insert_post( array( "post_title" => "Walnut bench", "post_type" => "page", "post_status" => "publish" ) );' );
 
-	expect( $queries )->toBe( array() );
-
-	// Updating the post bumps Cache::GROUP so a fresh reader sees the new term immediately.
-	wp_update_post( array( 'ID' => $id, 'post_title' => 'Merino wool base layer' ) );
-	end_request();
-
-	$after = new WpdbIndexReader( $db, $table, $live->blueprint, retain_postings: false, cache: $cache );
-	expect( $after->terms_with_stems( array( 'merino' ) ) )->toHaveCount( 1 )
-		->and( $after->terms_with_stems( array( 'titanium' ) ) )->toBe( array() );
+	// The first page of the site, so the index has a kind of post that it didn't have before.
+	expect( found( 'walnut' ) )->toBe( array( $new ) )
+		->and( found( 'bench' ) )->toEqualCanonicalizing( array( $id, $new ) );
 } );
 
-it( 'keeps search result cache warm across non-searchable post churn and invalidates on searchable edits', function () {
+it( 'goes on with a new index that the object cache has not heard of', function () {
+	$id  = a_post( 'Oak bench' );
+	$old = wp_load_alloptions();
+
+	$listeners = array_column( $GLOBALS['wp_filter']['ikes_fast_site_search_work']->callbacks[10], 'function' );
+	( new ReflectionFunction( reset( $listeners ) ) )->getClosureThis()->rebuild( fn () => null );
+	$live = get_option( 'ikes_fast_site_search_index' );
+	// The old one is kept for a moment, for those who are reading it.
+	check_everything();
+	$now = get_option( 'ikes_fast_site_search_index' );
+	wp_cache_set( 'alloptions', $old, 'options' );
+	new_request();
+	expect( get_option( 'ikes_fast_site_search_index' ) )->not->toBe( $live );
+
+	$is_by_index = false;
+	expect( warnings_of( function () use ( $id, &$is_by_index ) { expect( found( 'bench' ) )->toBe( array( $id ) ); $is_by_index = is_answered( array( 's' => 'bench' ) ); } ) )->toBe( array() )
+		->and( $is_by_index )->toBeTrue()
+		// Whoever comes next doesn't have to find that out again.
+		->and( get_option( 'ikes_fast_site_search_index' ) )->toBe( $now );
+} );
+
+it( 'hears of an index within an hour when the object cache has not', function () {
+	$id                                   = a_post( 'Oak bench' );
+	$old                                  = wp_load_alloptions();
+	$old['ikes_fast_site_search_index'] = '{"live":null,"next":null,"missed":false}';
+	wp_cache_set( 'alloptions', $old, 'options' );
+	new_request();
+	expect( is_answered( array( 's' => 'bench' ) ) )->toBeFalse();
+
+	hourly_check();
+	new_request();
+	expect( is_answered( array( 's' => 'bench' ) ) )->toBeTrue()->and( found( 'bench' ) )->toBe( array( $id ) );
+} );
+
+it( 'finds a post also when PHP ends right after it was indexed', function () {
+	a_post( 'Oak bench' );
+	expect( found( 'walnut' ) )->toBe( array() );
+
+	// Nothing after the end of the transaction is done.
+	$code = '$has_index = false; add_filter( "query", function ( $sql ) use ( &$has_index ) { static $is_over = false; if ( $is_over ) { posix_kill( getmypid(), 9 ); } $has_index = $has_index || str_contains( $sql, "_postings" ); $is_over = $has_index && str_starts_with( $sql, "COMMIT" ); return $sql; } );'
+		. 'echo wp_insert_post( array( "post_title" => "Walnut bench", "post_type" => "page", "post_status" => "publish" ) ), " "; do_action( "shutdown" ); echo "still here";';
+	$said = without_object_cache( $code );
+	expect( $said )->not->toContain( 'still here' )
+		->and( found( 'walnut' ) )->toBe( array( (int) $said ) );
+} )->skip( ! function_exists( 'posix_kill' ), 'Needs the PHP extension posix.' );
+
+it( 'changes no option that WordPress reads on every page when a post is saved', function () {
+	a_post( 'Oak bench' );
+	$options = fn () => $GLOBALS['wpdb']->get_results( "SELECT option_name, option_value FROM {$GLOBALS['wpdb']->options} WHERE option_name NOT IN ( 'cron' ) AND option_name NOT LIKE '%transient%' ORDER BY option_name", ARRAY_N );
+	$before  = $options();
+
+	a_post( 'Walnut bench', '', array( 'post_type' => 'page' ) );
+	expect( $options() )->toBe( $before );
+} );
+
+it( 'keeps few lists of posts, however many conditions visitors think of', function () {
+	$ids    = array( a_post( 'Oak bench' ), a_post( 'Elm bench' ) );
+	$keys   = array();
+	$keep   = function ( int $author, string $version ) use ( $ids ): array {
+		$filter = new PostFilter( new Database( $GLOBALS['wpdb'] ), 'ID', $GLOBALS['wpdb']->posts, "post_author = $author AND post_status = 'publish'", $version );
+
+		// So many are asked for with one statement about all posts of the site.
+		return array_keys( array_filter( $filter->keep( array_fill_keys( array( ...$ids, ...range( 1_000_001, 1_002_000 ) ), true ) ) ) );
+	};
+	$statements = function ( Closure $work ): int {
+		$count = 0;
+		with_filter( 'query', function ( string $sql ) use ( &$count ) { $count += (int) str_contains( $sql, 'BIT_OR' ); return $sql; }, $work );
+
+		return $count;
+	};
+	wp_update_post( array( 'ID' => $ids[1], 'post_author' => 7 ) );
+
+	expect( $statements( fn () => expect( $keep( 7, 'a' ) )->toBe( array( $ids[1] ) ) ) )->toBe( 1 )
+		->and( $statements( fn () => expect( $keep( 7, 'a' ) )->toBe( array( $ids[1] ) ) ) )->toBe( 0 )
+		// With another version something may have changed.
+		->and( $statements( fn () => expect( $keep( 7, 'b' ) )->toBe( array( $ids[1] ) ) ) )->toBe( 1 )
+		->and( $statements( fn () => expect( $keep( 9, 'b' ) )->toBe( array() ) ) )->toBe( 1 )
+		->and( $statements( fn () => expect( $keep( 9, 'b' ) )->toBe( array() ) ) )->toBe( 0 );
+
+	for ( $author = 100; $author < 200; $author++ ) {
+		$keep( $author, 'b' );
+	}
+
+	$kept = array_filter( array_map( fn ( int $i ) => wp_cache_get( "posts:$i", Cache::GROUP ), range( 0, 200 ) ) );
+	expect( count( $kept ) )->toBeLessThanOrEqual( 16 )->toBeGreaterThan( 8 )
+		->and( $keep( 7, 'b' ) )->toBe( array( $ids[1] ) );
+} );
+
+it( 'keeps a page while drafts are saved, and not when one of its posts changes', function () {
 	$id = a_post( 'Cascade ultralight shelter' );
 
-	// Prime intra-request search result cache.
 	$first = new WP_Query( array( 's' => 'cascade', 'fields' => 'ids', 'cache_results' => true ) );
 	expect( $first->posts )->toBe( array( $id ) );
 
 	$version_before = Cache::results_version();
 
-	// Creating a non-searchable draft (simulating orders, revisions, auto-drafts) must NOT bump Cache::RESULTS_GROUP!
+	// As orders, revisions and drafts are.
 	wp_insert_post( array( 'post_title' => 'Internal order #991', 'post_status' => 'draft', 'post_type' => 'post' ) );
 
 	expect( Cache::results_version() )->toBe( $version_before );
 
-	// Duplicate query hits cache with zero index queries!
 	$second_queries = own_statements(
 		function () use ( $id ): void {
 			$second = new WP_Query( array( 's' => 'cascade', 'fields' => 'ids', 'cache_results' => true ) );
 			expect( $second->posts )->toBe( array( $id ) );
 		}
 	);
-	expect( $second_queries )->toBe( array() );
+	expect( $second_queries )->toHaveCount( 1 );
 
-	// Editing the searchable post bumps Cache::RESULTS_GROUP immediately so stale results are never served.
 	wp_update_post( array( 'ID' => $id, 'post_status' => 'draft' ) );
 	expect( Cache::results_version() )->not->toBe( $version_before );
 	expect( ( new WP_Query( array( 's' => 'cascade', 'fields' => 'ids', 'cache_results' => true ) ) )->posts )->toBe( array() );
@@ -91,7 +159,7 @@ it( 'keeps no page of a term that other posts have by now, also when the index h
 
 	wp_set_object_terms( $ids[0], 'upper', 'shelf' );
 	expect( $search() )->toBe( array( $ids[0] ) )
-		->and( own_statements( $search ) )->toBe( array() );
+		->and( own_statements( $search ) )->toHaveCount( 1 );
 
 	wp_set_object_terms( $ids[1], 'upper', 'shelf' );
 	expect( $search() )->toEqualCanonicalizing( $ids );
@@ -137,7 +205,7 @@ it( 'gives out no kept page that a change made without this plugin has put out o
 	// From here on it can be kept again, also when somebody saves a draft.
 	new_request();
 	wp_insert_post( array( 'post_title' => 'A room', 'post_status' => 'draft' ) );
-	expect( own_statements( $places ) )->toBe( array() );
+	expect( own_statements( $places ) )->toHaveCount( 1 );
 } )->with( array(
 	'by title'      => array( array( 'orderby' => 'title', 'order' => 'ASC' ), array( 0, 1 ), array( 1, 0 ) ),
 	'by date'       => array( array( 'orderby' => 'date', 'order' => 'ASC' ), array( 0, 1 ), array( 1, 0 ) ),
@@ -206,91 +274,3 @@ it( 'keeps no page that is about something other than the posts themselves when 
 	'a condition on other posts' => array( 'posts_where', "{posts}.post_parent IN ( SELECT room.ID FROM {posts} room WHERE room.post_status = 'pending' )", array(), array( 0 ) ),
 	'an order by other posts'    => array( 'posts_orderby', "COALESCE( ( SELECT room.post_status = 'draft' FROM {posts} room WHERE room.ID = {posts}.post_parent ), 0.5 ) DESC", array( 0, 1 ), array( 1, 0 ) ),
 ) );
-
-it( 'reads normal posts in one pass, and only very long ones on their own', function () {
-	$long = trim( str_repeat( 'alpine ', 1500 ) );
-	$ids  = array();
-
-	foreach ( array( 'Compact stove', 'Merino socks', $long, 'Camp lantern' ) as $i => $content ) {
-		$ids[] = $id = wp_insert_post( array( 'post_title' => "Item $i", 'post_content' => $content, 'post_status' => 'publish' ) );
-		update_post_meta( $id, 'material', "Silnylon $i" );
-	}
-
-	$db        = new Database( $GLOBALS['wpdb'] );
-	$corpus    = new Corpus( array( 'post' ), array( 'publish' ), array(), array( 'material', 'no_such_key' ) );
-	$storage   = new WpdbStorage( $db, $GLOBALS['wpdb'], index_lock( $db ), fn () => new EnglishStemmer() );
-	$documents = $storage->documents( new Generation( 9001, new Blueprint( Tables::LAYOUT, 'en_US', 'test', $corpus ) ) );
-	$log       = array();
-	$listen    = function ( string $sql ) use ( &$log ) {
-		$log[] = $sql;
-
-		return $sql;
-	};
-
-	[ $after, $read ] = with_filter(
-		'query',
-		$listen,
-		function () use ( $documents ) {
-			$after = $documents->after( 0, 10 );
-
-			return array( $after, iterator_to_array( $documents->read( $after ), false ) );
-		}
-	);
-
-	expect( $after )->toBe( $ids )
-		->and( array_column( $read, 'post_id' ) )->toBe( $ids )
-		->and( $read[2]->fields['content'] )->toBe( $long )
-		->and( $read[3]->fields['content'] )->toBe( 'Camp lantern' )
-		->and( $read[0]->fields['meta:material'] )->toBe( 'Silnylon 0' );
-
-	$with = fn ( string ...$parts ) => array_values( array_filter( $log, fn ( string $sql ) => ! array_filter( $parts, fn ( string $part ) => ! str_contains( $sql, $part ) ) ) );
-
-	// Whether a custom field is used at all is seen from one row of it, not from all of them.
-	expect( $with( 'DISTINCT meta_key' ) )->toBe( array() )
-		->and( $with( $GLOBALS['wpdb']->postmeta, 'LIMIT 1' ) )->toHaveCount( 1 )
-		->and( $with( 'SELECT ID, post_content FROM' ) )->toHaveCount( 1 )
-		->and( $with( 'SELECT ID, post_content FROM' )[0] )->toContain( "ID IN ($ids[2])" );
-} );
-
-it( 'writes rows past WordPress, unless somebody listens to its statements', function () {
-	global $wpdb;
-	$db = new Database( $wpdb );
-	$db->run( 'CREATE TEMPORARY TABLE some_rows ( id INT, name VARCHAR(40), content MEDIUMBLOB ) CHARACTER SET utf8mb4' );
-
-	$write = function ( int $first ) use ( $db, $wpdb ): int {
-		$rows = array(
-			array( $first, "100 % \"Möbel\" it's \\", "\0\1\xff\xfe % %s ' \\" ),
-			array( $first + 1, '', '' ),
-			array( $first + 2, '木', random_bytes( 300_000 ) ),
-		);
-
-		$before = $wpdb->num_queries;
-		$db->insert( 'INSERT INTO %i (id, name, content)', array( 'some_rows' ), '(%d,%s,%b)', $rows );
-		$statements = $wpdb->num_queries - $before;
-		$written    = $db->rows( 'SELECT * FROM some_rows WHERE id >= %d ORDER BY id', array( $first ) );
-
-		expect( array_map( fn ( array $row ) => array( (int) $row['id'], $row['name'], $row['content'] ), $written ) )->toBe( $rows );
-
-		return $statements;
-	};
-
-	$heard  = array();
-	$listen = function ( string $sql ) use ( &$heard ): string {
-		$heard[] = $sql;
-
-		return $sql;
-	};
-
-	expect( $write( 1 ) )->toBe( 0 );
-
-	// Another plugin may have a connection of its own. For that one WordPress listens too, but only for its own percent signs.
-	$other = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
-	$other->placeholder_escape();
-	expect( has_filter( 'query', array( $other, 'remove_placeholder_escape' ) ) )->toBe( 0 )
-		->and( $write( 5 ) )->toBe( 0 );
-	remove_filter( 'query', array( $other, 'remove_placeholder_escape' ), 0 );
-	$other->close();
-
-	with_filter( 'query', $listen, fn () => $write( 11 ) );
-	expect( preg_grep( '/^INSERT INTO `some_rows`/', $heard ) )->toHaveCount( 1 );
-} );

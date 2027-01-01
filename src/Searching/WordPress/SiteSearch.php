@@ -18,6 +18,9 @@ use WP_Query;
  */
 final readonly class SiteSearch {
 
+	/** No page with more posts than this is kept in an object cache. */
+	private const int MOST_KEPT = 1000;
+
 	/** So many posts more than the page has are ranked, in case that some have been deleted or hidden a moment ago. */
 	private const int SPARE = 20;
 
@@ -115,7 +118,7 @@ final readonly class SiteSearch {
 		$key    = $this->can_cache( $query, $eligibility, $order )
 			? $this->cache_key( $query, $eligibility->version( $order?->sql() ?? '' ), array( (string) $query->get( 's' ), $engine->signature(), $eligibility->sql(), $skipped, $count, $order?->sql(), $graphql ) )
 			: null;
-		$cached = $key === null ? false : wp_cache_get( $key, Cache::RESULTS_GROUP );
+		$cached = $key === null ? false : wp_cache_get( $key, Cache::GROUP );
 
 		$can_prime = in_array( $query->get( 'fields' ), array( '', 'all', 'id=>parent' ), true ) && $eligibility->can_prime_posts();
 
@@ -206,8 +209,8 @@ final readonly class SiteSearch {
 
 		$found = array( $count === null ? $page : array_slice( $page, 0, $count ), $total );
 
-		if ( $key !== null ) {
-			wp_cache_set( $key, $found, Cache::RESULTS_GROUP, HOUR_IN_SECONDS );
+		if ( $key !== null && count( $found[0] ) <= self::MOST_KEPT ) {
+			wp_cache_set( $key, $found, Cache::GROUP, HOUR_IN_SECONDS );
 		}
 
 		return $found;
@@ -257,6 +260,6 @@ final readonly class SiteSearch {
 		// WordPress writes "%" in another way in every request.
 		$request = $GLOBALS['wpdb']->remove_placeholder_escape( (string) wp_json_encode( $request ) );
 
-		return 'page:' . md5( $request ) . ':' . Cache::index_version() . ':' . $version;
+		return 'page:' . md5( "$request\0{$this->index->revision()}\0$version" );
 	}
 }

@@ -2,7 +2,6 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use IkesFastSiteSearch\Shared\Infrastructure\Cache;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
@@ -76,8 +75,6 @@ final readonly class Tables {
 			$this->db->run( 'DROP TABLE IF EXISTS %i', array( $name ) );
 			$this->db->run( "CREATE TABLE %i ($columns) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", array( $name ) );
 		}
-
-		Cache::bump_index();
 	}
 
 	/**

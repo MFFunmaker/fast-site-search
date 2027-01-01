@@ -282,7 +282,7 @@ it( 'primes joined QueryEligibility rows in one query, allowlists cacheable tabl
 		->and( $meta_scan[0] )->not->toContain( 'wp_posts' );
 } );
 
-it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()', function () {
+it( 'computes deterministic Engine::signature() and a Catalog::save() that writes only what has changed', function () {
 	$syn1 = Synonyms::of( array( 'tent' => array( 'shelter' ) ), analysis()->tokenizer, analysis()->stemmer );
 	$syn2 = Synonyms::of( array( 'tent' => array( 'bivy' ) ), analysis()->tokenizer, analysis()->stemmer );
 
@@ -295,7 +295,7 @@ it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()',
 		->and( $e1->signature() )->not->toBe( $e3->signature() )
 		->and( $e1->signature() )->not->toBe( $e4->signature() );
 
-	// Catalog::save() loads in 1 UNION ALL query and writes nothing when nothing is dirty.
+	// It is read with one statement, and without a change only the index's revision is written.
 	[ $wpdb, $db ] = phase3_db();
 	$tables        = new Tables( $db, 'wp_', 33 );
 	$tables->create();
@@ -307,7 +307,7 @@ it( 'computes deterministic Engine::signature() and dirty-only Catalog::save()',
 
 	$wpdb->reset_log();
 	$cat->save();
-	expect( $wpdb->log )->toBe( array() );
+	expect( $wpdb->log )->toHaveCount( 1 );
 
 	$f1 = $cat->field( 'title' );
 	$f2 = $cat->field( 'content' );
