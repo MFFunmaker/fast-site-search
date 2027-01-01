@@ -26,7 +26,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
-function phase3_db(): array {
+function site_database(): array {
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
@@ -42,7 +42,7 @@ function phase3_db(): array {
 }
 
 it( 'replaces no row as a whole, and writes only the date of posts that have the same words', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
@@ -91,7 +91,7 @@ it( 'replaces no row as a whole, and writes only the date of posts that have the
 } );
 
 it( 'reads a long list part by part but no block twice, avoids single-block point-seek duplication, and covers 2-char prefixes', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
@@ -161,7 +161,7 @@ it( 'reads a long list part by part but no block twice, avoids single-block poin
 } );
 
 it( 'splits multi-type PostOrder::pull_by_date() into zero-filesort per-type UNION ALL branches', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 
 	$types = array( 'post', 'page', 'product' );
 
@@ -188,7 +188,7 @@ it( 'splits multi-type PostOrder::pull_by_date() into zero-filesort per-type UNI
 } );
 
 it( 'primes joined QueryEligibility rows in one query, allowlists cacheable tables, and skips wp_posts join in CustomFields', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 
 	for ( $i = 1; $i <= 5; $i++ ) {
 		$wpdb->query( sprintf( "INSERT INTO wp_posts (ID, post_date, post_modified, post_title, post_content, post_status, post_type) VALUES (%d, '2025-01-0%d 00:00:00', '2025-01-0%d 00:00:00', 'Tent %d', 'Body %d', 'publish', 'product')", $i, $i, $i, $i, $i ) );
@@ -249,7 +249,7 @@ it( 'computes deterministic Engine::signature() and a Catalog::save() that write
 		->and( $e1->signature() )->not->toBe( $e4->signature() );
 
 	// It is read with one statement, and without a change only the index's revision is written.
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 	$tables        = new Tables( $db, 'wp_', 33 );
 	$tables->create();
 
@@ -281,7 +281,7 @@ it( 'computes deterministic Engine::signature() and a Catalog::save() that write
 } );
 
 it( 'looks up all words of a search with one statement, reads no more for words with few posts, and does not cut a small site into parts', function () {
-	[ $wpdb, $db ] = phase3_db();
+	[ $wpdb, $db ] = site_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 

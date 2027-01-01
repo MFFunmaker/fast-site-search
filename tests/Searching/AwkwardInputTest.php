@@ -29,7 +29,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
-function phase4_db(): array {
+function shop_database(): array {
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
@@ -125,7 +125,7 @@ it( 'masks post_content_filtered and survives SQL comments with apostrophes in W
 } );
 
 it( 'hardens QueryEligibility::uses_only_tables() against STRAIGHT_JOIN, comments, double quotes, and comma-joins', function () {
-	[ , $db ] = phase4_db();
+	[ , $db ] = shop_database();
 	$allowed  = array( 'wp_posts', 'wp_term_relationships' );
 
 	$straight = new QueryEligibility( $db, 'wp_posts', 'STRAIGHT_JOIN wp_postmeta pm ON wp_posts.ID = pm.post_id', '' );
@@ -142,7 +142,7 @@ it( 'hardens QueryEligibility::uses_only_tables() against STRAIGHT_JOIN, comment
 } );
 
 it( 'optimizes WooCommerce-style PostFilter joins, handles multi-whitespace NOT YEAR, and filters via power-of-2 bitsets', function () {
-	[ $wpdb, $db ] = phase4_db();
+	[ $wpdb, $db ] = shop_database();
 
 	for ( $i = 1; $i <= 1200; $i++ ) {
 		$price = $i % 3 === 0 ? 150.0 : 25.0;
@@ -223,7 +223,7 @@ it( 'matches Hyyro 64-bit OSA, ASCII fast paths, EnglishStemmer switch, and Toke
 } );
 
 it( 'reads and writes only the words that are new in a post or gone from it', function () {
-	[ $wpdb, $db ] = phase4_db();
+	[ $wpdb, $db ] = shop_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 
@@ -262,7 +262,7 @@ it( 'reads and writes only the words that are new in a post or gone from it', fu
 } );
 
 it( 'reads the posts of words that are in few together with these words', function () {
-	[ $wpdb, $db ] = phase4_db();
+	[ $wpdb, $db ] = shop_database();
 	$lock          = new Lock( $db, 'wp_options', 'ikes_fast_site_search_lock' );
 	expect( $lock->acquire() )->toBeTrue();
 

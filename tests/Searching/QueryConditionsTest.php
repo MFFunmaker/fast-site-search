@@ -29,7 +29,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use Tests\Fakes\SqliteWpdb;
 
-function phase1_db(): array {
+function posts_database(): array {
 	$wpdb = new SqliteWpdb();
 	$db   = new Database( $wpdb );
 	$wpdb->query( "CREATE TABLE wp_options (option_name VARCHAR(191) PRIMARY KEY, option_value LONGTEXT NOT NULL, autoload VARCHAR(20) NOT NULL DEFAULT 'yes')" );
@@ -63,7 +63,7 @@ it( 'rewrites YEAR/MONTH/DAYOFMONTH into sargable ranges without breaking string
 } );
 
 it( 'preserves kind predicates and sargable date bounds in QueryEligibility when PostFilter queries wp_posts', function () {
-	[ $wpdb, $db ] = phase1_db();
+	[ $wpdb, $db ] = posts_database();
 
 	for ( $i = 1; $i <= 1200; $i++ ) {
 		$year   = 2018 + ( $i % 5 );
@@ -88,7 +88,7 @@ it( 'preserves kind predicates and sargable date bounds in QueryEligibility when
 } );
 
 it( 'orders large date-sorted result sets via covering-index cursor pull without huge IN lists, including ties and sparse fallback', function ( string $orderby ) {
-	[ $wpdb, $db ] = phase1_db();
+	[ $wpdb, $db ] = posts_database();
 
 	// 1,600 posts with intentional timestamp ties across batches.
 	for ( $i = 1; $i <= 1600; $i++ ) {
@@ -121,7 +121,7 @@ it( 'orders large date-sorted result sets via covering-index cursor pull without
 ) );
 
 it( 'combines metadata into one query, point-seeks sparse candidates, binary-searches blobs, and matches full BM25F exactly', function () {
-	[ $wpdb, $db ] = phase1_db();
+	[ $wpdb, $db ] = posts_database();
 	$tables        = new Tables( $db, 'wp_', 1 );
 	$tables->create();
 
