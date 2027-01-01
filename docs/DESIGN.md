@@ -56,7 +56,7 @@ Each time is for a whole `WP_Query` of ten results without any cache, on the 171
 The last row is the slowest search found. None of these took more than 20 MB of memory, or more than 1 MB on a site with 3,633
 posts.
 
-An index of them takes about 38 seconds and 284 MB. For 3,633 posts it is 2 seconds.
+An index of them takes about 38 seconds and 129 MB, where the posts themselves take 269. For 3,633 posts it is 2 seconds and 4 MB.
 
 ## Bounded contexts
 
@@ -115,22 +115,32 @@ Each index is a *generation* with its own tables, `wp_ikes_fast_site_search_<num
 
 | Table | Primary key | Holds |
 |---|---|---|
-| `terms` | `term` | Every term with its stem, and how many posts have it |
-| `postings` | `term_id, first_post` | Where each term occurs: blocks of post IDs, fields, counts and lengths, packed |
-| `nearby` | `place` | Terms that are spelled alike, by what is left of them without a letter or two |
+| `terms` | `first` | All terms, about a hundred in a row: how many posts have each, which terms have it as their stem, and where it occurs if that is in few places |
+| `postings` | `term_id, first_post` | Where each of the other terms occurs: blocks of post IDs, fields, counts and lengths, packed |
+| `words` | `length, first` | All words that a misspelled one can mean, by their length, and the site's most common words |
 | `posts` | `post_id` | What the index has of each post, so that it can be taken out again, and whether only members may read it |
 | `fields`, `kinds` | `id` | Names of fields, and of post types with statuses, with totals |
 | `changes` | `post_id` | Posts that changed and wait, and those that failed with the reason |
 | `drafts` | `slice, source, part` | What a new index has read and not sorted yet |
 
 **Why packed blocks.** With a row for each occurrence, a search for a common word reads hundreds of thousands of rows. Blocks
-that PHP scores were 10 to 25 times as fast as the best SQL statement found, with the same ten results, and the postings of
-the largest collection take 94 MB instead of 692.
+that PHP scores were 10 to 25 times as fast as the best SQL statement found, with the same ten results.
 
-**Why they are not compressed.** A block has only the steps from one post to the next, and what many postings have in common it
-has once (`PostingBlock`). That makes a full one less than half as large as plain numbers. zlib made it an eighth smaller still,
-but then it took four times as long to unpack, and a search for common words unpacks hundreds. Each block ends with a checksum,
-so that a row which was cut off or changed doesn't quietly lose its posts.
+**Why they are not compressed.** A block has only the steps from one post to the next, nearly always in one byte, and what many
+postings have in common it has once (`PostingBlock`). That makes a full one a third as large as plain numbers. zlib made it an
+eighth smaller still, but then it took twice as long to unpack, and a search for common words unpacks hundreds. Each block ends
+with a checksum, so that a row which was cut off or changed doesn't quietly lose its posts.
+
+**Why neighbours share a row.** Of 342,000 terms, 327,000 are in so few places that their postings fit in 512 bytes, and most are
+in one post. With a row for each, what the database adds to every row and its copies of the term in three more indexes took 61 MB.
+About a hundred terms that follow each other in the alphabet, with their postings, are one row of two kilobytes after zlib
+(`TermPage`), and all of them are 8 MB. So these parts of the index are only ever expanded while somebody uses them. For a search
+that is one row for each word, which takes .03 ms. A post that is saved writes a hundred of them again, so a new one takes 54 ms
+instead of 25, after the answer to the browser.
+
+**Why a post has numbers for its words.** `posts` is only read when a post changes, and had as many bytes as the postings. Now
+the 8,192 most common words of the site have numbers (`CommonWords`), and only the others are spelled out. They are chosen when an
+index is made and stay as they are until the next one.
 
 **Weights are not in the index.** They belong to the engine, so changing one works at once.
 
@@ -467,9 +477,12 @@ Measured and not used:
 
 ### Typos
 
-About 80 % of misspellings are one wrong, missing, extra or swapped letter [3]. If two words are one such mistake apart, taking
-one letter out of each at most leaves the same text. `nearby` lists all terms by what is left of them, so finding those near a
-word is a few lookups by key [4]. PHP then orders them by edit distance, and by how common they are.
+About 80 % of misspellings are one wrong, missing, extra or swapped letter [3]. So most of the letters are still there and in
+order, and one regular expression finds all words that can be meant (`WordLists`). It goes over the words that have about as many
+letters, and 246,000 words are 4.5 MB. PHP then orders what it finds by edit distance, and by how common the words are.
+
+The first versions looked words up by what is left of them without a letter or two [4]. That was as fast, but the table for it was
+seven times as large, and each new word had to be written in up to 29 places.
 
 The word that was probably meant then stands for its other forms too, as if it had been typed right: "jaket" finds "jackets".
 Without that, a typo cost more than it had to. With one made-up typo in each search, nDCG@10 went from .303 to .308 on
@@ -478,7 +491,7 @@ It takes about 1 ms more for each misspelled word on the 171,332 posts of trec-c
 
 One mistake is looked for in words of four to seven letters, up to two in longer ones, and none in words with digits. Compared
 with the trigrams of the first version, this finds the word that was meant for 81 % of made-up typos in words of four or five
-letters instead of 74 %, and as many in longer words, two to four times as fast. It takes 32 MB instead of 181.
+letters instead of 74 %, and as many in longer words, two to four times as fast.
 
 ## The settings page
 

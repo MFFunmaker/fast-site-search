@@ -34,7 +34,7 @@ These are searches on a site with 171,332 posts, measured on a desktop computer:
 | Eight words | 32 ms | 1,078 ms |
 | A misspelled word | 4.5 ms | 1,043 ms, and it finds nothing |
 
-The slowest search in the tests took 137 ms. Making the index for all of those posts took 38 seconds, and it needs 284 MB. For a site with 3,633 posts it took 2 seconds.
+The slowest search in the tests took 137 ms. Making the index for all of those posts took 38 seconds, and it needs 129 MB. The posts themselves take 269 MB. For a site with 3,633 posts it took 2 seconds and needs 4 MB.
 
 [All the measurements](docs/DESIGN.md#measurements) are in the docs. They also show how good the results are.
 
