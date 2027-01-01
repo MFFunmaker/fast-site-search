@@ -122,7 +122,6 @@ it( 'keeps what is left out from visitors in every way that they can ask', funct
 	'an exact phrase'                => array( fn () => found( '"made of oak"' ) ),
 	'a word that must not be there'  => array( fn () => found( 'oak -walnut' ) ),
 	'a phrase in the order of dates' => array( fn () => found( '"made of oak"', array( 'orderby' => 'date' ) ) ),
-	'a search that WordPress answers' => array( fn () => found_by_wordpress( 'oak' ) ),
 	'a feed'                         => array( fn () => found( 'oak', array( 'feed' => 'rss2' ) ) ),
 	'a feed of an exact phrase'      => array( fn () => found( '"made of oak"', array( 'feed' => 'rss2' ) ) ),
 	'a feed of comments'             => array( fn () => posts_with_comments( new WP_Query( array( 's' => 'oak', 'feed' => 'comments-rss2', 'withcomments' => 1 ) ) ) ),
@@ -180,6 +179,61 @@ it( 'still finds everything in the admin', function () {
 	expect( found( 'oak' ) )->toEqualCanonicalizing( array( $shown, $hidden, $single ) )
 		->and( array_column( page_of_results( array( 's' => '' ) )->posts, 'ID' ) )->toEqualCanonicalizing( array( $shown, $hidden, $single ) );
 } );
+
+// So a shop shows products by a word that its owner has chosen, though customers can't look for some of them.
+it( 'only finds what plugins keep out of the index where a plugin has WordPress answer', function ( string $search ) {
+	$shown  = a_post( 'Table', 'Made of oak.' );
+	$kept   = a_post( 'Bench', 'Made of oak.' );
+	$single = a_post( 'Chest', 'Made of oak.' );
+	a_post( 'Stool', 'Made of oak.', array( 'post_date' => years_ago( 40 ) ) );
+	leave_out( 'older:30:post' );
+	leave_out_post( $single );
+
+	with_filter(
+		'ikes_fast_site_search_post_ids',
+		fn ( array $ids ) => array_diff( $ids, array( $kept ) ),
+		function () use ( $search, $shown, $kept ) {
+			do_action( 'ikes_fast_site_search_reindex', array( $kept ) );
+			end_request();
+
+			expect( found( $search ) )->toBe( array( $shown ) )
+				->and( found_by_wordpress( $search ) )->toEqualCanonicalizing( array( $shown, $kept ) );
+		}
+	);
+} )->with( array( 'oak', '"made of oak"', 'oak -walnut' ) );
+
+it( 'finds everything for an app of those who work on the site', function ( int $user, string $from, bool $by_plugin, bool $finds_all, string $words ) {
+	$shown = a_post( 'Table', 'Made of oak.' );
+	$kept  = a_post( 'Bench', 'Made of oak.' );
+	$old   = a_post( 'Stool', 'Made of oak.', array( 'post_date' => years_ago( 40 ) ) );
+	leave_out( 'older:30:post' );
+
+	$found = with_filter(
+		'ikes_fast_site_search_post_ids',
+		fn ( array $ids ) => array_diff( $ids, array( $kept ) ),
+		function () use ( $kept, $user, $from, $by_plugin, $words ) {
+			do_action( 'ikes_fast_site_search_reindex', array( $kept ) );
+			end_request();
+			wp_set_current_user( $user );
+			$_SERVER['HTTP_REFERER'] = $from;
+			$search                  = fn () => found( $words );
+
+			try {
+				return with_filter( 'wp_doing_ajax', '__return_true', $by_plugin ? fn () => by_wordpress( $search ) : $search );
+			} finally {
+				unset( $_SERVER['HTTP_REFERER'] );
+			}
+		}
+	);
+
+	expect( $found )->toEqualCanonicalizing( $finds_all ? array( $shown, $kept, $old ) : array( $shown, ...( $by_plugin ? array( $kept ) : array() ) ) );
+} )->with( array(
+	'which names no page'                       => array( 1, '', false, true ),
+	'which a plugin knows, from another site'   => array( 1, 'https://till.example/', true, true ),
+	'but not on a page of the site'             => array( 1, 'http://localhost/', false, false ),
+	'and not for a visitor who names no page'   => array( 0, '', false, false ),
+	'and not for a visitor whom a plugin knows' => array( 0, '', true, false ),
+) )->with( array( 'oak', '"made of oak"' ) );
 
 it( 'lets time pass', function () {
 	a_post( 'Oak table', '', array( 'post_date' => '2022-03-05 10:00:00' ) );
