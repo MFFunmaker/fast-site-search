@@ -162,7 +162,9 @@ A post that is saved is indexed right after the response is sent. Many at once w
 work through. So does a post with blocks or shortcodes that have to be printed, and on a site with a membership plugin the text of
 every post.
 
-- **An edit during indexing is not lost.** Each change has a revision, and only the revision that was read is ticked off.
+- **An edit during indexing is not lost.** Each change has a revision, and only the revision that was read is ticked off. That comes
+  right after the transaction in which the index changes. MariaDB 11.6 and later end a transaction that comes upon a row which
+  somebody else has changed since it began.
 - **What somebody saved last is indexed first.** Its revision is the time. So nobody waits until an import has been read. Posts
   that only show something that has changed, such as a synced pattern or the name of a category, have low ones and come after all
   others. On a site with 100,000 posts, of which 90,000 waited because of one pattern, new posts were found within five seconds.

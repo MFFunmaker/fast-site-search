@@ -24,19 +24,17 @@ final readonly class WpdbIndex implements Index {
 			return;
 		}
 
-		( $this->transaction )(
-			function () use ( $changes, $entries ): void {
-				$this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) );
+		( $this->transaction )( fn () => $this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) ) );
 
-				// Last, because a request that notes one of these posts meanwhile waits from here on.
-				foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
-					$this->db->run(
-						'DELETE FROM %i WHERE ' . implode( ' OR ', array_fill( 0, count( $chunk ), '(post_id = %d AND revision = %d)' ) ),
-						array( $this->tables->changes, ...array_merge( ...array_map( null, array_keys( $chunk ), $chunk ) ) )
-					);
-				}
-			}
-		);
+		// Not in the transaction. Newer versions of MariaDB end one that comes upon a row which another request has changed since
+		// it began, and somebody may have saved one of these posts again. If this process ends before it gets here, the posts are
+		// read once more, and the index has them already.
+		foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
+			$this->db->run(
+				'DELETE FROM %i WHERE ' . implode( ' OR ', array_fill( 0, count( $chunk ), '(post_id = %d AND revision = %d)' ) ),
+				array( $this->tables->changes, ...array_merge( ...array_map( null, array_keys( $chunk ), $chunk ) ) )
+			);
+		}
 	}
 
 	public function posts(): int {

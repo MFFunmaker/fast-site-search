@@ -34,8 +34,11 @@ final readonly class Worker {
 	/** The event that finds the posts with some text. */
 	public const string FIND = 'ikes_fast_site_search_find';
 
-	/** When every post was last compared with the index. */
-	public const string CHECKED_OPTION = 'ikes_fast_site_search_checked';
+	/**
+	 * When every post was last compared with the index. Bluehost's page cache is emptied whenever an option changes, unless the
+	 * name says that it is only a time.
+	 */
+	public const string CHECKED_OPTION = 'ikes_fast_site_search_last_check_time';
 
 	/** Seconds after a response, when a process of the web server is kept busy. */
 	private const float AFTER_RESPONSE = 2;

@@ -113,7 +113,7 @@ function hourly_check(): void {
  * What happens once a day: every post is compared with the index.
  */
 function check_everything(): void {
-	delete_option( 'ikes_fast_site_search_checked' );
+	delete_option( 'ikes_fast_site_search_last_check_time' );
 	hourly_check();
 }
 

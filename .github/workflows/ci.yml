@@ -40,6 +40,7 @@ jobs:
           - { php: '8.3', wordpress: '6.5', database: 'mysql:5.7' }
           - { php: '8.3', wordpress: latest, database: 'mariadb:10.11' }
           - { php: '8.5', wordpress: latest, database: 'mysql:8.0' }
+          - { php: '8.4', wordpress: latest, database: 'mariadb:11.8' }
           - { php: '8.5', wordpress: latest, database: 'mariadb:10.11', network: 1 }
     services:
       database:

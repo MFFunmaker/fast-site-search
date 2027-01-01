@@ -327,6 +327,33 @@ it( 'reads again what it could not read before', function ( string $statement, ?
 	'whether a few have one' => array( '/SELECT term_id, first_post, postings/', array( 3 => true, 1100 => true ), '1-500, 1001-1200' ),
 ) );
 
+it( 'keeps the note of a post that is saved once more while it is indexed', function () {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$changes = "{$GLOBALS['wpdb']->prefix}ikes_fast_site_search_9001_changes";
+	$this->db->run( "INSERT INTO $changes (post_id, revision) VALUES (5, 1), (6, 1)" );
+	$other    = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
+	$is_saved = false;
+
+	with_filter(
+		'query',
+		function ( string $sql ) use ( $other, $changes, &$is_saved ): string {
+			if ( ! $is_saved && preg_match( '/^(?:INSERT|REPLACE) .*_9001_posts/', $sql ) ) {
+				$is_saved = true;
+				$other->query( "INSERT INTO $changes (post_id, revision) VALUES (5, 2), (7, 2) ON DUPLICATE KEY UPDATE revision = VALUES( revision )" );
+			}
+
+			return $sql;
+		},
+		fn () => $this->storage->index( $generation )->apply( array( 5 => 1, 6 => 1 ), entries_of( array( 5 => array( 'title' => 'Oak' ), 6 => array( 'title' => 'Oak' ) ) ) )
+	);
+
+	$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint );
+	expect( $is_saved )->toBeTrue()
+		->and( all_occurrences( $reader, 'oak' ) )->toHaveCount( 2 )
+		->and( $this->db->column( "SELECT post_id FROM $changes ORDER BY post_id" ) )->toBe( array( '5', '7' ) );
+} );
+
 it( 'takes any text that the database can store', function () {
 	$generation = test_generation( 9001 );
 	$this->storage->create( $generation );
@@ -343,6 +370,42 @@ it( 'takes any text that the database can store', function () {
 		}
 	}
 } );
+
+it( 'keeps words as they are, whatever character set the connection has', function ( string $charset, bool $is_new ) {
+	$generation = test_generation( 9001 );
+	$long       = 'превысокомногорассмотрительствующий';
+	$field      = str_repeat( 'ß', 150 );
+	$entries    = entries_of( array( 5 => array( $field => "Пшеница $long žluťoučký" ) ) );
+	$this->storage->create( $generation );
+
+	try {
+		mysqli_set_charset( $GLOBALS['wpdb']->dbh, $charset );
+
+		if ( $is_new ) {
+			$draft = $this->storage->draft( $generation );
+			array_map( $draft->add( ... ), $entries );
+			$draft->save( 1 );
+
+			while ( $draft->sort_next() ) {
+				continue;
+			}
+		} else {
+			$this->storage->index( $generation )->apply( array( 5 => 1 ), $entries );
+		}
+
+		$reader = new WpdbIndexReader( $this->db, new Tables( $this->db, $GLOBALS['wpdb']->prefix, 9001 ), $generation->blueprint );
+		$texts  = fn ( string $beginning ) => array_column( $reader->terms_starting_with( $beginning, 10 ), 'text' );
+
+		expect( all_occurrences( $reader, $long ) )->toHaveCount( 1 )
+			->and( $texts( 'пш' ) )->toBe( array( 'пшеница' ) )
+			->and( $texts( 'пше' ) )->toBe( array( 'пшеница' ) )
+			->and( $texts( 'žl' ) )->toHaveCount( 1 )
+			->and( array_column( $reader->terms_near( 'пшенца', 1 ), 'text' ) )->toBe( array( 'пшеница' ) )
+			->and( array_column( $reader->fields(), 'name' ) )->toBe( array( $field ) );
+	} finally {
+		mysqli_set_charset( $GLOBALS['wpdb']->dbh, $GLOBALS['wpdb']->charset );
+	}
+} )->with( array( 'latin1', 'utf8', 'utf8mb4' ) )->with( array( 'a changed index' => false, 'a new index' => true ) );
 
 it( 'reads normal posts in one pass, and only very long ones on their own', function () {
 	$long = trim( str_repeat( 'alpine ', 1500 ) );
