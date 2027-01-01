@@ -174,6 +174,41 @@ it( 'puts many posts in the order that WordPress would', function ( array $query
 	'by type'      => array( array( 'orderby' => array( 'type' => 'ASC', 'modified' => 'DESC' ), 'post_type' => array( 'post', 'page' ) ) ),
 ) );
 
+it( 'never lets the database compare each post that was found with all others', function ( array $query, int $more ) {
+	global $wpdb;
+	[ $join, $where, $groupby, $orderby ] = clauses_of( $query );
+	$columns = 'post_author, post_date, post_date_gmt, post_modified, post_modified_gmt, post_title, post_content, post_excerpt, post_status, post_type, to_ping, pinged, post_content_filtered';
+
+	// Four times as many posts.
+	for ( $i = 0; $i < 2; $i++ ) {
+		$wpdb->query( "INSERT INTO $wpdb->posts ($columns) SELECT $columns FROM $wpdb->posts" );
+	}
+
+	$expected = array_map( intval( ... ), $this->db->column( "SELECT ID FROM $wpdb->posts WHERE 1=1 $where ORDER BY $orderby, ID DESC" ) );
+	$order    = new PostOrder( $this->db, $wpdb->posts, $join, $where, $groupby, $orderby );
+	$others   = array();
+	$explain  = function ( string $sql ) use ( &$others ) {
+		if ( str_starts_with( $sql, 'SELECT' ) ) {
+			// How the database goes from a row of the first table to one of the next. What it makes of a long list comes before that.
+			$tables = array_filter( $GLOBALS['wpdb']->dbh->query( "EXPLAIN $sql" )->fetch_all( MYSQLI_ASSOC ), fn ( array $table ) => in_array( $table['select_type'], array( 'SIMPLE', 'PRIMARY' ), true ) );
+			$others = array_merge( $others, array_slice( array_column( $tables, 'type' ), 1 ) );
+		}
+
+		return $sql;
+	};
+
+	expect( count( $expected ) )->toBeGreaterThan( 4000 );
+	// Only the last ones are found, and others that are gone by now. So looking at the first ones of all posts doesn't help.
+	$ids = array( ...array_slice( $expected, -1001 ), ...range( 1, $more ) );
+
+	with_filter( 'query', $explain, fn () => expect( $order->slice( $ids, 0, 10 ) )->toBe( array_slice( $expected, -1001, 10 ) ) );
+	expect( array_diff( $others, array( 'eq_ref' ) ) )->toBe( array() );
+} )->with( array(
+	'newest first' => array( array( 'orderby' => 'date' ) ),
+	'oldest first' => array( array( 'orderby' => 'date', 'order' => 'ASC' ) ),
+	'by title'     => array( array( 'orderby' => 'title', 'order' => 'ASC' ) ),
+) )->with( array( 'many' => 10, 'very many' => 5000 ) );
+
 it( 'takes a percent sign in the condition of another plugin for what it is', function ( string $order ) {
 	global $wpdb;
 	[ $join, $where, $groupby, $orderby ] = clauses_of( array( 'orderby' => 'date', 'order' => $order ) );

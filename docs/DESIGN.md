@@ -368,6 +368,11 @@ and reading many of its rows is by far the slowest part of a search. The time fo
 | One author | 440 ms | 26 ms |
 | A price | 830 ms | 38 ms |
 
+**Another order than the best first.** For a list by date the newest posts of all are looked at first, because most searches find
+ten of them there. When they don't, or for another order, the database sorts the posts that were found. It gets them as a list in
+JSON, which takes 2 ms for 1,100 posts and up to 92 for 60,000 (`PostOrder`). Together with a hint against the primary key, the same
+statement took minutes. So a test reads the database's plan.
+
 ### What a search doesn't have to read
 
 - **A word that says little about a post is only looked up for posts that can win with it.** The most common words of a search
