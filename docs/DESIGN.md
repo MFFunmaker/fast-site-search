@@ -552,6 +552,10 @@ shows the results of their own site next to the controls, and a control changes 
   one moved. There are no shortcuts of a single letter (WCAG 2.1.4), and Ctrl+S, Ctrl+Z and Ctrl+Shift+Z do what they always do.
 - **Nothing is saved by itself.** Visitors keep their results until the owner saves. Until then each change can be undone, and so
   can discarding all of them.
+- **Each tab has an address of its own, and all of them are on the page.** They are links that work without JavaScript, and the
+  sections of the other tabs are only hidden. So there is one set of changes and one bar to save them. Undoing something, or
+  saving while something is wrong, goes to the tab where that is. A new tab is a line in `SettingsPage::tabs()` and sections that
+  say `data-on`.
 - **The page works on the index while it is open,** two seconds per request, and shows how far it is. So an index gets
   ready on a site where WP-Cron doesn't run. Posts that have to be printed it leaves to `wp-cron.php`, which it calls itself,
   because whoever sees this page is logged in. An argument in the address says that this is about the index (`Worker`). On a
@@ -572,7 +576,7 @@ shows the results of their own site next to the controls, and a control changes 
   WordPress 6.5 and the latest, and on a network.
 - `tests/plugins`: a script that tries the real membership plugins on a site that has them. For each kind of rule it looks at the
   page and the search as a visitor, before, during and after.
-- `tests/scripts`: the ranking in the browser, with Node.js and nothing else.
+- `tests/scripts`: the ranking in the browser and what the settings page's scripts decide, with Node.js and nothing else.
 
 ## Add-ons
 
