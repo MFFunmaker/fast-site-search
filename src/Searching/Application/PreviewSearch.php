@@ -50,7 +50,7 @@ final readonly class PreviewSearch {
 		$posts    = array_values( array_unique( array( ...$best, ...$others->posts ) ) );
 		$before   = array_flip( ( $this->search_posts )( $search, $current, $found, most: self::COMPARED )?->best( 0, self::COMPARED ) ?? array() );
 		$findings = new Findings( $this->occurrences );
-		$evidence = $findings->evidence( $ranking, $posts );
+		$evidence = $findings->evidence( $ranking, $posts, $tried );
 		$fields   = Findings::fields( $evidence );
 
 		return new Preview(

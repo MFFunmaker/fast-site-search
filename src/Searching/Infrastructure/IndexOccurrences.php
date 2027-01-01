@@ -24,8 +24,8 @@ final class IndexOccurrences implements Occurrences {
 	/** @var array<int, Occurrence> */
 	private array $meanings = array();
 
-	/** @var array{Engine, Eligibility, array<int, bool>, array<int, float>, array<int, float>, array<int, float>}|null */
-	private ?array $compiled = null;
+	/** @var array<int, array{Engine, Eligibility, array<int, bool>, array<int, float>, array<int, float>, array<int, float>}> By engine: a search has one more for plain words. */
+	private array $compiled = array();
 
 	public function __construct(
 		private readonly IndexReader $index,
@@ -61,7 +61,9 @@ final class IndexOccurrences implements Occurrences {
 			return array();
 		}
 
-		if ( $this->compiled === null || $this->compiled[0] !== $engine || $this->compiled[1] !== $eligibility ) {
+		$compiled = $this->compiled[ spl_object_id( $engine ) ] ?? null;
+
+		if ( $compiled === null || $compiled[0] !== $engine || $compiled[1] !== $eligibility ) {
 			$this->kinds  ??= $this->index->kinds();
 			$this->fields ??= $this->index->fields();
 			$allowed_kinds = array();
@@ -87,14 +89,16 @@ final class IndexOccurrences implements Occurrences {
 				}
 			}
 
-			$this->compiled = array( $engine, $eligibility, $allowed_kinds, $field_weight, $field_base, $field_slope );
+			$compiled = array( $engine, $eligibility, $allowed_kinds, $field_weight, $field_base, $field_slope );
+
+			$this->compiled[ spl_object_id( $engine ) ] = $compiled;
 		}
 
-		return $this->index->score_codes( $codes, $this->compiled[2], $this->compiled[3], $this->compiled[4], $this->compiled[5] );
+		return $this->index->score_codes( $codes, $compiled[2], $compiled[3], $compiled[4], $compiled[5] );
 	}
 
 	public function release(): void {
-		$this->compiled = null;
+		$this->compiled = array();
 		$this->index->release();
 	}
 

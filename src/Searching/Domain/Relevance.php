@@ -35,8 +35,11 @@ final class Relevance {
 	/** @var array<int, array<int, float>> Some posts that meet a clause, and perhaps can be results. */
 	private array $samples = array();
 
-	/** @var array<int, float> What each code of an occurrence is worth. */
-	private array $values = array();
+	/** @var array<int, array<int, float>> What each code of an occurrence is worth: for plain words at 1, and for others at 0. */
+	private array $values = array( array(), array() );
+
+	/** The engine as it values plain words. */
+	private readonly Engine $plain;
 
 	/**
 	 * @param int $posts How many posts there are.
@@ -46,7 +49,9 @@ final class Relevance {
 		private readonly Engine $engine,
 		private readonly Eligibility $eligibility,
 		private readonly int $posts,
-	) {}
+	) {
+		$this->plain = $engine->for_plain_words();
+	}
 
 	/**
 	 * @param int|null $most How many of the best posts are wanted, or null for all.
@@ -352,26 +357,29 @@ final class Relevance {
 			foreach ( $this->occurrences->of( array_map( strval( ... ), array_keys( $weights ) ), $only, ...$part ) as $term => [ $post_id, $steps, $numbers, $codes ] ) {
 				$term_weight = $weights[ $term ];
 				$is_farther  = $term_weight < $nearest;
+				$is_plain    = $reading->is_plain_word( (string) $term );
+				$engine      = $is_plain ? $this->plain : $this->engine;
+				$values      = &$this->values[ (int) $is_plain ];
 
 				// When all posts matter, evaluate the block's unique code palette once in bulk via algebraic partial evaluation.
 				if ( $only === null ) {
 					$unknown = array();
 
 					foreach ( $codes as $code ) {
-						if ( ! isset( $this->values[ $code ] ) ) {
+						if ( ! isset( $values[ $code ] ) ) {
 							$unknown[ $code ] = $code;
 						}
 					}
 
 					if ( $unknown ) {
-						$this->values += $this->occurrences->evaluate_codes( array_values( $unknown ), $this->engine, $this->eligibility );
+						$values += $this->occurrences->evaluate_codes( array_values( $unknown ), $engine, $this->eligibility );
 					}
 
 					$block_values = array();
 					$has_positive = false;
 
 					foreach ( $codes as $number => $code ) {
-						$val                     = $this->values[ $code ];
+						$val                     = $values[ $code ];
 						$block_values[ $number ] = $val;
 
 						if ( $val > 0.0 ) {
@@ -443,7 +451,7 @@ final class Relevance {
 						}
 
 						$code  = $codes[ $i ];
-						$value = $this->values[ $code ] ??= $this->value( $code );
+						$value = $values[ $code ] ??= $this->value( $code, $engine );
 
 						if ( $value <= 0.0 ) {
 							continue;
@@ -464,7 +472,7 @@ final class Relevance {
 						}
 
 						$code  = $codes[ $numbers[ $i ] ];
-						$value = $this->values[ $code ] ??= $this->value( $code );
+						$value = $values[ $code ] ??= $this->value( $code, $engine );
 
 						if ( $value <= 0.0 ) {
 							continue;
@@ -504,8 +512,8 @@ final class Relevance {
 		return $best;
 	}
 
-	private function value( int $code ): float {
-		$evaluated = $this->occurrences->evaluate_codes( array( $code ), $this->engine, $this->eligibility );
+	private function value( int $code, Engine $engine ): float {
+		$evaluated = $this->occurrences->evaluate_codes( array( $code ), $engine, $this->eligibility );
 
 		return $evaluated[ $code ] ?? 0.0;
 	}

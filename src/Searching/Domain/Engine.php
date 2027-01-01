@@ -24,16 +24,25 @@ final readonly class Engine {
 	);
 
 	/**
+	 * How much of its weight a product number has for a plain word. Somebody who types "bag" finds BAG-104 with it, but that
+	 * may be a pad, so the bags come first. A product with a hundred variations has a hundred such numbers, and not even all
+	 * of them together should count as much as one "bag" in a text. With a power of two the browser calculates exactly the same.
+	 */
+	private const float PLAIN_WORD_IN_CODE = 1 / 4096;
+
+	/**
 	 * @param array<string, float> $weights        By field name, or "meta:*", "taxonomy:*" and "*" for all others. A field
 	 *     with weight 0, or without one, is not searched.
 	 * @param Synonyms             $synonyms
 	 * @param list<string>         $optional_words Such as "the" and "of". They count when a post has them, but a post can
 	 *     do without.
+	 * @param list<string>         $code_fields    Those with product numbers.
 	 */
 	public function __construct(
 		private array $weights,
 		public Synonyms $synonyms,
 		private array $optional_words = array(),
+		private array $code_fields = array(),
 	) {
 		foreach ( $weights as $weight ) {
 			if ( ! is_finite( $weight ) || $weight < 0 ) {
@@ -47,6 +56,20 @@ final readonly class Engine {
 	 */
 	public function value( Occurrence $occurrence ): float {
 		return $this->weight( $occurrence->field ) * self::amount( $occurrence );
+	}
+
+	/**
+	 * How much of the field's weight counts for a plain word, from 0 to 1.
+	 */
+	public function share_of_plain_word( string $field ): float {
+		return in_array( $field, $this->code_fields, true ) ? self::PLAIN_WORD_IN_CODE : 1.0;
+	}
+
+	/**
+	 * The same engine, as it values plain words.
+	 */
+	public function for_plain_words(): self {
+		return $this->with_weights( array_combine( $this->code_fields, array_map( fn ( string $field ) => $this->weight( $field ) * $this->share_of_plain_word( $field ), $this->code_fields ) ) );
 	}
 
 	/**
@@ -76,7 +99,7 @@ final readonly class Engine {
 	 * @param list<string> $fields
 	 */
 	public function only( array $fields ): self {
-		return new self( array_combine( $fields, array_map( $this->weight( ... ), $fields ) ), $this->synonyms, $this->optional_words );
+		return new self( array_combine( $fields, array_map( $this->weight( ... ), $fields ) ), $this->synonyms, $this->optional_words, $this->code_fields );
 	}
 
 	/**
@@ -92,7 +115,7 @@ final readonly class Engine {
 	 * @param array<string, float> $weights
 	 */
 	public function with_weights( array $weights ): self {
-		return new self( $weights + $this->weights, $this->synonyms, $this->optional_words );
+		return new self( $weights + $this->weights, $this->synonyms, $this->optional_words, $this->code_fields );
 	}
 
 	/**
@@ -105,7 +128,7 @@ final readonly class Engine {
 	}
 
 	/**
-	 * Deterministic compact fingerprint of weights, synonyms, and optional words for cache keying without serializing objects.
+	 * Deterministic compact fingerprint of all that an engine is made of, for cache keying without serializing objects.
 	 */
 	public function signature(): string {
 		$weights = $this->weights;
@@ -116,6 +139,6 @@ final readonly class Engine {
 			$weight_parts[] = $field . ':' . $weight;
 		}
 
-		return md5( implode( '|', $weight_parts ) . "\0" . $this->synonyms->signature() . "\0" . implode( ',', $this->optional_words ) );
+		return md5( implode( '|', $weight_parts ) . "\0" . $this->synonyms->signature() . "\0" . implode( ',', $this->optional_words ) . "\0" . implode( "\0", $this->code_fields ) );
 	}
 }

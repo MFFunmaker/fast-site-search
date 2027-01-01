@@ -14,11 +14,14 @@ final readonly class Word {
 	 *     something else.
 	 * @param bool                   $is_start  Whether it is a single character of a script without spaces, which is
 	 *     indexed only together with the one after it.
+	 * @param bool                   $is_in_number  Whether it was typed as a part of something longer with digits that became
+	 *     several words: the "red" of "bag-1-red-xl-uk".
 	 */
 	public function __construct(
 		public array $terms,
 		public ?string $whole = null,
 		public bool $is_number = false,
 		public bool $is_start = false,
+		public bool $is_in_number = false,
 	) {}
 }

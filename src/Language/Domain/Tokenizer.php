@@ -162,7 +162,10 @@ final readonly class Tokenizer {
 				continue;
 			}
 
-			foreach ( $this->split( $written, true ) as $word ) {
+			$split        = $this->split( $written, true );
+			$is_in_number = count( $split ) > 1 && preg_match( '/\p{N}/u', $written ) === 1;
+
+			foreach ( $split as $word ) {
 				$terms = array_values( array_filter( $word->terms, $this->is_word_length( ... ) ) );
 
 				if ( ! $terms ) {
@@ -170,9 +173,9 @@ final readonly class Tokenizer {
 				}
 
 				$whole   = $word->whole !== null && $this->is_word_length( $word->whole ) ? $word->whole : null;
-				$words[] = $terms === $word->terms && $whole === $word->whole
+				$words[] = $terms === $word->terms && $whole === $word->whole && ! $is_in_number
 					? $word
-					: new Word( $terms, $whole, $word->is_number && $whole !== null, $word->is_start );
+					: new Word( $terms, $whole, $word->is_number && $whole !== null, $word->is_start, $is_in_number );
 			}
 		}
 

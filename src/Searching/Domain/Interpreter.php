@@ -45,10 +45,10 @@ final readonly class Interpreter {
 		$word = $typed->word;
 
 		if ( $word->is_start ) {
-			return self::clause( $word->terms[0], array( $this->starting_with( $word->terms[0] ) ) );
+			return self::clause( $word->terms[0], array( Reading::of( $word )->with_all( $this->dictionary->starting_with( $word->terms[0] ), Closeness::SAME ) ) );
 		}
 
-		$whole = $word->whole === null ? Reading::empty() : $this->reading( $word->whole, $typed->may_be_unfinished, $synonyms, $forms, $stem_cache );
+		$whole = $word->whole === null ? Reading::empty() : $this->reading( Reading::of( $word, true ), $word->whole, $typed->may_be_unfinished, $synonyms, $forms, $stem_cache );
 
 		// The parts of a number mean something else, so they are only looked for when the site doesn't have the whole.
 		if ( $word->is_number && ! $whole->is_empty() ) {
@@ -59,7 +59,7 @@ final readonly class Interpreter {
 		$last    = count( $word->terms ) - 1;
 
 		foreach ( $word->terms as $i => $term ) {
-			$reading = $this->reading( $term, $typed->may_be_unfinished && $i === $last, $synonyms, $forms, $stem_cache );
+			$reading = $this->reading( Reading::of( $word ), $term, $typed->may_be_unfinished && $i === $last, $synonyms, $forms, $stem_cache );
 
 			if ( $is_doubtful || ( $reading->is_empty() && $whole->is_empty() ) ) {
 				$reading = $this->with_corrections( $term, $reading );
@@ -75,11 +75,10 @@ final readonly class Interpreter {
 	 * @param array<int|string, list<KnownTerm>> $forms      By stem.
 	 * @param array<string, string>              $stem_cache Memoized stem per term.
 	 */
-	private function reading( string $term, bool $may_be_unfinished, Synonyms $synonyms, array $forms, array &$stem_cache ): Reading {
-		$reading = Reading::empty();
-		$stem    = $stem_cache[ $term ] ??= $this->stemmer->stem( $term );
-		$exact   = array();
-		$others  = array();
+	private function reading( Reading $reading, string $term, bool $may_be_unfinished, Synonyms $synonyms, array $forms, array &$stem_cache ): Reading {
+		$stem   = $stem_cache[ $term ] ??= $this->stemmer->stem( $term );
+		$exact  = array();
+		$others = array();
 
 		foreach ( $forms[ $stem ] ?? array() as $known ) {
 			if ( $known->text === $term ) {
@@ -107,10 +106,6 @@ final readonly class Interpreter {
 		}
 
 		return $reading;
-	}
-
-	private function starting_with( string $character ): Reading {
-		return Reading::empty()->with_all( $this->dictionary->starting_with( $character ), Closeness::SAME );
 	}
 
 	/**

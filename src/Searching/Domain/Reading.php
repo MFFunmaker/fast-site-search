@@ -2,22 +2,46 @@
 
 namespace IkesFastSiteSearch\Searching\Domain;
 
+use IkesFastSiteSearch\Language\Domain\Word;
+
 /**
  * One way to understand a typed word: the terms that may stand for it, and how near each one is.
  */
 final readonly class Reading {
 
+	/** "A4" and "42" are words and sizes more often than parts of a product number. */
+	private const int SHORTEST_CODE = 3;
+
 	/**
 	 * @param array<int|string, KnownTerm> $terms     By text.
 	 * @param array<int|string, Closeness> $closeness By text.
+	 * @param bool                         $is_code   Whether what was typed looks like a product number.
+	 * @param bool                         $is_whole  Whether it takes the parts of a word together.
 	 */
 	private function __construct(
 		private array $terms = array(),
 		private array $closeness = array(),
+		private bool $is_code = false,
+		private bool $is_whole = false,
 	) {}
 
 	public static function empty(): self {
 		return new self();
+	}
+
+	/**
+	 * An empty one.
+	 *
+	 * @param Word $word     The word as it was typed, with all of its parts: the "bag" of "bag-104" is no plain word.
+	 * @param bool $is_whole Whether it takes these parts together: "wifi" for "wi-fi".
+	 */
+	public static function of( Word $word, bool $is_whole = false ): self {
+		$written = $word->whole ?? implode( '', $word->terms );
+
+		return new self(
+			is_code: $word->is_in_number || ( mb_strlen( $written ) >= self::SHORTEST_CODE && preg_match( '/\p{N}/u', $written ) === 1 ),
+			is_whole: $is_whole
+		);
 	}
 
 	/**
@@ -33,7 +57,7 @@ final readonly class Reading {
 		$terms[ $term->text ]  = $term;
 		$levels[ $term->text ] = $closeness;
 
-		return new self( $terms, $levels );
+		return new self( $terms, $levels, $this->is_code, $this->is_whole );
 	}
 
 	/**
@@ -54,7 +78,7 @@ final readonly class Reading {
 			}
 		}
 
-		return $changed ? new self( $all, $levels ) : $this;
+		return $changed ? new self( $all, $levels, $this->is_code, $this->is_whole ) : $this;
 	}
 
 	public function is_empty(): bool {
@@ -80,6 +104,14 @@ final readonly class Reading {
 	 */
 	public function corrections(): array {
 		return array_filter( $this->terms, fn ( KnownTerm $term ) => $this->closeness[ $term->text ] === Closeness::MISSPELLED );
+	}
+
+	/**
+	 * Whether a term is a plain word, which says little about a post that has it in a product number. Without any digit, only
+	 * exactly what was typed in parts can be such a number: "woo-hoodie".
+	 */
+	public function is_plain_word( string $term ): bool {
+		return ! $this->is_code && ! ( $this->is_whole && ( $this->closeness[ $term ] ?? null ) === Closeness::SAME );
 	}
 
 	/**
