@@ -90,11 +90,19 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function members_only(): array {
-		return array_map( intval( ... ), $this->db->column( 'SELECT post_id FROM %i WHERE members_only = 1 ORDER BY post_id', array( $this->tables->posts ) ) );
+		$post_ids = $this->db->column( 'SELECT post_id FROM %i WHERE members_only = 1 ORDER BY post_id', array( $this->tables->posts ) );
+
+		// Of a post that waits to be read nobody has asked yet.
+		if ( MembersOnly::is_active() ) {
+			array_push( $post_ids, ...$this->db->column( 'SELECT post_id FROM %i', array( $this->tables->changes ) ) );
+		}
+
+		return array_values( array_unique( array_map( intval( ... ), $post_ids ) ) );
 	}
 
 	public function is_members_only( int $post_id ): bool {
-		return $this->members_only_map[ $post_id ] ??= (bool) $this->db->value( 'SELECT members_only FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) );
+		return $this->members_only_map[ $post_id ] ??= $this->db->value( 'SELECT members_only FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) )
+			|| ( MembersOnly::is_active() && $this->db->value( 'SELECT post_id FROM %i WHERE post_id = %d', array( $this->tables->changes, $post_id ) ) );
 	}
 
 	public function fields(): array {

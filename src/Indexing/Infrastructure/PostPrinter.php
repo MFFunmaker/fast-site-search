@@ -170,7 +170,6 @@ final class PostPrinter {
 		$this->sandbox->enter( $post, $this->refuse( ... ) );
 
 		add_filter( 'pre_do_shortcode_tag', $this->shortcode( ... ), PHP_INT_MAX, 4 );
-		add_filter( 'render_block', $this->keep_fields( ... ), PHP_INT_MIN, 2 );
 		add_action( 'the_post', $this->note_listing( ... ) );
 		add_filter( 'the_title', $this->without_others( ... ), PHP_INT_MAX, 2 );
 		add_filter( 'get_the_excerpt', $this->without_others( ... ), PHP_INT_MAX, 2 );
@@ -203,8 +202,9 @@ final class PostPrinter {
 			return apply_filters( 'do_shortcode_tag', $output, $name, $attributes, $found ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own.
 		};
 
-		// Its attributes are read as they are in posts that nothing has to be printed for.
-		return ( $this->prints( $name, self::has_text( $content ) ) ? $this->run( $name, $run ) : null ) ?? ' ' . PostText::shown_attributes( $found[3] ) . ' ';
+		// Its attributes are read as they are in posts that nothing has to be printed for. When it fails, it may be because it
+		// keeps them from visitors.
+		return $this->prints( $name, self::has_text( $content ) ) ? $this->run( $name, $run ) ?? ' ' : ' ' . PostText::shown_attributes( $found[3] ) . ' ';
 	}
 
 	/**
@@ -224,7 +224,8 @@ final class PostPrinter {
 			$run          = fn () => $is_a_pattern ? self::pattern( $callback, $attributes, $content, $block ) : call_user_func( $callback, $attributes, $content, $block );
 			$text         = ! $is_of_a_shop && $this->prints( $name, self::has_text( $content ) ) ? $this->run( $name, $run ) : null;
 
-			return $text ?? PostText::fields_of( $name, (array) $attributes );
+			// Nobody knows whether visitors see what is stored in it.
+			return $text ?? '';
 		};
 	}
 
@@ -253,17 +254,6 @@ final class PostPrinter {
 			self::$unfinished[ $name ] = $times + 1;
 			throw $error;
 		}
-	}
-
-	/**
-	 * A block of a plugin that is turned off is shown as it is stored.
-	 *
-	 * @param array<string, mixed> $block
-	 */
-	private function keep_fields( mixed $content, array $block ): mixed {
-		$name = (string) $block['blockName'];
-
-		return WP_Block_Type_Registry::get_instance()->is_registered( $name ) ? $content : PostText::fields_of( $name, (array) $block['attrs'] ) . $content;
 	}
 
 	private function prints( string $name, bool $encloses = false ): bool {

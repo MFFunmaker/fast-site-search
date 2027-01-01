@@ -98,7 +98,7 @@ Ike builds WordPress plugins. He looks grumpy because he has seen what slow, blo
 2. The index is made in the background. That takes seconds on a small site and a few minutes on a very large one. Until it is ready, WordPress answers searches as before.
 3. Settings > Fast Site Search shows how far it is. There you can also try searches, and change what counts.
 
-The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp ikes-fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post.
+The background work runs with WP-Cron, which needs visitors. On a site without any, or with WP-Cron turned off, keep the settings page open until the index is ready, run `wp ikes-fast-site-search rebuild`, or let your server run WP-Cron. It is also needed after you have saved a post with synced patterns, shortcodes or blocks of other plugins: what these show, and the text inside them, is read in the background, a moment later than the rest of the post. With a membership plugin the whole text of a saved post waits for this, because the plugin may not have saved yet who may read it. Its title, terms and author are found at once.
 
 It needs PHP 8.3 or newer with the mbstring extension. It is tested with MySQL 5.7 and 8.0 and with MariaDB 10.11.
 

@@ -39,16 +39,13 @@ final readonly class PostText {
 		$this->shortcode = $names === '' ? null : "~\[/?+(?:$names)(?![\w-])(" . sprintf( self::ATTRIBUTES, '\]' ) . ')\]~';
 	}
 
-	public function of( ?string $html, bool $with_blocks = true ): string {
+	public function of( ?string $html ): string {
 		$text = (string) $html;
 
 		// Most titles and names are only text.
 		if ( strpbrk( $text, '<[&' ) === false ) {
 			return $text;
 		}
-
-		// Extract ACF block JSON before shortcodes are rewritten so attributes can't break the JSON.
-		$fields = $with_blocks && str_contains( $text, '<' ) ? $this->block_fields( $text ) : '';
 
 		if ( $this->shortcode !== null && str_contains( $text, '[' ) ) {
 			$text = preg_replace_callback( $this->shortcode, fn ( array $found ) => ' ' . self::shown_attributes( $found[1] ) . ' ', $text ) ?? $text;
@@ -66,11 +63,7 @@ final readonly class PostText {
 			$text = preg_replace( array_keys( $this->tag_rules ), array_values( $this->tag_rules ), $text ) ?? wp_strip_all_tags( str_replace( '<', ' <', $text ) );
 		}
 
-		if ( str_contains( $text, '&' ) ) {
-			$text = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-		}
-
-		return $fields === '' ? $text : "$text $fields";
+		return str_contains( $text, '&' ) ? html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) : $text;
 	}
 
 	/**
@@ -80,15 +73,6 @@ final readonly class PostText {
 		preg_match_all( '~(?<![\w-])(?:' . self::SHOWN . ')\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', $attributes, $found );
 
 		return implode( ' ', array_map( fn ( string $double, string $single ) => $double . $single, $found[1], $found[2] ) );
-	}
-
-	/**
-	 * The comment in which of() finds what was entered into a block of Advanced Custom Fields.
-	 *
-	 * @param array<string, mixed> $attributes
-	 */
-	public static function fields_of( string $block, array $attributes ): string {
-		return str_starts_with( $block, 'acf/' ) ? get_comment_delimited_block_content( $block, $attributes, '' ) : '';
 	}
 
 	/**
@@ -157,51 +141,5 @@ final readonly class PostText {
 		}
 
 		return $offset === 0 ? $html : $out . substr( $html, $offset );
-	}
-
-	/**
-	 * Advanced Custom Fields keeps what is entered into its blocks in the comment that marks the block.
-	 */
-	private function block_fields( string $html ): string {
-		if ( ! str_contains( $html, '<!-- wp:acf/' ) ) {
-			return '';
-		}
-
-		$texts  = array();
-		$offset = 0;
-
-		while ( true ) {
-			$start = strpos( $html, '<!-- wp:acf/', $offset );
-
-			if ( $start === false ) {
-				break;
-			}
-
-			$end = strpos( $html, '-->', $start + 12 );
-
-			if ( $end === false ) {
-				break;
-			}
-
-			$space = strpos( $html, ' ', $start + 12 );
-			$json  = $space !== false && $space < $end ? trim( substr( $html, $space + 1, $end - $space - 1 ) ) : '';
-
-			if ( str_ends_with( $json, '/' ) ) {
-				$json = rtrim( substr( $json, 0, -1 ) );
-			}
-
-			if ( str_starts_with( $json, '{' ) && str_ends_with( $json, '}' ) ) {
-				foreach ( (array) ( json_decode( $json, true )['data'] ?? array() ) as $name => $value ) {
-					// "_heading" says which field "heading" is.
-					if ( is_string( $value ) && ! is_numeric( $value ) && ! str_starts_with( (string) $name, '_' ) ) {
-						$texts[] = $this->of( $value, false );
-					}
-				}
-			}
-
-			$offset = $end + 3;
-		}
-
-		return implode( ' ', $texts );
 	}
 }

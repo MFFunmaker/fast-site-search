@@ -163,7 +163,18 @@ it( 'asks for a visitor who is not logged in, whoever saves the post', function 
 	};
 
 	wp_set_current_user( $admin );
-	$id = with_filter( 'ikes_fast_site_search_members_only', $ask, fn () => with_filter( 'ikes_fast_site_search_fields', $look, fn () => a_post( 'Handbook', 'The door code is zanzibar.' ) ) );
+	$id = with_filter(
+		'ikes_fast_site_search_members_only',
+		$ask,
+		function () use ( $look, &$asked ) {
+			$id = with_filter( 'ikes_fast_site_search_fields', $look, fn () => a_post( 'Handbook', 'The door code is zanzibar.' ) );
+			// A plugin may only know in the next request whom the post is for.
+			expect( $asked )->toBe( array() )->and( found( 'zanzibar' ) )->toBe( array() )->and( found( 'handbook' ) )->toBe( array( $id ) );
+			background_work();
+
+			return $id;
+		}
+	);
 
 	expect( array_unique( $asked ) )->toBe( array( 0 ) )
 		->and( get_current_user_id() )->toBe( $admin )

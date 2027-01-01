@@ -159,7 +159,8 @@ index after six minutes. Now it is ready after two.
 ### Keeping up
 
 A post that is saved is indexed right after the response is sent. Many at once wait in `changes`, which WP-Cron and WP-CLI
-work through. So does a post with blocks or shortcodes that have to be printed.
+work through. So does a post with blocks or shortcodes that have to be printed, and on a site with a membership plugin the text of
+every post.
 
 - **An edit during indexing is not lost.** Each change has a revision, and only the revision that was read is ticked off.
 - **What somebody saved last is indexed first.** Its revision is the time. So nobody waits until an import has been read. Posts
@@ -183,7 +184,8 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
 
 - **Only WP-Cron and WP-CLI print posts, for nobody in particular.** Whoever saves a post is logged in and sees more, and in the
   admin many plugins have no shortcodes at all. So after a save the index has at first what everybody surely sees (`ShownText`),
-  without what stands inside other plugins' blocks and shortcodes, because these may hide it. The rest follows in the background.
+  without what stands inside other plugins' blocks and shortcodes or in their settings, because these may hide it. The rest follows
+  in the background. What is entered into a block of Advanced Custom Fields is only known from what the block shows.
   Whoever starts WP-Cron doesn't matter either, or the index of an owner in the office would have what only the office sees. So
   the request is made that of somebody who opens the post's page, without cookies, a session, a referrer or an address of their
   own. Plugins can still ask PHP for what the request really had, with `filter_input()` or `getenv()`, or have done so before. So
@@ -266,6 +268,10 @@ its terms and its author (`Field::is_open()`), and no result, count or correctio
   plugins answer differently on the page of a category or an author. Asking often takes several queries for a post. So where the
   plugin's data allows it, one query first finds the posts that can have a rule at all.
 - **If nobody can say who may read a post, its text stays out.** That can happen when a plugin has a fault.
+- **The text of a saved post comes with the background work.** Many membership plugins save their rule in a request of its own, after
+  the post, and some say in the admin that nothing is protected. Until then the index has what everybody sees of the post, and
+  WordPress, where it has to answer, looks at no more than that.
+- **WordPress's filter `post_password_required` counts too.** Some plugins ask for more than a password with it.
 - **In WordPress's recovery mode the index waits.** There WordPress leaves out a plugin that fails, and that may be the one that
   keeps posts for members. Nothing stops somebody who leaves it out with WP-CLI's `--skip-plugins`. What is read then has the
   text in it until the next hourly check.
@@ -324,7 +330,9 @@ its posts with the filter `ikes_fast_site_search_members_only`.
 1. Cut the search into words, with `Language`. At most 20 count.
 2. Look up which terms of the site each word may mean: the word itself, other forms of it, synonyms, and for the last word
    those that begin with it. A term that is less near is worth less.
-3. For a word that the site doesn't have, look for terms that are spelled alike. If there are none, it is ignored.
+3. For a word that the site doesn't have, look for terms that are spelled alike. If there are none, it is ignored. A word that is
+   only in posts that this search can't find counts as one that the site doesn't have. Otherwise the results for the other words
+   would tell that there is such a post.
 4. Rank the posts that have every word. If they are fewer than 30, rank those that have any. The very common words that
    WordPress lists for each language are never required.
 5. Leave out what the rest of the `WP_Query` doesn't want: categories, dates, authors, custom fields.
@@ -405,7 +413,8 @@ results are the same posts, except:
 - When few posts have all the words, posts with only some of them follow. WordPress shows only the first kind.
 - WordPress finds "art" in "start". This plugin finds the beginnings of words, and only for the last word.
 - Nobody finds private posts or posts with a password, not even those who may read them. The index leaves both out, so that no
-  result, count or correction can give away what is in them.
+  result, count or correction can give away what is in them. Where WordPress has to answer, somebody who is logged in doesn't find
+  posts with a password either.
 - Posts that the owner's filters leave out of the index are not found.
 - Post types that the owner leaves out are not found unless a query names them, not even when WordPress has to answer.
 - Nobody finds a post by a word that only members may read in it, not even a member. WordPress finds it, and so tells everybody

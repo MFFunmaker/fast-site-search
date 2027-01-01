@@ -30,6 +30,8 @@ final class IndexChanges {
 	/** How many posts this process had to leave to another one. They stay the first in line. */
 	private int $left = 0;
 
+	private bool $only_open = false;
+
 	public function __construct(
 		private readonly Changes $changes,
 		private readonly Documents $documents,
@@ -41,14 +43,15 @@ final class IndexChanges {
 	 * A post of which this process can read only a part stays among the changes. When it is asked for that post, the index
 	 * gets the part that it can read. Otherwise it keeps what it has, because that may be more.
 	 *
-	 * @param list<int>|null $post_ids Only these posts, or any that wait.
+	 * @param list<int>|null $post_ids  Only these posts, or any that wait.
+	 * @param bool           $only_open Whether to take only what everybody sees of a post for members. They stay among the changes.
 	 *
 	 * @return int How many posts it handled; 0 when nothing was waiting that it can do.
 	 *
 	 * @throws DamagedIndex When the index has to be made again.
 	 * @throws TakenOver When this process has to stop.
 	 */
-	public function __invoke( ?array $post_ids = null ): int {
+	public function __invoke( ?array $post_ids = null, bool $only_open = false ): int {
 		if ( $post_ids === null && $this->left >= self::MOST_LEFT ) {
 			return 0;
 		}
@@ -58,6 +61,8 @@ final class IndexChanges {
 		if ( ! $changes ) {
 			return 0;
 		}
+
+		$this->only_open = $only_open;
 
 		try {
 			$this->index( $changes, $post_ids !== null );
@@ -86,7 +91,7 @@ final class IndexChanges {
 		$size    = 0;
 		$start   = microtime( true );
 
-		foreach ( $this->documents->read( array_keys( $changes ) ) as $document ) {
+		foreach ( $this->documents->read( array_keys( $changes ), $this->only_open ) as $document ) {
 			if ( ! $document->is_complete ) {
 				++$this->left;
 

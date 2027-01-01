@@ -9,10 +9,12 @@ interface Documents {
 
 	/**
 	 * @param list<int> $post_ids
+	 * @param bool      $only_open Whether to read only what everybody sees of a post for members, because nobody knows yet
+	 *     whether these are.
 	 *
 	 * @return iterable<Document> Those that every visitor may read. A draft, a private or a deleted post is left out.
 	 */
-	public function read( array $post_ids ): iterable;
+	public function read( array $post_ids, bool $only_open = false ): iterable;
 
 	/**
 	 * @return list<int> The posts with the next higher IDs.

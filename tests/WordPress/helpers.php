@@ -240,7 +240,7 @@ function while_failing( string $pattern, Closure $work ): void {
  *
  * @return list<string> The warnings.
  */
-function warnings_of( Closure $work ): array {
+function warnings_of( Closure $work, int $level = E_USER_WARNING ): array {
 	$warnings = array();
 
 	set_error_handler(
@@ -248,7 +248,7 @@ function warnings_of( Closure $work ): array {
 			$warnings[] = $message;
 			return true;
 		},
-		E_USER_WARNING
+		$level
 	);
 
 	try {

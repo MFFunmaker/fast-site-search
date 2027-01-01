@@ -196,17 +196,22 @@ if ( isset( $args[0] ) ) {
 
 $run  = fn ( string $command ) => WP_CLI::runcommand( $command, array( 'return' => 'all', 'exit_error' => false ) );
 $word = fn (): string => implode( '', array_map( fn (): string => array( 'ba', 'de', 'fi', 'go', 'ku', 'la', 'me', 'ni', 'po', 'ru' )[ wp_rand( 0, 9 ) ], range( 1, 5 ) ) );
-$look = fn ( string $address ): string => (string) wp_remote_retrieve_body( wp_remote_get( $address, array( 'timeout' => 30, 'redirection' => 0 ) ) );
+$look = function ( string $address ): string {
+	$page = wp_remote_get( $address, array( 'timeout' => 30, 'redirection' => 0 ) );
+
+	// A page that doesn't come has no secret on it either.
+	if ( ! wp_remote_retrieve_response_code( $page ) || wp_remote_retrieve_response_code( $page ) >= 500 ) {
+		WP_CLI::error( "$address has to be open, but gives: " . ( is_wp_error( $page ) ? $page->get_error_message() : wp_remote_retrieve_response_code( $page ) ) );
+	}
+
+	return wp_remote_retrieve_body( $page );
+};
 
 $failed = 0;
 $check  = function ( string $what, bool $is_right ) use ( &$failed ): void {
 	$failed += $is_right ? 0 : 1;
 	WP_CLI::log( ( $is_right ? '  ok      ' : '  FAILED  ' ) . $what );
 };
-
-if ( ! $look( home_url( '/' ) ) ) {
-	WP_CLI::error( 'The site has to be open at ' . home_url( '/' ) );
-}
 
 $category = (int) ( term_exists( 'Lounge', 'category' )['term_id'] ?? wp_insert_term( 'Lounge', 'category' )['term_id'] );
 $tried    = 0;
@@ -237,7 +242,15 @@ foreach ( $plugins as $plugin => $rules ) {
 		$step   = fn ( string $on ) => $run( sprintf( 'eval-file %s %s %s %s %d %d', escapeshellarg( __FILE__ ), escapeshellarg( $plugin ), $rule, $on, $parent ? $parent : $post, $category ) );
 
 		$is_shown = fn (): bool => str_contains( $look( get_permalink( $post ) ), $secret );
-		$by_admin = fn ( string $words ): bool => str_contains( $run( sprintf( 'eval-file %s %s', escapeshellarg( __FILE__ ), $words ) )->stdout, "found: Handbook $name" );
+		$by_admin = function ( string $words ) use ( $run, $name ): bool {
+			$done = $run( sprintf( 'eval-file %s %s', escapeshellarg( __FILE__ ), $words ) );
+
+			if ( ! str_contains( $done->stdout, 'found:' ) ) {
+				WP_CLI::error( "The search for $words ended with: $done->stdout $done->stderr" );
+			}
+
+			return str_contains( $done->stdout, "found: Handbook $name" );
+		};
 		$is_found = fn ( string $words, array $more = array() ): bool => str_contains( $look( add_query_arg( array( 's' => rawurlencode( $words ) ) + $more, home_url( '/' ) ) ), "Handbook $name" );
 		$phrase   = "\"door is $secret\"";
 		$feed     = array( 'feed' => 'rss2', 'withcomments' => 1 );
@@ -254,7 +267,8 @@ foreach ( $plugins as $plugin => $rules ) {
 		$run( 'cron event run --due-now' );
 		$check( 'protected: the page keeps the word', ! $is_shown() );
 		$check( 'protected: a search doesn\'t find the word', ! $is_found( $secret ) );
-		$check( 'protected: the index has the title, and not the word, whoever asks', $by_admin( $name ) && ! $by_admin( $secret ) );
+		$check( 'protected: the index has the title, whoever asks', $by_admin( $name ) );
+		$check( 'protected: and not the word', ! $by_admin( $secret ) );
 		$check( 'protected: nor with a typo', ! $is_found( substr_replace( $secret, 'x', 5, 1 ) ) );
 		$check( 'protected: nor in quotes, where WordPress itself searches', ! $is_found( $phrase ) );
 		$check( 'protected: nor does a feed of comments show it', ! $is_found( $secret, $feed ) );

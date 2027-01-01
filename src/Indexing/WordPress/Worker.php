@@ -147,10 +147,11 @@ final readonly class Worker {
 	 * Indexes posts that this request has changed.
 	 *
 	 * @param list<int> $post_ids
+	 * @param bool      $only_open Whether to take only what everybody sees of a post for members, until the background work.
 	 */
-	public function index( array $post_ids ): void {
+	public function index( array $post_ids, bool $only_open = false ): void {
 		$this->attempt(
-			function () use ( $post_ids ): void {
+			function () use ( $post_ids, $only_open ): void {
 				$index_changes = ( $this->index_changes )();
 
 				if ( ! $index_changes ) {
@@ -166,7 +167,7 @@ final readonly class Worker {
 						return;
 					}
 
-					$index_changes( $chunk );
+					$index_changes( $chunk, $only_open );
 				}
 
 				if ( $index_changes->has_left_some() ) {

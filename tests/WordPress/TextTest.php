@@ -30,7 +30,7 @@ it( 'takes from HTML the words that a reader sees', function ( string $html, str
 	'brackets that are no shortcode'         => array( 'He wrote "teh" [sic] twice [1]', 'He wrote "teh" [sic] twice [1]' ),
 	'a shortcode with a name like a pattern' => array( 'Oak [odd~name] walnut [gallery]', 'Oak walnut' ),
 	'blocks'                                 => array( '<!-- wp:paragraph {"dropCap":true} --><p>Oak</p><!-- /wp:paragraph --><!-- wp:acme/latest {"kind":"walnut"} /-->', 'Oak' ),
-	'a block of Advanced Custom Fields'      => array( '<!-- wp:acf/hero {"name":"acf/hero","data":{"headline":"Walnut Cabinet","_headline":"field_1","image":"77","body":"<p>Oak</p><p>top</p>"},"mode":"preview"} /-->', 'Walnut Cabinet Oak top' ),
+	'what is entered into a block of ACF'    => array( '<!-- wp:acf/hero {"name":"acf/hero","data":{"headline":"Walnut Cabinet","_headline":"field_1","image":"77","body":"<p>Oak</p><p>top</p>"},"mode":"preview"} /-->Elm', 'Elm' ),
 ) );
 
 it( 'reads very long texts', function () {

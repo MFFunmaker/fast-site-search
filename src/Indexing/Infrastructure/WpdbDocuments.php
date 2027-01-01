@@ -32,6 +32,9 @@ final class WpdbDocuments implements Documents {
 	/** Whether after() has been called, indicating a multi-batch bulk read where upfront table caching pays off. */
 	private bool $bulk_mode = false;
 
+	/** Whether to read all posts as if only members may read them. */
+	private bool $only_open = false;
+
 	/** @var array<int, array<string, string|null>> Prefetched wp_posts rows from after() (post_content is null when > INLINE_CONTENT_BYTES). */
 	private array $prefetched = array();
 
@@ -55,7 +58,9 @@ final class WpdbDocuments implements Documents {
 		$this->searchable = new SearchablePosts( $corpus );
 	}
 
-	public function read( array $post_ids ): iterable {
+	public function read( array $post_ids, bool $only_open = false ): iterable {
+		$this->only_open = $only_open;
+
 		try {
 			yield from $this->read_as_wanted( $post_ids );
 		} catch ( Throwable $error ) {
@@ -285,7 +290,7 @@ final class WpdbDocuments implements Documents {
 			}
 		}
 
-		$members_only = array_fill_keys( $this->members_only->among( $post_ids ), true );
+		$members_only = array_fill_keys( $this->only_open ? $post_ids : $this->members_only->among( $post_ids ), true );
 		$open_wanted  = array_values( array_diff( $wanted, array_keys( $members_only ) ) );
 		$fields       = $wanted ? array_replace_recursive( array_fill_keys( $wanted, array() ), $this->taxonomy_terms( $wanted ), $open_wanted ? $this->meta( $open_wanted ) : array() ) : array();
 
@@ -338,7 +343,7 @@ final class WpdbDocuments implements Documents {
 		foreach ( $this->text->of( $texts ) as $id => [ $text, $is_complete ] ) {
 			$post = $posts[ $id ];
 
-			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete );
+			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete && ! $this->only_open );
 		}
 	}
 

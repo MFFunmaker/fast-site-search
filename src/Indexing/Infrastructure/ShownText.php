@@ -165,9 +165,16 @@ final readonly class ShownText {
 		}
 
 		// Strip enclosing shortcodes completely (including attributes) so hidden attributes cannot leak before background printing.
-		return $names
+		$html = $names
 			? (string) preg_replace_callback( '/' . get_shortcode_regex( $names ) . '/s', fn ( array $found ) => $found[1] . $found[6] === '[]' ? $found[0] : ' ', $html )
 			: $html;
+
+		// One without an end may keep its settings from visitors as well. Without "=" it is more likely a remark in brackets.
+		return (string) preg_replace_callback(
+			'~\[([^\s\[\]<>&/="\']++)\s(?:"[^"]*+"|\'[^\']*+\'|[^\]"\'])*+\]~',
+			fn ( array $found ) => in_array( $found[1], PrintedNames::STORED, true ) || ! str_contains( $found[0], '=' ) ? $found[0] : ' ',
+			$html
+		);
 	}
 
 	/**
@@ -193,7 +200,7 @@ final readonly class ShownText {
 
 			// Such a block may show what is inside of it to some visitors only. Some plugins don't tell the admin that they have one.
 			if ( $is_of_a_plugin && ( $type ? $type->is_dynamic() : is_admin() ) ) {
-				$html .= PostText::fields_of( $name, $settings ) . self::tags_in( $block, $names );
+				$html .= self::tags_in( $block, $names );
 				continue;
 			}
 

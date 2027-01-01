@@ -32,7 +32,7 @@ final class PrintedNames {
 	private const array HARMLESS = array( 'advanced-custom-fields', 'learnpress', 'polylang', 'tutor', 'woocommerce', 'wordpress-seo', 'wp-seopress' );
 
 	/** Counted up when the same post gives another text than before, so that all posts are read again. */
-	private const string VERSION = '1';
+	private const string VERSION = '2';
 
 	/** The influences on an index that come from here start with this. */
 	private const string INFLUENCE = 'content:';

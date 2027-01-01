@@ -130,8 +130,8 @@ it( 'finds the same posts for one author', function ( string $search ) {
 } )->with( array( 'cabinet', 'walnut', 'timber walnut' ) );
 
 /**
- * WordPress also finds private posts for those who may read them, and posts with a password for everyone who is logged
- * in. The index has neither, so nobody can learn from a search what is in them.
+ * WordPress also finds private posts for those who may read them, and without the plugin posts with a password for everyone who
+ * is logged in. The index has neither, so nobody can learn from a search what is in them.
  */
 it( 'finds only public posts, whoever is logged in', function ( string $role, string $search, array $only_wordpress ) {
 	wp_set_current_user(
@@ -146,9 +146,9 @@ it( 'finds only public posts, whoever is logged in', function ( string $role, st
 	expect( is_answered( array( 's' => $search ) ) )->toBeTrue()
 		->and( array( ...found( $search ), ...$hidden ) )->toEqualCanonicalizing( found_by_wordpress( $search ) );
 } )->with( array(
-	'subscriber'    => array( 'subscriber', 'cabinet', array( 'locked' ) ),
-	'author'        => array( 'author', 'walnut', array( 'locked', 'private' ) ),
-	'administrator' => array( 'administrator', 'cabinet', array( 'locked', 'private' ) ),
+	'subscriber'    => array( 'subscriber', 'cabinet', array() ),
+	'author'        => array( 'author', 'walnut', array( 'private' ) ),
+	'administrator' => array( 'administrator', 'cabinet', array( 'private' ) ),
 ) );
 
 it( 'never shows a visitor a post that is not public', function ( string $search, array $query ) {
