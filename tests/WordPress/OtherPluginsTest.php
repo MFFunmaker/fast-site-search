@@ -220,3 +220,53 @@ it( 'loads nothing for WPGraphQL on a site that does not have it', function () {
 
 	expect( found( 'oak' ) )->toHaveCount( 2 )->and( class_exists( GraphQLPage::class, false ) )->toBeFalse();
 } )->skip( fn () => class_exists( 'WPGraphQL' ), 'WPGraphQL is on this site.' );
+
+it( 'yields Jetpack Search only when stepping aside and marks REST searches nocache for LiteSpeed', function () {
+	three_posts();
+
+	$jetpack = array();
+	$check   = function ( mixed $posts, WP_Query $query ) use ( &$jetpack ): mixed {
+		$jetpack[] = apply_filters( 'jetpack_search_should_handle_query', true, $query );
+
+		return $posts;
+	};
+
+	$nocache = 0;
+	$listen  = function () use ( &$nocache ): void {
+		++$nocache;
+	};
+
+	with_filter(
+		'posts_pre_query',
+		$check,
+		function () use ( $listen, &$jetpack, &$nocache ) {
+			with_filter(
+				'litespeed_control_set_nocache',
+				$listen,
+				function () use ( &$jetpack, &$nocache ) {
+					// Answered non-REST search: Jetpack Search steps aside, LiteSpeed REST nocache does not fire.
+					expect( found( 'oak' ) )->toHaveCount( 2 )
+						->and( $jetpack )->toBe( array( false ) )
+						->and( $nocache )->toBe( 0 );
+
+					// Quoted phrase (Fast Site Search steps aside): Jetpack Search stays enabled.
+					$jetpack = array();
+					expect( found( '"oak table"' ) )->toBeArray()
+						->and( $jetpack )->toBe( array( true ) );
+
+					// Settings REST endpoint marks LiteSpeed nocache so Hostinger's 7-day REST cache cannot serve stale status.
+					wp_set_current_user( 1 );
+
+					try {
+						$response = rest_do_request( new WP_REST_Request( 'GET', '/ikes-fast-site-search/v1/index' ) );
+						expect( $response->get_status() )->toBe( 200 )
+							->and( $nocache )->toBe( 1 );
+					} finally {
+						wp_set_current_user( 0 );
+					}
+				}
+			);
+		},
+		9
+	);
+} );

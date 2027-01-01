@@ -32,3 +32,27 @@ for ( const [ name, isBehindPassword, expected ] of [
 		assert.deepEqual( sent, expected.map( ( credentials ) => [ '/wp-cron.php', credentials ] ) );
 	} );
 }
+
+test( 'paces rapid ticks below 2 req/s and backs off exponentially on HTTP 429', async ( { mock } ) => {
+	const pauses = [];
+	const responses = [
+		() => Promise.reject( { data: { status: 429 }, message: 'Too Many Requests' } ),
+		() => Promise.reject( { data: { status: 429 }, message: 'Too Many Requests' } ),
+		() => Promise.resolve( { ...waiting, waiting: 2 } ),
+		() => Promise.reject( { data: { status: 429 }, message: 'Too Many Requests' } ),
+		() => Promise.resolve( { ...waiting, waiting: 0 } ),
+	];
+
+	mock.method( globalThis, 'setTimeout', ( done, ms ) => {
+		pauses.push( ms );
+		done();
+	} );
+
+	await globalThis.ikesFastSiteSearch.status( { ask: () => responses.shift()(), start: { status: waiting, cron: '/wp-cron.php' }, isReady: nothing } ).follow();
+
+	// 429 backs off 5000 -> 10000, a fast progress tick pauses to stay under 2 req/s, and backoff resets to 5000 after success.
+	assert.equal( pauses[ 0 ], 5000 );
+	assert.equal( pauses[ 1 ], 10000 );
+	assert.ok( pauses[ 2 ] > 0 && pauses[ 2 ] <= 600, `expected fast-tick pacing pause, got ${ pauses[ 2 ] }` );
+	assert.equal( pauses[ 3 ], 5000 );
+} );
