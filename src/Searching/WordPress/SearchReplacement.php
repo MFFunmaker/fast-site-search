@@ -51,6 +51,7 @@ final class SearchReplacement {
 		add_filter( 'comment_feed_where', $this->limit_comments( ... ), PHP_INT_MAX, 2 );
 
 		add_filter( 'posts_pre_query', $this->give_page( ... ), 10, 2 );
+		add_filter( 'jetpack_search_should_handle_query', $this->without_jetpack_search( ... ), 10, 2 );
 		add_filter( 'found_posts_query', $this->skip_found_posts_query( ... ), PHP_INT_MAX, 2 );
 		add_filter( 'found_posts', $this->give_total( ... ), PHP_INT_MIN, 2 );
 		// Keep GraphQLPage lazy so sites without WPGraphQL never autoload it.
@@ -110,12 +111,20 @@ final class SearchReplacement {
 			// Most likely the index was made anew at this very moment. WordPress still can answer.
 			// Keep $this->searches[$query] intact (only clearing page/total) so limit_comments() stays masked.
 			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
-			$search->page  = null;
-			$search->total = null;
-			$answered      = null;
+			$search->page        = null;
+			$search->total       = null;
+			$search->is_answered = false;
+			$answered            = null;
 		}
 
-		return $answered ?? $this->fallback->apply( $this->tables->searched( $clauses ), $query, $search );
+		if ( $answered !== null ) {
+			$search->is_answered = true;
+			self::prevent_stale_page_cache( $query );
+
+			return $answered;
+		}
+
+		return $this->fallback->apply( $this->tables->searched( $clauses ), $query, $search );
 	}
 
 	private function limit_comments( mixed $where, WP_Query $query ): mixed {
@@ -368,5 +377,33 @@ final class SearchReplacement {
 		$search->skipped_found_query = false;
 
 		return $total;
+	}
+
+	/**
+	 * Stops Jetpack Search from running a second search over a query that Fast Site Search has already answered.
+	 */
+	private function without_jetpack_search( mixed $should_handle, mixed $query ): mixed {
+		if ( ! $should_handle || ! $query instanceof WP_Query ) {
+			return $should_handle;
+		}
+
+		return ( $this->searches[ $query ]->is_answered ?? false ) ? false : $should_handle;
+	}
+
+	/**
+	 * Keeps host page caches (LiteSpeed 7-day REST cache and WP Cloud Batcache) from serving stale search results,
+	 * without disabling full-page caching on non-search pages that embed a secondary Query Loop block.
+	 */
+	private static function prevent_stale_page_cache( WP_Query $query ): void {
+		$is_rest = wp_is_serving_rest_request();
+
+		if ( $is_rest ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache public API hook.
+			do_action( 'litespeed_control_set_nocache', 'Fast Site Search REST response' );
+		}
+
+		if ( ( $is_rest || $query->is_main_query() ) && function_exists( 'batcache_cancel' ) ) {
+			batcache_cancel();
+		}
 	}
 }

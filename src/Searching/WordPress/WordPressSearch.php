@@ -39,6 +39,9 @@ final class WordPressSearch {
 	/** Whether found_posts_query was short-circuited to avoid a database round-trip. */
 	public bool $skipped_found_query = false;
 
+	/** Whether Fast Site Search answered this query's clauses (preventing competing search plugins from overwriting it). */
+	public bool $is_answered = false;
+
 	/** Memoized SQL conditions with string literals and comments emptied. */
 	private ?string $stripped = null;
 

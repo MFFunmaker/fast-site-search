@@ -119,6 +119,13 @@ final readonly class SettingsRoutes {
 				'permission_callback' => fn () => current_user_can( 'manage_options' ),
 				'args'                => $args,
 				'callback'            => function ( WP_REST_Request $request ) use ( $answer ): mixed {
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache public API hook.
+					do_action( 'litespeed_control_set_nocache', 'Fast Site Search settings' );
+
+					if ( function_exists( 'batcache_cancel' ) ) {
+						batcache_cancel();
+					}
+
 					try {
 						return $answer( $request );
 					} catch ( InvalidArgumentException $error ) {

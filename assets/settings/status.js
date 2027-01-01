@@ -155,6 +155,9 @@
 		};
 
 		let isFollowing = false;
+		const MIN_INTERVAL = 600;
+		const BASE_RETRY = 5000;
+		const MAX_RETRY = 60000;
 
 		/** Goes on with the work as long as there is some and somebody is looking. */
 		const follow = async () => {
@@ -163,6 +166,7 @@
 			}
 
 			isFollowing = true;
+			let retryDelay = BASE_RETRY;
 
 			while ( ! status.held_up && ( status.stage || status.waiting || ! status.searchable ) ) {
 				while ( document.hidden ) {
@@ -170,10 +174,12 @@
 				}
 
 				const myEpoch = epoch;
+				const started = performance.now();
 
 				try {
 					const before = JSON.stringify( status );
 					const next = await ask( 'index/work', { method: 'POST' } );
+					retryDelay = BASE_RETRY;
 
 					// A save or manual rebuild superseded this poll while it was in flight.
 					if ( myEpoch !== epoch ) {
@@ -182,21 +188,35 @@
 
 					draw( next, true );
 
+					const elapsed = performance.now() - started;
+
 					// If nothing has changed, another process is at it, or has to be: blocks and shortcodes are only read in the
-					// background, as for a visitor. WordPress can't always start that itself.
+					// background, as for a visitor. WordPress can't always start that itself. Space out the follow-up requests
+					// so hosts with strict per-second limits (such as Pressable's 2 req/s cap) do not return 429.
 					if ( before === JSON.stringify( status ) ) {
+						if ( elapsed < MIN_INTERVAL ) {
+							await pause( MIN_INTERVAL - elapsed );
+						}
+
 						startCron().catch( () => {} );
 						await pause( 2000 );
+					} else if ( elapsed < MIN_INTERVAL ) {
+						await pause( MIN_INTERVAL - elapsed );
 					}
 				} catch ( error ) {
-					const code = error?.data?.status;
+					const code = error?.data?.status ?? error?.status;
 
 					if ( code === 401 || code === 403 ) {
 						say( line, error.message );
 						break;
 					}
 
-					await pause( 10000 );
+					if ( code === 429 ) {
+						await pause( retryDelay );
+						retryDelay = Math.min( MAX_RETRY, retryDelay * 2 );
+					} else {
+						await pause( 10000 );
+					}
 				}
 			}
 
