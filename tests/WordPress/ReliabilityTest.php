@@ -313,3 +313,235 @@ it( 'knows how long a statement may be', function () {
 	expect( $db->accepts( str_repeat( 'x', (int) ( 0.8 * $most ) ) ) )->toBeTrue()
 		->and( $db->accepts( str_repeat( 'x', $most ) ) )->toBeFalse();
 } );
+
+it( 'reads the limit of the memory as PHP does', function ( string $limit, int $bytes ) {
+	$before = ini_set( 'memory_limit', $limit );
+
+	try {
+		expect( IkesFastSiteSearch\Indexing\WordPress\Worker::memory_left() )->toBeGreaterThan( $bytes - 500_000_000 )->toBeLessThan( $bytes );
+	} finally {
+		ini_set( 'memory_limit', $before );
+	}
+} )->with( array(
+	'2G'         => array( '2G', 2 << 30 ),
+	'2048m'      => array( '2048m', 2 << 30 ),
+	'bytes'      => array( '2147483648', 2 << 30 ),
+	'0x80000000' => array( '0x80000000', 2 << 30 ),
+	'0o20000M'   => array( '0o4000M', 2 << 30 ),
+	'04000M'     => array( '04000M', 2 << 30 ),
+) );
+
+/**
+ * As after a tool that has copied the site and replaced its address in everything, also in what is no text.
+ */
+function damage_index(): void {
+	$number = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['live']['number'];
+	$GLOBALS['wpdb']->query( "UPDATE {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_{$number}_terms SET terms = REPLACE( terms, LEFT( terms, 3 ), 'https' )" );
+	wp_cache_flush();
+	delete_transient( 'ikes_fast_site_search_damaged' );
+}
+
+it( 'makes a new index after a search has found the one in use damaged', function () {
+	$id = a_post( 'Oak cabinet' );
+	damage_index();
+
+	// WordPress answers, and nobody waits for the new index.
+	expect( warnings_of( fn () => expect( found( 'oak' ) )->toBe( array( $id ) ) ) )->toHaveCount( 1 );
+
+	run_events();
+	expect( warnings_of( fn () => expect( found( 'oak' ) )->toBe( array( $id ) ) ) )->toBe( array() );
+
+	// If that doesn't help, it is not tried again and again.
+	$number = json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['live']['number'];
+	$GLOBALS['wpdb']->query( "UPDATE {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_{$number}_terms SET terms = 'x'" );
+	warnings_of( fn () => found( 'oak' ) );
+	expect( wp_next_scheduled( 'ikes_fast_site_search_work', array( 'damaged', $number ) ) )->toBeFalse();
+	delete_option( 'ikes_fast_site_search_index' );
+	hourly_check();
+} );
+
+it( 'makes no other new index when the damaged one was replaced before its event', function () {
+	$id     = a_post( 'Oak cabinet' );
+	$number = fn () => json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['live']['number'];
+	damage_index();
+	warnings_of( fn () => found( 'oak' ) );
+
+	$listeners = array_column( $GLOBALS['wp_filter']['ikes_fast_site_search_work']->callbacks[10], 'function' );
+	( new ReflectionFunction( reset( $listeners ) ) )->getClosureThis()->rebuild( fn () => null );
+	$new = $number();
+	run_events();
+
+	expect( $number() )->toBe( $new )
+		->and( found( 'oak' ) )->toBe( array( $id ) );
+	hourly_check();
+} );
+
+it( 'makes no other new index when the damaged one was replaced while a search was reading it', function () {
+	$id     = a_post( 'Oak cabinet' );
+	$number = fn () => json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['live']['number'];
+	damage_index();
+	$old         = $number();
+	$is_replaced = false;
+	$listeners   = array_column( $GLOBALS['wp_filter']['ikes_fast_site_search_work']->callbacks[10], 'function' );
+	$worker      = ( new ReflectionFunction( reset( $listeners ) ) )->getClosureThis();
+
+	with_filter(
+		'query',
+		function ( string $sql ) use ( $old, $worker, &$is_replaced ): string {
+			if ( ! $is_replaced && str_contains( $sql, "_{$old}_terms" ) ) {
+				$is_replaced = true;
+				$worker->rebuild( fn () => null );
+			}
+
+			return $sql;
+		},
+		fn () => expect( warnings_of( fn () => expect( found( 'oak' ) )->toBe( array( $id ) ) ) )->toHaveCount( 1 )
+	);
+
+	expect( $number() )->not->toBe( $old )
+		->and( wp_next_scheduled( 'ikes_fast_site_search_work', array( 'damaged', $number() ) ) )->toBeFalse()
+		// It can be damaged itself on this day.
+		->and( get_transient( 'ikes_fast_site_search_damaged' ) )->toBeFalse()
+		->and( warnings_of( fn () => expect( found( 'oak' ) )->toBe( array( $id ) ) ) )->toBe( array() );
+} );
+
+it( 'has WordPress answer also when the database fails while the damage is reported', function () {
+	$id = a_post( 'Oak cabinet' );
+	damage_index();
+	$is_read = false;
+
+	// From the moment that somebody has seen the damage, the state can't be read.
+	while_failing(
+		"/SELECT option_value FROM \\S+ WHERE option_name = 'ikes_fast_site_search_index'/",
+		function () use ( $id, &$is_read ): void {
+			expect( found( 'oak' ) )->toBe( array( $id ) );
+			$is_read = true;
+		}
+	);
+
+	expect( $is_read )->toBeTrue();
+
+	// The next search reports it again.
+	warnings_of( fn () => found( 'oak' ) );
+	run_events();
+	expect( warnings_of( fn () => expect( found( 'oak' ) )->toBe( array( $id ) ) ) )->toBe( array() );
+} );
+
+it( 'makes one new index when posts are saved while the one in use is damaged', function () {
+	$id = a_post( 'Oak cabinet' );
+	damage_index();
+	warnings_of( fn () => rename_post( $id, 'Fir cabinet' ) );
+	$next = index()->stage;
+	$made = fn () => json_decode( (string) get_option( 'ikes_fast_site_search_index' ), true )['next']['number'] ?? null;
+	$one  = $made();
+	expect( $next )->not->toBeNull()->and( $one )->not->toBeNull();
+
+	// Another post doesn't have it begun again.
+	warnings_of( fn () => rename_post( $id, 'Elm cabinet' ) );
+	expect( $made() )->toBe( $one );
+
+	warnings_of( fn () => background_work() );
+	expect( index()->is_searchable )->toBeTrue()
+		->and( index()->failures )->toBe( array() )
+		->and( is_answered( array( 's' => 'elm' ) ) )->toBeTrue()
+		->and( found( 'elm' ) )->toBe( array( $id ) );
+} );
+
+it( 'goes on when the clock of a server was ahead for a while', function ( string $option, Closure $value ) {
+	$id = a_post( 'Oak cabinet' );
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_title' => 'Fir cabinet', 'post_modified' => '2030-01-01 00:00:00' ), array( 'ID' => $id ) );
+	delete_option( 'ikes_fast_site_search_last_check_time' );
+	update_option( $option, $value(), false );
+
+	hourly_check();
+	expect( found( 'fir' ) )->toBe( array( $id ) );
+	$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = 'ikes_fast_site_search_lock'" );
+} )->with( array(
+	'and it took the lock'     => array( 'ikes_fast_site_search_lock', fn () => ( time() + 30 * DAY_IN_SECONDS ) . '-abcdef-12' ),
+	'and it compared all posts' => array( 'ikes_fast_site_search_last_check_time', fn () => time() + 30 * DAY_IN_SECONDS ),
+) );
+
+it( 'does not wait for an event that was asked for while the clock was ahead', function () {
+	wp_clear_scheduled_hook( 'ikes_fast_site_search_work' );
+	wp_schedule_single_event( time() + 30 * DAY_IN_SECONDS, 'ikes_fast_site_search_work' );
+	$other = index_lock( new Database( another_connection() ) );
+	expect( $other->acquire() )->toBeTrue();
+	a_post( 'Oak cabinet' );
+	$other->release();
+
+	expect( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->toBeLessThan( time() + HOUR_IN_SECONDS );
+} );
+
+it( 'never waits for that event, also not when its time has nearly come', function () {
+	wp_clear_scheduled_hook( 'ikes_fast_site_search_work' );
+	wp_schedule_single_event( time() + 2 * DAY_IN_SECONDS, 'ikes_fast_site_search_work' );
+	$other = index_lock( new Database( another_connection() ) );
+	expect( $other->acquire() )->toBeTrue();
+	a_post( 'Oak cabinet' );
+	$other->release();
+
+	// The one of two days from now would be in the way tomorrow.
+	expect( array_column( _get_cron_array(), 'ikes_fast_site_search_work' ) )->toHaveCount( 1 );
+} );
+
+it( 'saves a new index sooner where PHP has little time', function () {
+	$before = ini_set( 'max_execution_time', '8' );
+
+	try {
+		expect( IkesFastSiteSearch\Indexing\WordPress\Worker::seconds_at_once() )->toBe( 2.0 );
+		ini_set( 'max_execution_time', '0' );
+		expect( IkesFastSiteSearch\Indexing\WordPress\Worker::seconds_at_once() )->toBe( 5.0 );
+	} finally {
+		ini_set( 'max_execution_time', $before );
+	}
+} );
+
+it( 'still can use the memory that PHP has taken and given back', function () {
+	$limit = ini_set( 'memory_limit', '2G' );
+
+	try {
+		$text = str_repeat( 'x', 1000 );
+		$many = array();
+
+		for ( $i = 0; $i < 30_000; $i++ ) {
+			$many[] = $text . $i;
+		}
+
+		// A few pieces that stay keep PHP from giving back the rest.
+		$many = array_filter( $many, fn ( int $i ) => $i % 1000 === 0, ARRAY_FILTER_USE_KEY );
+		ini_set( 'memory_limit', (string) memory_get_usage( true ) );
+		expect( IkesFastSiteSearch\Indexing\WordPress\Worker::memory_left() )->toBeGreaterThan( 15_000_000 );
+	} finally {
+		ini_set( 'memory_limit', $limit );
+	}
+} );
+
+it( 'hears of a new custom field also in an import that began before', function ( int $age, int $expected ) {
+	global $wpdb;
+	$id = a_post( 'Oak cabinet' );
+	expect( get_option( 'ikes_fast_site_search_index' ) )->toBeString();
+
+	// Meanwhile somebody has the index made with one more field. WordPress has read the old state at the start of this process.
+	$state                       = json_decode( get_option( 'ikes_fast_site_search_index' ), true );
+	$state['live']['meta_keys'][] = 'woodwork';
+	another_connection()->update( $wpdb->options, array( 'option_value' => wp_json_encode( $state, JSON_UNESCAPED_SLASHES ) ), array( 'option_name' => 'ikes_fast_site_search_index' ) );
+
+	$read = new ReflectionProperty( IkesFastSiteSearch\Indexing\Infrastructure\OptionIndexStates::class, 'read' );
+	$here = $_SERVER;
+	// index() would look at the state once more.
+	$waiting = fn () => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}ikes_fast_site_search_{$state['live']['number']}_changes" );
+
+	try {
+		$read->setValue( null, array() );
+		$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - $age;
+		add_post_meta( $id, 'woodwork', 'Marquetry' );
+	} finally {
+		$_SERVER = $here;
+	}
+
+	expect( $waiting() )->toBe( $expected );
+} )->with( array(
+	'not in a request that has just begun'           => array( 0, 0 ),
+	'after it has fetched its data for a minute'     => array( 60, 1 ),
+	'after somebody has set the clock back meanwhile' => array( -3600, 1 ),
+) );

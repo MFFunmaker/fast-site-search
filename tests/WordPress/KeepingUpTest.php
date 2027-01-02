@@ -116,6 +116,46 @@ it( 'follows an indexed custom field', function ( Closure $change, string $searc
 	'given another name'     => array( fn ( int $id, int $meta ) => update_metadata_by_mid( 'post', $meta, 'KX9041', 'old_code' ), 'kx9041', false ),
 ) );
 
+it( 'asks once for the names of all custom fields of a post, and not for each that is saved', function () {
+	$id    = a_post( 'Cabinet' );
+	$metas = array();
+
+	foreach ( range( 1, 20 ) as $number ) {
+		$metas[] = add_post_meta( $id, $number === 20 ? '_sku' : "field_$number", 'KX9041' );
+	}
+
+	end_request();
+	$asked = 0;
+	$count = function ( string $sql ) use ( &$asked ): string {
+		$asked += str_contains( $sql, 'SELECT' ) && str_contains( $sql, $GLOBALS['wpdb']->postmeta ) ? 1 : 0;
+
+		return $sql;
+	};
+	$save  = function () use ( $metas ): void {
+		foreach ( array_slice( $metas, 0, 19 ) as $i => $meta ) {
+			update_metadata_by_mid( 'post', $meta, 'KX' . wp_rand(), 'field_' . ( $i + 1 ) );
+		}
+	};
+	$with = function ( Closure $work ) use ( $count, &$asked ): int {
+		$asked = 0;
+		with_filter( 'query', $count, $work );
+
+		return $asked;
+	};
+
+	// WordPress itself reads each of them once. This is how WooCommerce saves a product.
+	expect( $with( $save ) )->toBe( 20 )
+		->and( $with( $save ) )->toBe( 19 )
+		->and( index()->waiting )->toBe( 0 );
+
+	// It had the name that is indexed, then it gets it back, and then it is another one that gets it.
+	foreach ( array( array( 19, 'old_code', false ), array( 19, '_sku', true ), array( 19, 'old_code', false ), array( 3, '_sku', true ), array( 3, 'field_4', false ) ) as [ $which, $name, $is_found ] ) {
+		update_metadata_by_mid( 'post', $metas[ $which ], 'KX9041', $name );
+		end_request();
+		expect( found( 'kx9041' ) )->toBe( $is_found ? array( $id ) : array() );
+	}
+} );
+
 it( 'does not care about custom fields that are not indexed', function () {
 	$id = a_post( 'Cabinet' );
 	update_post_meta( $id, '_edit_lock', time() );
@@ -275,4 +315,133 @@ it( 'does not index drafts, revisions and menus', function () {
 
 it( 'has nothing to say about an empty site, and breaks nothing', function () {
 	expect( found( 'walnut' ) )->toBe( array() )->and( $GLOBALS['wpdb']->last_error )->toBe( '' );
+} );
+
+it( 'follows a category that an import renames while WordPress may forget nothing', function () {
+	$term = wp_insert_term( 'Marquetry', 'category' )['term_id'];
+	$id   = a_post( 'Cabinet' );
+	wp_set_object_terms( $id, array( $term ), 'category' );
+	end_request();
+	get_term( $term, 'category' );
+	$before = wp_suspend_cache_invalidation( true );
+
+	try {
+		wp_update_term( $term, 'category', array( 'name' => 'Inlay' ) );
+	} finally {
+		wp_suspend_cache_invalidation( $before );
+	}
+
+	end_request();
+	background_work();
+	expect( found( 'inlay' ) )->toBe( array( $id ) );
+} );
+
+it( 'follows a custom field that code changes by its name in other letters', function () {
+	$id = a_post( 'Cabinet' );
+	add_post_meta( $id, '_sku', 'KX9041' );
+	end_request();
+
+	// For the database it is the same one.
+	update_post_meta( $id, '_SKU', 'KX9042' );
+	end_request();
+	expect( found( 'kx9042' ) )->toBe( get_post_meta( $id, '_sku', true ) === 'KX9042' ? array( $id ) : array() )->and( found( 'kx9041' ) )->toBe( array() );
+} )->skip( fn () => ! str_contains( (string) $GLOBALS['wpdb']->get_var( "SELECT collation_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '{$GLOBALS['wpdb']->postmeta}' AND column_name = 'meta_key'" ), '_ci' ), 'Here they are two.' );
+
+it( 'follows a custom field that a block of the post shows', function () {
+	register_post_meta( 'post', 'material', array( 'show_in_rest' => true, 'single' => true, 'type' => 'string' ) );
+	register_post_meta( 'post', 'weight', array( 'show_in_rest' => true, 'single' => true, 'type' => 'string' ) );
+
+	try {
+		$id = a_post( 'Cabinet', '<!-- wp:paragraph {"metadata":{"bindings":{"content":{"source":"core/post-meta","args":{"key":"material"}}}}} --><p>Material</p><!-- /wp:paragraph -->' );
+		update_post_meta( $id, 'material', 'Zebrawood' );
+		end_request();
+		run_events();
+		expect( found( 'zebrawood' ) )->toBe( array( $id ) );
+
+		update_post_meta( $id, 'material', 'Bubinga' );
+		end_request();
+		run_events();
+		expect( found( 'bubinga' ) )->toBe( array( $id ) )->and( found( 'zebrawood' ) )->toBe( array() );
+
+		// Nobody sees this one.
+		update_post_meta( $id, 'weight', 'Heavy' );
+		expect( index()->waiting )->toBe( 0 );
+	} finally {
+		unregister_post_meta( 'post', 'material' );
+		unregister_post_meta( 'post', 'weight' );
+	}
+} );
+
+it( 'follows such a custom field also when it goes', function ( Closure $change ) {
+	register_post_meta( 'post', 'material', array( 'show_in_rest' => true, 'single' => true, 'type' => 'string' ) );
+	// For who may write any HTML, WordPress keeps a block as json_encode() has made it.
+	kses_remove_filters();
+
+	try {
+		$id   = a_post( 'Cabinet', '<!-- wp:paragraph {"metadata":{"bindings":{"content":{"source":"core\/post-meta","args":{"key":"material"}}}}} --><p>Material</p><!-- /wp:paragraph -->' );
+		$meta = add_post_meta( $id, 'material', 'Zebrawood' );
+		// This one has the field too, and shows it nowhere.
+		$other = a_post( 'Bench' );
+		add_post_meta( $other, 'material', 'Zebrawood' );
+		end_request();
+		run_events();
+		expect( found( 'zebrawood' ) )->toBe( array( $id ) );
+
+		$change( $meta );
+		expect( index()->waiting )->toBe( 1 );
+		end_request();
+		run_events();
+		expect( found( 'zebrawood' ) )->toBe( array() );
+	} finally {
+		kses_init();
+		unregister_post_meta( 'post', 'material' );
+	}
+} )->with( array(
+	'from all posts at once'   => array( fn () => delete_post_meta_by_key( 'material' ) ),
+	'because it gets a new name' => array( fn ( int $meta ) => update_metadata_by_mid( 'post', $meta, 'Zebrawood', 'old_material' ) ),
+) );
+
+it( 'finds very many changes that nobody told WordPress about', function () {
+	global $wpdb;
+	$wpdb->query( "INSERT INTO $wpdb->posts (post_title, post_content, post_excerpt, to_ping, pinged, post_content_filtered) VALUES " . implode( ', ', array_fill( 0, 5001, "('Bench', '', '', '', '', '')" ) ) );
+	$limits = array();
+	$look   = function ( string $sql ) use ( &$limits ) {
+		// Those that are new or different, and those that are gone.
+		if ( preg_match( '/^\s*SELECT (p\.ID|x\.post_id) FROM .*?(?:LIMIT (\d+)\s*)?$/s', $sql, $match ) ) {
+			$limits[ $match[1] ][] = (int) ( $match[2] ?? 0 );
+		}
+
+		return $sql;
+	};
+
+	with_filter( 'query', $look, fn () => check_everything() );
+	expect( index()->posts + index()->waiting )->toBe( 5001 )->and( $limits['p.ID'] )->toBe( array( 5000, 5000 ) );
+
+	while ( index()->waiting ) {
+		background_work();
+	}
+
+	$wpdb->query( "DELETE FROM $wpdb->posts" );
+	$limits = array();
+	with_filter( 'query', $look, fn () => check_everything() );
+	expect( index()->posts + index()->waiting )->toBeLessThan( 5001 )->and( $limits['x.post_id'] )->toBe( array( 5000, 5000 ) );
+} );
+
+it( 'ticks off no change that came after the one that it has read', function () {
+	global $wpdb;
+	$term = wp_insert_term( 'Marquetry', 'category' )['term_id'];
+	$id   = a_post( 'Cabinet' );
+	wp_set_object_terms( $id, array( $term ), 'category' );
+	end_request();
+	$changes   = $wpdb->prefix . 'ikes_fast_site_search_' . json_decode( get_option( 'ikes_fast_site_search_index' ) )->live->number . '_changes';
+	$revisions = array();
+
+	// A process that is late would remove the change by this number.
+	foreach ( array( 'Inlay', 'Veneer', 'Parquetry' ) as $name ) {
+		wp_update_term( $term, 'category', array( 'name' => $name ) );
+		$revisions[] = (int) $wpdb->get_var( "SELECT revision FROM $changes WHERE post_id = $id" );
+		$wpdb->query( "DELETE FROM $changes" );
+	}
+
+	expect( array_unique( $revisions ) )->toHaveCount( 3 )->and( max( $revisions ) )->toBeLessThan( time() - YEAR_IN_SECONDS );
 } );

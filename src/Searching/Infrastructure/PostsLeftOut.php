@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Searching\Infrastructure;
 
+use Closure;
 use DateTimeImmutable;
 use IkesFastSiteSearch\Searching\Domain\Rule;
 use IkesFastSiteSearch\Shared\Infrastructure\Cache;
@@ -22,8 +23,8 @@ final class PostsLeftOut {
 	/** The custom field that a post has when it was left out by itself. It starts with "_", so WordPress shows it nowhere. */
 	public const string SINGLE = '_ikes_fast_site_search_left_out';
 
-	/** So deep no site has its pages. Ends a circle, in which two pages are below each other. */
-	private const int DEEPEST = 50;
+	/** So many bytes the numbers of pages or terms may have in a statement. More are described by what is above them. */
+	private const int LONGEST_LIST = 2000;
 
 	/** @var array<string, list<Rule>> By kind. */
 	private readonly array $rules;
@@ -37,8 +38,11 @@ final class PostsLeftOut {
 	/** @var array<int, true>|null All of these, as keys. */
 	private ?array $listed = null;
 
-	/** @var list<int>|null The terms that are named in a rule, with all below them, as the table of relationships has them. */
+	/** @var list<list<int>>|null The terms that are named in a rule, then those right below them, and so on. */
 	private ?array $terms = null;
+
+	/** @var list<int>|null All of these, as the table of relationships has them. */
+	private ?array $listed_terms = null;
 
 	/** @var list<PostFilter>|null Each gives posts that are left out. */
 	private ?array $filters = null;
@@ -176,7 +180,7 @@ final class PostsLeftOut {
 		if ( $this->terms() ) {
 			// WordPress keeps what a statement has found until a post changes. With this it also notices when a post gets a term.
 			$version      = str_replace( '*/', '', Cache::terms_version() );
-			$conditions[] = "$posts.ID IN ( SELECT object_id FROM {$this->wpdb->term_relationships} WHERE term_taxonomy_id IN (" . implode( ',', $this->terms() ) . ") /* $version */ )";
+			$conditions[] = "$posts.ID IN ( SELECT object_id FROM {$this->wpdb->term_relationships} WHERE term_taxonomy_id IN ({$this->terms_in_sql()}) /* $version */ )";
 		}
 
 		if ( isset( $this->rules[ Rule::OLDER ] ) ) {
@@ -190,11 +194,38 @@ final class PostsLeftOut {
 			// Media belong to the page that they were uploaded to, but that is not what people call below it.
 			foreach ( array_slice( $this->pages(), 1 ) as $depth => $pages ) {
 				$conditions[] = "$posts.post_parent IN ($above) AND $posts.post_type <> 'attachment'";
-				$above        = "SELECT above_$depth.ID FROM $posts above_$depth WHERE above_$depth.post_parent IN ($above)";
+				$above        = self::in_sql( $pages, "SELECT above_$depth.ID FROM $posts above_$depth WHERE above_$depth.post_parent IN ($above)" );
 			}
 		}
 
 		return implode( ' OR ', array_map( fn ( string $condition ) => "( $condition )", $conditions ) );
+	}
+
+	/**
+	 * The terms as the table of relationships has them.
+	 */
+	private function terms_in_sql(): string {
+		$taxonomy   = $this->wpdb->term_taxonomy;
+		$above      = implode( ',', $this->terms()[0] );
+		$conditions = array( "term_id IN ($above)" );
+
+		foreach ( array_slice( $this->terms(), 1 ) as $depth => $terms ) {
+			$conditions[] = "parent IN ($above)";
+			$above        = self::in_sql( $terms, "SELECT above_$depth.term_id FROM $taxonomy above_$depth WHERE above_$depth.parent IN ($above)" );
+		}
+
+		return self::in_sql( $this->listed_terms(), "SELECT term_taxonomy_id FROM $taxonomy WHERE " . implode( ' OR ', $conditions ) );
+	}
+
+	/**
+	 * @param list<int> $ids
+	 *
+	 * @return string The IDs, or when they are too many, the statement that finds them.
+	 */
+	private static function in_sql( array $ids, string $statement ): string {
+		$list = implode( ',', $ids );
+
+		return strlen( $list ) > self::LONGEST_LIST ? $statement : $list;
 	}
 
 	private function too_old(): string {
@@ -222,7 +253,8 @@ final class PostsLeftOut {
 		$this->filters = array();
 		$version       = Cache::using_external() ? Cache::results_version() : null;
 
-		foreach ( Database::portions( $this->terms() ) as $portion ) {
+		// The posts that it is asked about get into the same statement, and need more than half of the room.
+		foreach ( Database::portions( $this->listed_terms(), 10 ) as $portion ) {
 			$this->filters[] = new PostFilter( $this->db, 'object_id', $this->wpdb->term_relationships, 'term_taxonomy_id IN (' . implode( ',', $portion ) . ')', $version === null ? null : $version . ':' . Cache::terms_version() );
 		}
 
@@ -252,30 +284,46 @@ final class PostsLeftOut {
 	/**
 	 * @return list<int>
 	 */
+	private function listed_terms(): array {
+		if ( $this->listed_terms !== null ) {
+			return $this->listed_terms;
+		}
+
+		$this->listed_terms = array();
+
+		foreach ( Database::portions( array_merge( ...$this->terms() ) ) as $portion ) {
+			$ids = implode( ',', $portion );
+			array_push( $this->listed_terms, ...array_map( intval( ... ), $this->db->column( "SELECT term_taxonomy_id FROM %i WHERE term_id IN ($ids) ORDER BY term_taxonomy_id", array( $this->wpdb->term_taxonomy ) ) ) );
+		}
+
+		return $this->listed_terms;
+	}
+
+	/**
+	 * @return list<list<int>> Empty when no rule is about a term that is still there.
+	 */
 	private function terms(): array {
 		if ( $this->terms !== null ) {
 			return $this->terms;
 		}
 
-		$this->terms = array();
 		$named       = array_column( $this->rules[ Rule::TERM ] ?? array(), 'number' );
+		$this->terms = array();
+		$children    = array();
 
 		if ( ! $named ) {
 			return $this->terms;
 		}
 
-		$with_children = $named;
+		$rows = $this->db->rows( 'SELECT term_id, taxonomy FROM %i WHERE term_id IN (' . Database::marks( $named, '%d' ) . ')', array( $this->wpdb->term_taxonomy, ...$named ) );
 
 		// The plugin that has made a taxonomy may be off. Then WordPress knows no children, but the term itself still counts.
-		foreach ( $this->db->rows( 'SELECT term_id, taxonomy FROM %i WHERE term_id IN (' . Database::marks( $named, '%d' ) . ')', array( $this->wpdb->term_taxonomy, ...$named ) ) as $term ) {
-			$children = get_term_children( (int) $term['term_id'], (string) $term['taxonomy'] );
-			array_push( $with_children, ...( is_array( $children ) ? array_map( intval( ... ), $children ) : array() ) );
+		foreach ( array_unique( array_column( $rows, 'taxonomy' ) ) as $taxonomy ) {
+			$children += _get_term_hierarchy( $taxonomy );
 		}
 
-		foreach ( Database::portions( array_values( array_unique( $with_children ) ) ) as $portion ) {
-			$ids = implode( ',', $portion );
-			array_push( $this->terms, ...array_map( intval( ... ), $this->db->column( "SELECT term_taxonomy_id FROM %i WHERE term_id IN ($ids) ORDER BY term_taxonomy_id", array( $this->wpdb->term_taxonomy ) ) ) );
-		}
+		// Not get_term_children(), which never ends in a circle.
+		$this->terms = self::levels( array_map( intval( ... ), array_column( $rows, 'term_id' ) ), fn ( array $above ) => array_merge( ...array_values( array_intersect_key( $children, array_flip( $above ) ) ) ) );
 
 		return $this->terms;
 	}
@@ -288,23 +336,44 @@ final class PostsLeftOut {
 			return $this->pages;
 		}
 
-		$this->pages = array();
-		$next        = array_column( $this->rules[ Rule::BELOW ] ?? array(), 'number' );
-		$seen        = array_fill_keys( $next, true );
+		$this->pages = self::levels(
+			array_column( $this->rules[ Rule::BELOW ] ?? array(), 'number' ),
+			function ( array $above ): array {
+				$below = array();
 
-		for ( $depth = 0; $next && $depth < self::DEEPEST; $depth++ ) {
-			$this->pages[] = $next;
-			$below         = array();
+				foreach ( Database::portions( $above ) as $portion ) {
+					$ids = implode( ',', $portion );
+					array_push( $below, ...$this->db->column( "SELECT ID FROM %i WHERE post_parent IN ($ids) AND post_type NOT IN ( 'attachment', 'revision' )", array( $this->wpdb->posts ) ) );
+				}
 
-			foreach ( Database::portions( $next ) as $portion ) {
-				$ids    = implode( ',', $portion );
-				$below += array_fill_keys( array_map( intval( ... ), $this->db->column( "SELECT ID FROM %i WHERE post_parent IN ($ids) AND post_type NOT IN ( 'attachment', 'revision' )", array( $this->wpdb->posts ) ) ), true );
+				return $below;
 			}
-
-			$next  = array_keys( array_diff_key( $below, $seen ) );
-			$seen += $below;
-		}
+		);
 
 		return $this->pages;
+	}
+
+	/**
+	 * Goes down from some pages or terms to all below them. WordPress prevents that two are below each other, but an import
+	 * doesn't. So each is there only once.
+	 *
+	 * @param list<int>                                       $named
+	 * @param Closure( non-empty-list<int> ): list<int|string> $below Gives those right below some others.
+	 *
+	 * @return list<list<int>>
+	 */
+	private static function levels( array $named, Closure $below ): array {
+		$levels = array();
+		$seen   = array();
+		$next   = array_fill_keys( $named, true );
+
+		while ( $next ) {
+			$level    = array_keys( $next );
+			$levels[] = $level;
+			$seen    += $next;
+			$next     = array_diff_key( array_fill_keys( array_map( intval( ... ), $below( $level ) ), true ), $seen );
+		}
+
+		return $levels;
 	}
 }

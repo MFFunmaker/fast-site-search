@@ -7,6 +7,7 @@ use IkesFastSiteSearch\Administration\Infrastructure\CustomFields;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
 use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 use InvalidArgumentException;
+use RuntimeException;
 use Throwable;
 use WP_Error;
 use WP_REST_Request;
@@ -74,7 +75,8 @@ final readonly class SettingsRoutes {
 		$choices = array(
 			'weights'        => array(
 				'type'                 => 'object',
-				'maxProperties'        => 200,
+				// A shop can have hundreds of attributes, and each one has a slider.
+				'maxProperties'        => 10000,
 				'additionalProperties' => array( 'type' => 'number' ),
 				'required'             => true,
 			),
@@ -103,7 +105,7 @@ final readonly class SettingsRoutes {
 				'thorough' => $thorough,
 			) + $choices
 		);
-		$this->route( 'settings', 'POST', $this->save( ... ), array( 'meta_keys' => $meta_keys ) + $choices );
+		$this->route( 'settings', 'POST', $this->save( ... ), array_map( fn ( array $arg ) => array( 'required' => false ) + $arg, array( 'meta_keys' => $meta_keys ) + $choices ) );
 		$this->route( 'index', 'GET', fn () => ( $this->settings )()->status() );
 		$this->route( 'index/work', 'POST', $this->work( ... ) );
 		$this->route( 'index/rebuild', 'POST', $this->rebuild( ... ) );
@@ -197,17 +199,20 @@ final readonly class SettingsRoutes {
 	}
 
 	/**
-	 * @return array<string, mixed>|WP_Error How the index is doing after it.
+	 * What is not sent was not changed on the page, so it stays as it is now. Somebody else may have changed it in the meantime.
+	 *
+	 * @return array<string, mixed>|WP_Error How the index is doing after it, and what is saved now.
 	 */
 	private function save( WP_REST_Request $request ): array|WP_Error {
-		$index  = ( $this->index )();
-		$tuning = ( $this->tuning )();
+		$index    = ( $this->index )();
+		$tuning   = ( $this->tuning )();
+		$left_out = $request['left_out_types'];
 
-		if ( ! array_diff( array_keys( $index->types() ), $request['left_out_types'] ) ) {
+		if ( $left_out !== null && ! array_diff( array_keys( $index->types() ), $left_out ) ) {
 			return new WP_Error( 'ikes_fast_site_search_nothing_found', __( 'Choose at least one kind of content.', 'ikes-fast-site-search' ), array( 'status' => 400 ) );
 		}
 
-		$unusable = $tuning->save( $request['weights'], $request['synonyms'], $request['rules'] ?? $tuning->rules() );
+		$unusable = $tuning->save( $request['weights'] ?? array(), $request['synonyms'] ?? $tuning->synonyms(), $request['rules'] ?? $tuning->rules() );
 
 		if ( $unusable ) {
 			return new WP_Error(
@@ -220,9 +225,20 @@ final readonly class SettingsRoutes {
 			);
 		}
 
-		$index->select( $request['left_out_types'], $request['meta_keys'] );
+		$left_out ??= array_keys( $index->types(), false, true );
+		$meta_keys = $request['meta_keys'] ?? $index->meta_keys();
+		$index->select( $left_out, $meta_keys );
+		$types = $index->types();
+		$now   = $index->meta_keys();
 
-		return ( $this->settings )( $index, $tuning )->status();
+		// WordPress says the same when the database has refused to store something as when nothing was new.
+		if ( array_keys( $types, false, true ) !== array_values( array_intersect( array_keys( $types ), $left_out ) ) || array_diff( $meta_keys, $now ) || array_diff( $now, $meta_keys ) ) {
+			throw new RuntimeException( 'The database has not stored what is to be found' );
+		}
+
+		$settings = ( $this->settings )( $index, $tuning );
+
+		return $settings->status() + array( 'saved' => $settings->saved() );
 	}
 
 	/**

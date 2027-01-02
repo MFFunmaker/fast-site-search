@@ -64,7 +64,7 @@
 
 		/** The sample that has what is typed as a word of its own. */
 		const sampleWith = ( typed, { samples } ) => {
-			const isIn = ( sample ) => plain( sample ).split( /[^\p{L}\p{N}]+/u ).includes( plain( typed ) );
+			const isIn = ( sample ) => plain( sample ).split( /[^\p{L}\p{N}\p{M}]+/u ).includes( plain( typed ) );
 			const sample = typed && samples.find( isIn );
 
 			return sample ? [ typed, sample ] : [];

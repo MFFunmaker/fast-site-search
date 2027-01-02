@@ -16,10 +16,18 @@ final readonly class RebuildIndex {
 		private Storage $storage,
 	) {}
 
-	public function __invoke( Blueprint $wanted ): void {
+	/**
+	 * @param bool     $only_if_none Whether one that is being made already is enough.
+	 * @param int|null $instead_of   The number of the index that should be replaced. When another one is in use now, that is done.
+	 */
+	public function __invoke( Blueprint $wanted, bool $only_if_none = false, ?int $instead_of = null ): void {
 		$state = $this->states->latest();
 
-		$this->storage->create( $state->start_build( $wanted ) );
+		if ( ( $only_if_none && $state->next() ) || ( $instead_of !== null && $state->live()?->number !== $instead_of ) ) {
+			return;
+		}
+
+		$this->storage->create( $state->start_build( $wanted, $this->storage->highest() ) );
 		$this->states->save( $state );
 		$this->storage->clean_up( $state->kept() );
 	}

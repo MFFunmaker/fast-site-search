@@ -34,13 +34,15 @@ final readonly class Ranking {
 	}
 
 	/**
+	 * A word that a post can do without, such as "with", is not one that somebody has misspelled.
+	 *
 	 * @return array<int|string, list<string>> By typed word that the site doesn't have: the words that were looked for
 	 *     instead.
 	 */
 	public function corrections(): array {
 		$corrections = array();
 
-		foreach ( $this->clauses as $clause ) {
+		foreach ( array_slice( $this->clauses, 0, $this->needed ) as $clause ) {
 			$found = $clause->corrections();
 
 			if ( $found ) {

@@ -254,3 +254,12 @@ it( 'gives other posts each time when a query asks for that', function () {
 	expect( $order->is_random() )->toBeTrue()
 		->and( $order->slice( $ids, 0, 20 ) )->not->toBe( $order->slice( $ids, 0, 20 ) );
 } );
+
+it( 'keeps the results of each list of posts apart', function () {
+	$all = array( a_post( 'Oak table' ), a_post( 'Oak bench' ), a_post( 'Oak shelf' ) );
+
+	foreach ( array( array( $all[0] ), $all, array( $all[1], $all[2] ) ) as $some ) {
+		expect( found( 'oak', array( 'post__in' => $some ) ) )->toEqualCanonicalizing( $some )
+			->and( found( 'oak', array( 'post__not_in' => $some ) ) )->toEqualCanonicalizing( array_values( array_diff( $all, $some ) ) );
+	}
+} );

@@ -43,6 +43,9 @@ final readonly class KeepIndex {
 	/** Of the memory that is left, reading may take so much. Saving takes some more. */
 	private const float OF_MEMORY = 0.4;
 
+	/** But never less than this. Otherwise each post would be saved by itself, and a new index would never be done. */
+	private const int FEWEST_BYTES = 4_000_000;
+
 	/** How much memory reading may take. */
 	private int $bytes;
 
@@ -60,7 +63,7 @@ final readonly class KeepIndex {
 		private float $seconds = self::AT_ONCE,
 		int $memory = PHP_INT_MAX,
 	) {
-		$this->bytes = (int) min( self::MOST_BYTES, $memory * self::OF_MEMORY );
+		$this->bytes = (int) min( self::MOST_BYTES, max( self::FEWEST_BYTES, $memory * self::OF_MEMORY ) );
 	}
 
 	/**
@@ -80,7 +83,7 @@ final readonly class KeepIndex {
 		if ( $state->needs_build( $wanted ) ) {
 			$previous = $state->live();
 			// The tables come first: from the moment the state names the new index, every request notes its changes there.
-			$this->storage->create( $state->start_build( $wanted ) );
+			$this->storage->create( $state->start_build( $wanted, $this->storage->highest() ) );
 			$this->states->save( $state );
 			// Drop any abandoned builds older than the current live/next pair immediately.
 			$this->storage->clean_up( array_values( array_filter( array( $previous, ...$state->kept() ) ) ) );
@@ -88,15 +91,26 @@ final readonly class KeepIndex {
 			$this->states->save( $state );
 		}
 
-		$live          = $state->searchable();
-		$is_up_to_date = $live ? $this->catch_up( $live, $may_go_on, $state->next() ? self::CHANGES_FIRST : PHP_INT_MAX ) : true;
+		$live = $state->searchable();
+
+		try {
+			$is_up_to_date = $live ? $this->catch_up( $live, $may_go_on, $state->next() ? self::CHANGES_FIRST : PHP_INT_MAX ) : true;
+		} catch ( RuntimeException $error ) {
+			if ( $error instanceof TakenOver || ! $state->next() ) {
+				throw $error;
+			}
+
+			// The one that replaces it is being made already, and has all changes in the end.
+			$live          = null;
+			$is_up_to_date = true;
+		}
 
 		if ( $is_up_to_date === null || ! $state->next() ) {
 			return (bool) $is_up_to_date;
 		}
 
 		// The other one is still in use when too many posts of the new one have failed.
-		return $this->build( $state, $may_go_on ) && ( $is_up_to_date || ! $state->next() || $this->catch_up( $live, $may_go_on ) );
+		return $this->build( $state, $may_go_on ) && ( $is_up_to_date || ! $live || ! $state->next() || $this->catch_up( $live, $may_go_on ) );
 	}
 
 	/**
@@ -257,14 +271,17 @@ final readonly class KeepIndex {
 	 *     can read the next one completely.
 	 */
 	private function entries( array $post_ids, Documents $documents, Changes $changes, Tokenizer $tokenizer ): array {
-		$entries = array();
-		$start   = hrtime( true ) / 1e9;
-		$memory  = memory_get_usage();
+		$entries   = array();
+		$last      = null;
+		$start     = hrtime( true ) / 1e9;
+		$memory    = memory_get_usage();
+		$is_enough = fn (): bool => hrtime( true ) / 1e9 - $start >= $this->seconds || memory_get_usage() - $memory >= $this->bytes;
 
 		try {
 			foreach ( $documents->read( $post_ids ) as $document ) {
 				if ( $document->is_postponed ) {
 					$changes->postpone( $document->post_id );
+					$last = $document->post_id;
 					continue;
 				}
 
@@ -273,9 +290,10 @@ final readonly class KeepIndex {
 				}
 
 				$entries[] = Entry::of( $document, $tokenizer );
+				$last      = $document->post_id;
 
-				if ( hrtime( true ) / 1e9 - $start >= $this->seconds || memory_get_usage() - $memory >= $this->bytes ) {
-					return array( $entries, $document->post_id, true );
+				if ( $is_enough() ) {
+					return array( $entries, $last, true );
 				}
 			}
 
@@ -285,17 +303,20 @@ final readonly class KeepIndex {
 				$changes->add_failure( $post_ids[0], $error->getMessage() );
 				return array( array(), $post_ids[0], true );
 			}
+
+			if ( $last !== null ) {
+				// Whatever it is comes after these.
+				return array( $entries, $last, true );
+			}
 		}
 
 		// One of them failed, and only on its own does it show which.
-		$entries = array();
-
 		foreach ( $post_ids as $post_id ) {
 			[ $entry, $last, $is_complete ] = $this->entries( array( $post_id ), $documents, $changes, $tokenizer );
 			array_push( $entries, ...$entry );
 
-			if ( ! $is_complete ) {
-				return array( $entries, $last, false );
+			if ( ! $is_complete || $is_enough() ) {
+				return array( $entries, $last, $is_complete );
 			}
 		}
 

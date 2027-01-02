@@ -12,6 +12,7 @@ use IkesFastSiteSearch\Administration\WordPress\SettingsRoutes;
 use IkesFastSiteSearch\Administration\WordPress\SiteSettings;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
 use IkesFastSiteSearch\Indexing\IndexingModule;
+use IkesFastSiteSearch\Language\LanguageModule;
 use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
 use IkesFastSiteSearch\Searching\SearchingModule;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
@@ -23,6 +24,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 final readonly class AdministrationModule {
 
 	public function __construct(
+		private LanguageModule $language,
 		private IndexingModule $indexing,
 		private SearchingModule $searching,
 	) {}
@@ -36,7 +38,7 @@ final readonly class AdministrationModule {
 		$settings = function ( ?IndexManagement $index = null, ?SearchTuning $tuning = null ) use ( $left_out ): SiteSettings {
 			$index ??= $this->indexing->management();
 
-			return new SiteSettings( $index, $tuning ?? $this->searching->tuning(), new FieldNames(), $left_out( $index ) );
+			return new SiteSettings( $index, $tuning ?? $this->searching->tuning(), new FieldNames(), $left_out( $index ), $this->language->site_locale() );
 		};
 
 		$checkbox = fn () => new LeaveOutCheckbox( $file, $this->searching->left_out( ... ), $this->indexing->searchable_types( ... ) );

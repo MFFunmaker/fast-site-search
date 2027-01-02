@@ -171,13 +171,11 @@ Visitors don't find these in any search that WordPress or this plugin answers. W
 
 Not with these plugins: Members, Ultimate Member, Paid Memberships Pro, Simple Membership, WP-Members, Restrict Content (now Kadence Memberships), Groups, Paid Member Subscriptions, ProfilePress, Content Control and User Access Manager. When you protect a post or open it again, the index follows soon, also when you do that for a whole category. It has to read these posts again first, in the background. For thousands of posts that takes minutes, and until then a search still finds the words of their texts.
 
-In these cases WordPress itself still looks into the whole text, as it does without this plugin:
+WordPress itself answers some searches, such as those with "quotes", and all of them until the first index is ready. With one of these plugins it then only looks at the titles of the posts for members. Of a kind of content that is not in the index nobody has asked which posts are for members, so there it only looks at titles too. Before the first index is ready, that is so for every post.
 
-* while there is no index, which is until the first one is ready;
-* when an address asks for a kind of content that is not in the index, such as one that you left out in the settings. WordPress's REST API asks for all kinds, so don't leave out one that has posts for members;
-* when your theme or another plugin searches on its own, past this one. A live search that shows results while somebody types may do that.
+When your theme or another plugin searches on its own, past this one, it still looks into the whole text, as it does without this plugin. A live search that shows results while somebody types may do that.
 
-If a shortcode or a block keeps only a part of a post for members, the index doesn't have that part. But where WordPress itself answers, as in these cases, it finds the words of that part too.
+If a shortcode or a block keeps only a part of a post for members, the index doesn't have that part. But where WordPress itself answers, it finds the words of that part too.
 
 MemberPress, WooCommerce Memberships, s2Member and Memberful are not supported, and Restrict Content Pro has not been tried. With these, or with rules of your own, say which posts are for members. This is for all posts in a category:
 

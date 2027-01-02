@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 use IkesFastSiteSearch\Indexing\Domain\Entry;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use RuntimeException;
@@ -31,6 +32,7 @@ final readonly class PackedEntry {
 	 * @param array<int, int>           $lengths  By field number.
 	 * @param array<int|string, string> $postings By term, eight bytes for each field that has it.
 	 * @param array<int|string, string> $codes    By term, the same without the post.
+	 * @param int                       $hidden   From whom, see Tables.
 	 */
 	private function __construct(
 		public int $post_id,
@@ -40,7 +42,7 @@ final readonly class PackedEntry {
 		public array $lengths,
 		public array $postings,
 		public array $codes,
-		public bool $is_members_only,
+		public int $hidden,
 	) {}
 
 	public static function of( Entry $entry, Catalog $catalog ): self {
@@ -71,15 +73,15 @@ final readonly class PackedEntry {
 			}
 		}
 
-		return new self( $entry->post_id, $kind, $entry->modified, $entry->fingerprint, $lengths, $postings, $codes, $entry->is_members_only );
+		return new self( $entry->post_id, $kind, $entry->modified, $entry->fingerprint, $lengths, $postings, $codes, ( $entry->is_members_only ? Tables::MEMBERS_ONLY : 0 ) | ( $entry->is_kept_out ? Tables::KEPT_OUT : 0 ) );
 	}
 
 	/**
 	 * @return array{int, int, string, string, string, int} The row of the post: its ID, kind, date, fingerprint, what is needed to
-	 *     take it out again, and whether only members may read it.
+	 *     take it out again, and from whom it is hidden.
 	 */
 	public function row( CommonWords $common ): array {
-		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, self::pack( $this->lengths, $this->codes, $common ), (int) $this->is_members_only );
+		return array( $this->post_id, $this->kind, $this->modified, $this->fingerprint, self::pack( $this->lengths, $this->codes, $common ), $this->hidden );
 	}
 
 	/**
@@ -98,11 +100,11 @@ final readonly class PackedEntry {
 	 */
 	public static function save( array $rows, Database $db, string $table ): void {
 		$db->insert(
-			'INSERT INTO %i (post_id, kind_id, modified, fingerprint, entry, members_only)',
+			'INSERT INTO %i (post_id, kind_id, modified, fingerprint, entry, hidden)',
 			array( $table ),
 			'(%d,%d,%s,%b,%b,%d)',
 			$rows,
-			'ON DUPLICATE KEY UPDATE kind_id = VALUES( kind_id ), modified = VALUES( modified ), fingerprint = VALUES( fingerprint ), entry = VALUES( entry ), members_only = VALUES( members_only )'
+			'ON DUPLICATE KEY UPDATE kind_id = VALUES( kind_id ), modified = VALUES( modified ), fingerprint = VALUES( fingerprint ), entry = VALUES( entry ), hidden = VALUES( hidden )'
 		);
 	}
 
@@ -174,7 +176,7 @@ final readonly class PackedEntry {
 		}
 
 		if ( $kind < 0 || $kind > Posting::MOST_KINDS ) {
-			throw new RuntimeException( 'What the index has of the post is damaged.' );
+			throw new DamagedIndex( 'What the index has of the post is damaged.' );
 		}
 
 		$content = Deflated::unpack( $packed, 8_000_000 );
@@ -182,14 +184,14 @@ final readonly class PackedEntry {
 		$at      = 0;
 		$next    = static function () use ( $content, $end, &$at ): int {
 			if ( $at >= $end ) {
-				throw new RuntimeException( 'What the index has of the post is damaged.' );
+				throw new DamagedIndex( 'What the index has of the post is damaged.' );
 			}
 
 			$number = ord( $content[ $at++ ] );
 
 			if ( $number === self::LARGE ) {
 				if ( $at + 4 > $end ) {
-					throw new RuntimeException( 'What the index has of the post is damaged.' );
+					throw new DamagedIndex( 'What the index has of the post is damaged.' );
 				}
 
 				$number = unpack( 'V', $content, $at )[1];
@@ -205,14 +207,14 @@ final readonly class PackedEntry {
 		$fields  = $next();
 
 		if ( $fields > $end ) {
-			throw new RuntimeException( 'What the index has of the post is damaged.' );
+			throw new DamagedIndex( 'What the index has of the post is damaged.' );
 		}
 
 		for ( ; $fields > 0; $fields-- ) {
 			$field = $next();
 
 			if ( $field > Posting::MOST_FIELDS ) {
-				throw new RuntimeException( 'What the index has of the post is damaged.' );
+				throw new DamagedIndex( 'What the index has of the post is damaged.' );
 			}
 
 			$lengths[ $field ] = $next();
@@ -223,7 +225,7 @@ final readonly class PackedEntry {
 		$ways_there  = $next();
 
 		if ( $common_ones > $end || $others > $end || $ways_there > $end ) {
-			throw new RuntimeException( 'What the index has of the post is damaged.' );
+			throw new DamagedIndex( 'What the index has of the post is damaged.' );
 		}
 
 		$number = 0;
@@ -238,14 +240,14 @@ final readonly class PackedEntry {
 			$parts = $next();
 
 			if ( $parts < 1 || $parts > $end ) {
-				throw new RuntimeException( 'What the index has of the post is damaged.' );
+				throw new DamagedIndex( 'What the index has of the post is damaged.' );
 			}
 
 			for ( ; $parts > 0; $parts-- ) {
 				$field = $next();
 
 				if ( ! isset( $lengths[ $field ] ) ) {
-					throw new RuntimeException( 'What the index has of the post is damaged.' );
+					throw new DamagedIndex( 'What the index has of the post is damaged.' );
 				}
 
 				$way .= pack( 'V', Posting::code( $kind, $field, $next(), $lengths[ $field ] ) );
@@ -258,7 +260,7 @@ final readonly class PackedEntry {
 		$of_bytes = ( $ways_there > 256 ? 4 : 1 ) * $all;
 
 		if ( $at + $of_bytes > $end ) {
-			throw new RuntimeException( 'What the index has of the post is damaged.' );
+			throw new DamagedIndex( 'What the index has of the post is damaged.' );
 		}
 
 		$of_term = $all ? unpack( ( $ways_there > 256 ? 'V' : 'C' ) . $all, $content, $at ) : array();
@@ -266,16 +268,16 @@ final readonly class PackedEntry {
 
 		if ( $others ) {
 			if ( $at >= $end ) {
-				throw new RuntimeException( 'What the index has of the post is damaged.' );
+				throw new DamagedIndex( 'What the index has of the post is damaged.' );
 			}
 
 			array_push( $terms, ...explode( ' ', substr( $content, $at ) ) );
 		} elseif ( $at !== $end ) {
-			throw new RuntimeException( 'What the index has of the post is damaged.' );
+			throw new DamagedIndex( 'What the index has of the post is damaged.' );
 		}
 
 		if ( count( $terms ) !== $all ) {
-			throw new RuntimeException( 'What the index has of the post is damaged.' );
+			throw new DamagedIndex( 'What the index has of the post is damaged.' );
 		}
 
 		$codes = array();
@@ -284,7 +286,7 @@ final readonly class PackedEntry {
 			$way_index = $of_term[ $i + 1 ] ?? null;
 
 			if ( $way_index === null || ! isset( $ways[ $way_index ] ) ) {
-				throw new RuntimeException( 'What the index has of the post is damaged.' );
+				throw new DamagedIndex( 'What the index has of the post is damaged.' );
 			}
 
 			$codes[ $term ] = $ways[ $way_index ];

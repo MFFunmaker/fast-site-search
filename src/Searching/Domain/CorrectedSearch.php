@@ -39,7 +39,7 @@ final readonly class CorrectedSearch {
 		}
 
 		foreach ( self::pieces( self::split( mb_scrub( $typed ), self::WORD ), $tokenizer ) as [ $piece, $term ] ) {
-			$parts[] = array( $piece, $term === null ? null : $by_stem[ $analysis->stemmer->stem( $term ) ] ?? null );
+			$parts[] = array( $piece, $term === null ? null : $meant[ $term ] ?? $by_stem[ $analysis->stemmer->stem( $term ) ] ?? null );
 		}
 
 		return array_filter( array_column( $parts, 1 ), is_string( ... ) ) ? new self( $parts ) : null;

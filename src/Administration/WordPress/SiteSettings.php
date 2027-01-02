@@ -9,11 +9,15 @@ use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
 use IkesFastSiteSearch\Searching\Application\Contracts\Preview;
 use IkesFastSiteSearch\Searching\Application\Contracts\PreviewedPost;
 use IkesFastSiteSearch\Searching\Application\Contracts\SearchTuning;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 
 /**
  * The current site's settings in the words of its owner: "Categories" instead of "taxonomy:category".
  */
 final class SiteSettings {
+
+	/** German makes "oe" of an "ö", and Danish "aa" of an "å". */
+	private const array LETTERS = array( 'ä', 'ö', 'ü', 'å', 'æ', 'ø', 'đ', 'ß' );
 
 	/** How many searches to suggest. */
 	private const int EXAMPLES = 5;
@@ -26,6 +30,7 @@ final class SiteSettings {
 		private readonly SearchTuning $tuning,
 		private readonly FieldNames $names,
 		private readonly LeftOutList $left_out,
+		private readonly string $locale,
 	) {}
 
 	/**
@@ -49,6 +54,7 @@ final class SiteSettings {
 		return array(
 			'fields'              => $fields,
 			'most'                => $this->tuning->most(),
+			'letters'             => array_combine( self::LETTERS, array_map( fn ( string $letter ) => remove_accents( $letter, $this->locale ), self::LETTERS ) ),
 			'synonyms'            => $synonyms,
 			'types'               => $types,
 			'rules'               => $this->left_out->rules( $this->tuning->rules() ),
@@ -64,11 +70,27 @@ final class SiteSettings {
 		);
 	}
 
-	public function cron_url(): string {
-		return $this->index->cron_url();
+	/**
+	 * What can be changed on the page, as it is saved now.
+	 *
+	 * @return array{weights: array<string, float>, labels: array<string, string>, synonyms: list<list<string>>, left_out_types: list<string>, meta_keys: list<string>, rules: list<string>}
+	 */
+	public function saved(): array {
+		$fields = $this->fields();
+
+		return array(
+			'weights'        => array_column( $fields, 'weight', 'name' ),
+			'labels'         => array_column( $fields, 'label', 'name' ),
+			'synonyms'       => $this->tuning->synonyms(),
+			'left_out_types' => array_keys( $this->index->types(), false, true ),
+			'meta_keys'      => array_map( Field::key( ... ), $this->custom_fields() ),
+			'rules'          => $this->tuning->rules(),
+		);
 	}
 
 	/**
+	 * How the index is doing, only for who may change the settings, because it has the address that starts the work.
+	 *
 	 * @return array<string, mixed>
 	 */
 	public function status(): array {
@@ -78,12 +100,15 @@ final class SiteSettings {
 			'searchable' => $index->is_searchable,
 			'posts'      => $index->posts,
 			'waiting'    => $index->waiting,
+			'outdated'   => $index->is_outdated,
 			'stage'      => $index->stage,
 			'read'       => $index->posts_read,
 			'expected'   => $index->posts_expected,
 			'held_up'    => $index->is_held_up,
 			'failures'   => self::with_reasons( $index->failures ),
 			'unprinted'  => self::with_reasons( $index->unprinted ),
+			// Each one expires within minutes, and a large site takes longer.
+			'cron'       => $this->index->cron_url(),
 		);
 	}
 
@@ -127,11 +152,12 @@ final class SiteSettings {
 	 */
 	public function suggested( array $fields, array $posts ): array {
 		_prime_post_caches( array_values( array_unique( array_filter( array_column( $fields, 'example' ) ) ) ), false, false );
+		$labels = $this->labels( array( ...$this->field_names(), ...array_map( fn ( CustomField $field ) => Field::meta( $field->name ), $fields ) ) );
 
 		return array_map(
 			fn ( CustomField $field ) => array(
 				'name'       => $field->name,
-				'label'      => $this->names->of( $field->name ),
+				'label'      => $labels[ Field::meta( $field->name ) ],
 				'kind'       => $field->kind()->value,
 				'is_useful'  => $field->kind()->is_searched_for(),
 				'is_private' => $field->looks_private(),
@@ -214,26 +240,62 @@ final class SiteSettings {
 	}
 
 	/**
-	 * What fields can be weighed: those of every post, the site's taxonomies, what other plugins add, and whatever else its
-	 * posts have.
-	 *
 	 * @return list<array{name: string, label: string, weight: float, usual: float, is_custom: bool}>
 	 */
 	private function fields(): array {
-		$present    = $this->index->fields();
-		$has_sku    = post_type_exists( 'product' );
-		$custom     = array_values(
+		$names   = $this->field_names();
+		$custom  = $this->custom_fields();
+		$labels  = $this->labels( $names );
+		$weights = $this->tuning->weights( $names );
+		$usual   = $this->tuning->usual_weights( $names );
+
+		return array_map(
+			fn ( string $name ) => array(
+				'name'      => $name,
+				'label'     => $labels[ $name ],
+				'weight'    => $weights[ $name ],
+				'usual'     => $usual[ $name ],
+				'is_custom' => in_array( $name, $custom, true ),
+			),
+			$names
+		);
+	}
+
+	/**
+	 * @return list<string> The custom fields that the owner has chosen.
+	 */
+	private function custom_fields(): array {
+		$has_sku = post_type_exists( 'product' );
+
+		return array_values(
 			array_filter(
 				array_map( Field::meta( ... ), $this->index->meta_keys() ),
 				fn ( string $name ) => ! ( $has_sku && $name === Field::SKU )
 			)
 		);
+	}
+
+	/**
+	 * What fields can be weighed: those of every post, the site's taxonomies, what other plugins add, and whatever else its
+	 * posts have.
+	 *
+	 * @return list<string>
+	 */
+	private function field_names(): array {
+		try {
+			$present = $this->index->fields();
+		} catch ( DatabaseError ) {
+			// The index is damaged, or a copy of the site came without it. There will be a new one.
+			$present = array();
+		}
+
+		$custom     = $this->custom_fields();
 		$taxonomies = array_filter( $this->index->taxonomies(), fn ( string $name ) => (bool) ( get_taxonomy( $name )->show_ui ?? false ) );
 		$others     = array_filter( $present, fn ( string $name ) => ! Field::is_taxonomy( $name ) && ! in_array( $name, $custom, true ) );
 		$names      = array(
 			Field::TITLE,
 			// Also in a shop that is not indexed yet.
-			...( $has_sku ? array( Field::SKU ) : array() ),
+			...( post_type_exists( 'product' ) ? array( Field::SKU ) : array() ),
 			...array_map( Field::taxonomy( ... ), $taxonomies ),
 			Field::EXCERPT,
 			Field::CONTENT,
@@ -242,20 +304,35 @@ final class SiteSettings {
 			...$others,
 			...$custom,
 		);
-		$names      = array_values( array_unique( $names ) );
-		$weights    = $this->tuning->weights( $names );
-		$usual      = $this->tuning->usual_weights( $names );
 
-		return array_map(
-			fn ( string $name ) => array(
-				'name'      => $name,
-				'label'     => $this->label( $name ),
-				'weight'    => $weights[ $name ],
-				'usual'     => $usual[ $name ],
-				'is_custom' => in_array( $name, $custom, true ),
-			),
-			$names
-		);
+		return array_values( array_unique( $names ) );
+	}
+
+	/**
+	 * What fields are called. Where two are called the same, the key of a custom field or of a taxonomy tells them apart.
+	 *
+	 * @param list<string> $names
+	 *
+	 * @return array<string, string> By name.
+	 */
+	private function labels( array $names ): array {
+		$names  = array_unique( $names );
+		$plain  = array_combine( $names, array_map( $this->label( ... ), $names ) );
+		$labels = $plain;
+
+		// A custom field and a taxonomy can even have the same key.
+		foreach ( array( Field::key( ... ), strval( ... ) ) as $more ) {
+			$times = array_count_values( $labels );
+
+			foreach ( $labels as $name => $label ) {
+				if ( $times[ $label ] > 1 && Field::key( $name ) !== '' ) {
+					// A browser shows many spaces as one.
+					$labels[ $name ] = "$plain[$name] (" . preg_replace( '/(?<=\s)\s/u', '␣', $more( $name ) ) . ')';
+				}
+			}
+		}
+
+		return $labels;
 	}
 
 	private function label( string $field ): string {

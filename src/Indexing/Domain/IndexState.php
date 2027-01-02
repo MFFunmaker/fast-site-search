@@ -73,9 +73,11 @@ final class IndexState {
 
 	/**
 	 * Starts a new index. One that was being made to another blueprint is given up.
+	 *
+	 * @param int $highest The highest number that is taken, whoever has it. A process that is late may still be writing there.
 	 */
-	public function start_build( Blueprint $wanted ): Generation {
-		$this->next = new Generation( 1 + max( $this->live?->number ?? 0, $this->next?->number ?? 0 ), $wanted );
+	public function start_build( Blueprint $wanted, int $highest = 0 ): Generation {
+		$this->next = new Generation( 1 + max( $highest, $this->live?->number ?? 0, $this->next?->number ?? 0 ), $wanted );
 
 		return $this->next;
 	}

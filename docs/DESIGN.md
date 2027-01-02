@@ -161,6 +161,8 @@ the database's memory, 48,536 posts were not done after 500 seconds that way. Th
 
 It can be interrupted at any point, and goes on from there. What it reads is saved every few seconds, so it also gets ready on a
 server that kills PHP after a while. A process that is killed can't ask for the next one, so then the hourly check goes on.
+To get that far less often, a process works for at most half of the time that PHP has. WP-Cron runs the events of all plugins in
+one request, so there the time counts from when that began, and each of ours does at least one step.
 
 Of the posts that wait for the index in use, each process does at most 250 before it goes on with the new one, which will have
 all of these changes anyway. When 67,000 of 100,000 posts waited and all of them came first, nothing had been read for the new
@@ -184,7 +186,20 @@ every post.
   minutes at most, and one that comes back too late notices that another has taken over.
 - **A post that fails holds up nothing.** It is set aside with the reason, which `wp ikes-fast-site-search status` shows, and is
   tried again within the hour.
-- **Changes behind WordPress's back** (imports, SQL) are found by comparing all posts with the index once a day.
+- **Changes behind WordPress's back** (imports, SQL) are found by comparing all posts with the index once a day: which ones there
+  are, their type, their status and when they were changed. Another text with the same date isn't noticed. Then
+  `do_action( 'ikes_fast_site_search_reindex', $post_ids )` helps.
+- **A damaged index is replaced.** When a row can't be read, WordPress answers that search, and a new index is made in the
+  background, at most once a day. If that doesn't help, the disk or the database has a fault that no index can mend.
+- **No number of an index is given twice.** A new one gets a number above those of all tables that are there, whoever made them.
+  Otherwise two processes that begin at once, or one that comes back late, would write into the tables of another.
+- **A clock that was ahead holds up nothing.** After it is set right, a lease, an event or a note that would last for hours or years
+  counts as expired.
+- **A change of many long posts is written in portions,** each in a transaction of its own. Otherwise taking 50 posts with very
+  many words out again needed more memory than PHP may have. A single post is always one transaction, in which 5,000 words are
+  written at a time.
+- **Saving a custom field asks for nothing new.** WooCommerce saves each one of a product in the way that can also give it another
+  name, and WordPress doesn't tell the old one. So the names of all that a post has are read once, and not one for each field.
 - **If the tables are gone**, for example because the site was copied without them, WordPress answers until they are back.
 
 ### What blocks and shortcodes show
@@ -228,7 +243,8 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   until somebody saves it or changes a plugin or the theme, and `wp ikes-fast-site-search status` and the settings page name it. A name
   that has ended PHP in three posts is printed in none, or a site with it in all posts would need as many processes. When a plugin
   or the theme changes, all posts with this name are read again. An event sees to that. The request that changes plugins may be
-  the one that updates this one, so it has the old classes, and any that it asks for now would come from the new files.
+  the one that updates this one, so it has the old classes, and any that it asks for now would come from the new files. When the
+  process of that event is killed, the next one has to know which names these were, so they are in the event for it.
 - **A process that is killed from outside can't say anything,** and one that has printed a post may still end while it cuts the text
   into words. So `RiskyWork` notes the posts before they are printed and until their words are read, up to 20 together, in a row
   of the options table that WordPress never loads. Who finds that note prints each of these posts with a note of its own. If that
@@ -237,7 +253,7 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   a server that ends every process after a while, nearly each time an innocent post would get the blame.
 - **Of a post the first million bytes of text are read, and the first 50,000 different words.** That is enough for a table of
   TablePress with 10,000 rows of eight columns, which takes 2 seconds. To take the words of such a post out again and write as many
-  others takes up to 100 MB. Where a post prints more, what everybody surely sees of its stored text comes first.
+  others takes 48 MB. Where a post prints more, what everybody surely sees of its stored text comes first.
 - **A post with more than 200 KB is only read in the background, with a note of its own,** whatever is in it. If that ends PHP, and
   there is nothing to print in it or it ends PHP once more without that, the index has only its title, its terms and its author.
   So no post can keep the others from being read. A new index reads these posts last, because until then it has the words of many
@@ -249,7 +265,12 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
   that only came last. WP-CLI has no such limit.
 - **A new index takes no more memory than there is.** Reading stops to save when it has taken 48 MB, or 40 percent of what PHP may
   still use if that is less. For 500 posts of 3,000 words each 32 MB are enough that way. With 48 MB in any case it took 95, and where a
-  server lets PHP have no more than that, each process died at the same post and the site never got its index.
+  server lets PHP have no more than that, each process died at the same post and the site never got its index. But it never stops
+  for less than 4 MB. Otherwise a process with hardly any memory left would save each post on its own, and the slices of the
+  alphabet would be cut by the words of a single post.
+- **A slice of the alphabet that is too large is cut again.** The first posts decide where it is cut, and when the others are in
+  another alphabet, nearly all of their words can be in one slice. Before it is sorted it is cut by a sample of its own words, and
+  so are its pieces as long as one is more than one and a half times as large as it should be.
 - **WP-Cron gets no more than a visitor.** Content Control hides nothing from it. So while a post is printed `wp_doing_cron()` says
   no, and Content Control, which looks at the constant instead, is asked to decide again.
 - **An address of WP-Cron with more in it than usual changes no names.** Some plugins leave shortcodes out when something is in the
@@ -325,10 +346,12 @@ its terms and its author (`Field::is_open()`), and no result, count or correctio
   tell whether such a post has it. That was tried with WP Extended Search 2.3.0 and with Better Search 4.7.1, which uses a full
   text index.
 - **It gets the list of these posts from the index.** A post that `ikes_fast_site_search_post_ids` leaves out has an entry there too,
-  without any words. So WordPress knows which ones these are and doesn't find them at all. But it looks into the whole text of a
-  post that is not in there at all, as it does without this plugin. That is so for all posts while there is no index, and for a
-  type of posts that isn't indexed, when a query names it: `?post_type=topic&s=…`. WordPress's REST search names all types, so a
-  page for members is better protected in the index than left out of it.
+  without any words and with another mark. So WordPress knows which ones these are and doesn't find them at all.
+- **Where nobody has asked who may read a post, WordPress sees only its title too.** That is so for all posts while there is no
+  index, and for a type of posts that isn't indexed, when a query names it: `?post_type=topic&s=…`. WordPress's REST search names
+  all types. This only counts on a site where something can say that a post is for members: one of the eleven plugins, the filter
+  `ikes_fast_site_search_members_only` or `post_password_required`. On all others WordPress looks into the whole text, as it does
+  without this plugin.
 - **A search without filters is out of reach.** `get_posts()` turns them off unless it is told not to, and some live searches use
   it. Then WordPress looks into the whole text too.
 
@@ -389,6 +412,10 @@ and reading many of its rows is by far the slowest part of a search. The time fo
 ten of them there. When they don't, or for another order, the database sorts the posts that were found. It gets them as a list in
 JSON, which takes 2 ms for 1,100 posts and up to 92 for 60,000 (`PostOrder`). Together with a hint against the primary key, the same
 statement took minutes. So a test reads the database's plan.
+
+**A list of posts isn't sent to the database again.** A filter of a shop can put thousands of products into `post__in`, and some hosts
+throw a statement away that is longer than 16 KB. So PHP compares what was found with such a list, and also puts it in the order of
+the list when the query wants that. The statement for the page names only the posts of that page.
 
 ### What a search doesn't have to read
 
@@ -600,7 +627,12 @@ Somebody types "oak cabnet" and reads "Showing results for oak **cabinet**" abov
   right before the results, and nothing has to announce it.
 - **It stands on the later pages of the results too.** Themes repeat their heading there, and a link can lead right to the second
   one. Each page names a word that is on it, so it can be another form of the same word. If none is, nothing is shown.
+- **It changes together with the results.** A list of posts can show its next page without loading everything again, and then
+  WordPress replaces only what is marked as a region. So the paragraph is one where it stands outside of that list. It can't
+  appear later when the first page had none.
 - **A page on which nothing was corrected does nothing for it.** The block isn't registered, and none of the three classes is loaded.
+  Only where an owner has put the block into the template it is registered and stays empty. WordPress loads the whole page again
+  for the next results when there is a block among them that it doesn't know.
   After a correction the index is read once more if more than 500 posts have the word. On 6,000 posts that takes .3 to .6 ms.
   Everything else comes from posts that WordPress has read anyway. Finding out how a word is written takes less than .2 ms if a
   title has it, and 2 to 4 ms in a text of 100 KB. What is found in the index is kept in the object cache together with the page.
@@ -633,9 +665,10 @@ An owner can't know whether a title should count 5 or 6. They can see which of t
 shows the results of their own site next to the controls, and a control changes them while it is dragged.
 
 - **The preview is the real search.** It runs the same code with other settings, filters of other plugins included, and
-  compares the places with those that visitors get now. `Findings` collects what speaks for each post by field, and the
-  settings page lists the fields that counted most first. On the 171,332 posts of trec-covid the server needs 9 ms for
-  that in the median of 16 searches, and up to 23 for very common words.
+  compares the places with those that visitors get now. To those filters it says that it is the search of the page. Only what a plugin does to the order of the query itself is missing:
+  the add-on for WooCommerce puts the product first whose number was typed, and the preview doesn't. `Findings` collects what
+  speaks for each post by field, and the settings page lists the fields that counted most first. On the 171,332 posts of
+  trec-covid the server needs 9 ms for that in the median of 16 searches, and up to 23 for very common words.
 - **The browser ranks by itself while a slider moves.** Asking the server for each step showed 11 orders in a whole drag, and
   fewer when it is far away. So after each answer the page asks for the *evidence* too: the amounts that go into the formula,
   for all posts found if they are few, or else for the best ones as things are and with each weight at its highest and at 0
@@ -643,7 +676,8 @@ shows the results of their own site next to the controls, and a control changes 
   evidence takes up to 28 KB and, in the median of the same searches, 12 ms, but nobody waits for it.
 - **The server has the last word.** It is asked again after each change, one question at a time and always about the latest
   settings, so an old answer never comes after a new one. Without the evidence, or when another plugin's filter changes the
-  weights too, the page waits for the server.
+  weights too or limits where a search looks, the page waits for the server. So it does when the search has looked for other
+  words than those that were typed, because another weight may find those.
 - **Both rank alike,** which is tested. `tests/Searching/BrowserRankingTest.php` writes what the server says about many
   searches and weights to `tests/scripts/rankings.json`, and `ranking.test.js` compares the browser with it. That found a case
   where they differed: with fewer than 30 posts that have all the words, those with only some of them follow, and the browser
@@ -662,25 +696,39 @@ shows the results of their own site next to the controls, and a control changes 
   work as everywhere. What only the eye gets from the moving results is also said: which result is first now, and how far each
   one moved. There are no shortcuts of a single letter (WCAG 2.1.4), and Ctrl+S, Ctrl+Z and Ctrl+Shift+Z do what they always do.
 - **Nothing is saved by itself.** Visitors keep their results until the owner saves. Until then each change can be undone, and so
-  can discarding all of them. Rules are sent only when they were changed, so a page that has been open for long doesn't bring back
-  what somebody else has left out since.
+  can discarding all of them. Each weight, the synonyms, custom fields, kinds of content and rules are sent only when they were
+  changed, so a page that has been open for long doesn't bring back what somebody else has changed since. The answer says what is
+  saved now, and the page shows it, but for what was changed there while it was saving. WordPress says the same when the database
+  has refused something as when nothing was new, so the plugin compares before it says that something is saved. Two people who
+  save within the same moment can still undo one another's changes, as everywhere in WordPress.
+- **The page opens also when the index is broken,** because the button for a new one is on it. A table can be missing, as after half
+  a copy of a site, or damaged, as after a crash. Only the preview and the numbers of posts are missing then. After an update that
+  splits texts into words in another way, the page also says that there is no index yet, and begins with the new one.
+- **The page takes two words for the same when the index does.** `text.js` takes accents away like `Tokenizer`, and the server says
+  what the language of the site makes of the letters that aren't the same everywhere: "ö" is "oe" in German, and "schon" and
+  "schön" are two words.
 - **Each tab has an address of its own, and all of them are on the page.** They are links that work without JavaScript, and the
   sections of the other tabs are only hidden. So there is one set of changes and one bar to save them. Undoing something, or
   saving while something is wrong, goes to the tab where that is. A new tab is a line in `SettingsPage::tabs()` and sections that
   say `data-on`.
 - **What is left out is said in words,** such as "Everything in Trail Reports", with the number of posts that visitors can't find
   because of it. A rule is made as a sentence, and it says how many posts it would leave out before anybody chooses it. Where there
-  are more than 500 categories or pages, a part of the name is asked for, because nobody finds anything in a longer list.
+  are more than 500 categories or pages, a part of the name is asked for, because nobody finds anything in a longer list. Two pages
+  with the same name have the end of their address after it, and two custom fields that are called the same have their key. A page
+  with two spaces or HTML in its name always has its address, because nobody can look for all the ways to write that.
 - **A single post is left out where it is edited:** in the block editor, in the box with the button "Publish", and with quick edit and
   bulk edit (`LeaveOutCheckbox`). Whoever may edit a post may decide it. WordPress lets a plugin add to quick edit only with a
   column of its own in the list, so there is one without a name that nobody sees or can turn on. `quick-edit.js` takes its ID away,
   or WordPress would keep the name with each user who hides another column.
 - **The page works on the index while it is open,** two seconds per request, and shows how far it is. So an index gets
   ready on a site where WP-Cron doesn't run. Posts that have to be printed it leaves to `wp-cron.php`, which it calls itself,
-  because whoever sees this page is logged in. An argument in the address says that this is about the index (`Worker`). On a
+  because whoever sees this page is logged in. So it does with all posts on a site with a membership plugin, because some of these
+  say in the REST API that nothing is protected. An argument in the address says that this is about the index (`Worker`). Each such
+  call does at least one thing, also where WordPress takes long to start, and what is left stays on WordPress's list for the next. On a
   site that can't call itself, WordPress tries in vain to start WP-Cron, and with each try it keeps others out for a minute.
 - **It says what is true.** When too many posts failed, a new index is not used, and the page names them with the reason
-  instead of showing progress that will never end.
+  instead of showing progress that will never end. Weights, synonyms and rules count at once, and the page says so. Custom fields
+  and kinds of content need a new index, and until visitors have it, the index is `outdated`, also when the new one can't be started yet.
 - **Other requests don't pay for it.** The page and the checkbox are registered only in the admin and for the REST API, and there they
   read nothing until somebody asks. Only `manage_options` gets an answer from the routes of the page.
 - **It is plain PHP, one stylesheet and a few small scripts,** without a build step or a framework. Each script does one thing,

@@ -86,7 +86,8 @@ function printed( Closure $work ): string {
 }
 
 /**
- * What a browser sends of the fields that the plugin has printed: an unchecked checkbox isn't among it.
+ * What a browser sends of the fields that the plugin has printed, and the number that WordPress has in quick edit. An unchecked
+ * checkbox isn't among it.
  *
  * @return array<string, string>
  */
@@ -97,7 +98,7 @@ function fields_in( string $html ): array {
 	while ( $tags->next_tag( 'input' ) ) {
 		$name = (string) $tags->get_attribute( 'name' );
 
-		if ( str_starts_with( $name, 'ikes_fast_site_search' ) && ( $tags->get_attribute( 'type' ) !== 'checkbox' || $tags->get_attribute( 'checked' ) !== null ) ) {
+		if ( preg_match( '/^(ikes_fast_site_search|_inline_edit$)/', $name ) && ( $tags->get_attribute( 'type' ) !== 'checkbox' || $tags->get_attribute( 'checked' ) !== null ) ) {
 			$fields[ $name ] = (string) $tags->get_attribute( 'value' );
 		}
 	}
@@ -123,12 +124,12 @@ function forms_below_list( string $type = 'post' ): string {
 }
 
 /**
- * Sends a form with a post, as the classic editor and quick edit do.
+ * Sends a form with a post, as the classic editor does, and quick edit without the "_wpnonce".
  *
- * @param array<string, string> $fields
+ * @param array<string, mixed> $fields
  */
 function send( int $post_id, array $fields ): void {
-	$_POST = array( 'post_ID' => (string) $post_id, 'post_type' => get_post_type( $post_id ), 'post_title' => get_post( $post_id )->post_title, ...$fields );
+	$_POST = array( 'post_ID' => (string) $post_id, 'post_type' => get_post_type( $post_id ), 'post_title' => get_post( $post_id )->post_title, '_wpnonce' => wp_create_nonce( "update-post_$post_id" ), ...$fields );
 	edit_post( wp_slash( $_POST ) );
 	$_POST = array();
 	end_request();
@@ -246,9 +247,57 @@ it( 'stays as it is when a form without the checkbox is saved, or one that someb
 	expect( is_left_out( $id ) )->toBeTrue()->and( is_left_out( $other ) )->toBeFalse();
 } )->with( array(
 	'nothing of it'  => array( array() ),
-	'a wrong number' => array( array( LEFT_OUT . '_nonce' => 'abcdef1234' ) ),
-	'a broken one'   => array( array( LEFT_OUT . '_nonce' => array( 'abcdef1234' ) ) ),
+	'no number'      => array( array( LEFT_OUT . '_site' => '1', '_wpnonce' => '' ) ),
+	'a wrong number' => array( array( LEFT_OUT . '_site' => '1', '_wpnonce' => 'abcdef1234', '_inline_edit' => 'abcdef1234' ) ),
+	'a broken one'   => array( array( LEFT_OUT . '_site' => '1', '_wpnonce' => array( 'abcdef1234' ), '_inline_edit' => array( 'abcdef1234' ) ) ),
+	'a broken site'  => array( array( LEFT_OUT . '_site' => 'one' ) ),
 ) );
+
+it( 'is saved by a classic editor that was open all night, because WordPress renews only its own number', function () {
+	$id  = a_post( 'Oak bench' );
+	$box = with_filter( 'nonce_life', fn () => HOUR_IN_SECONDS, fn () => publish_box( $id ) );
+
+	send( $id, array( LEFT_OUT => '1' ) + fields_in( $box ) );
+
+	expect( is_left_out( $id ) )->toBeTrue();
+} );
+
+it( 'is about the site of the form, and not about another one where a post has the same number', function () {
+	$id    = a_post( 'Oak bench' );
+	$other = wp_insert_site( array( 'domain' => 'example.test', 'path' => '/other/', 'title' => 'Other', 'user_id' => 1 ) );
+	$there = function ( Closure $work ) use ( $other ): mixed {
+		switch_to_blog( $other );
+
+		try {
+			return $work();
+		} finally {
+			restore_current_blog();
+		}
+	};
+
+	try {
+		$there( fn () => wp_insert_post( array( 'import_id' => $id, 'post_title' => 'Oak table', 'post_status' => 'publish' ) ) );
+		$there( fn () => update_post_meta( $id, PostsLeftOut::SINGLE, '1' ) );
+
+		// Another plugin copies the title to the other site.
+		$copy = function ( int $saved ) use ( $id, $other, $there ): void {
+			if ( $saved === $id && get_current_blog_id() !== $other ) {
+				$there( fn () => wp_update_post( array( 'ID' => $id, 'post_title' => 'Oak bench' ) ) );
+			}
+		};
+		$save = fn ( array $fields ) => with_filter( 'save_post', $copy, fn () => send( $id, $fields + fields_in( publish_box( $id ) ) ), 5 );
+
+		$save( array() );
+		expect( $there( fn () => get_post( $id )->post_title ) )->toBe( 'Oak bench' )
+			->and( $there( fn () => is_left_out( $id ) ) )->toBeTrue();
+
+		$there( fn () => delete_post_meta( $id, PostsLeftOut::SINGLE ) );
+		$save( array( LEFT_OUT => '1' ) );
+		expect( $there( fn () => is_left_out( $id ) ) )->toBeFalse()->and( is_left_out( $id ) )->toBeTrue();
+	} finally {
+		wp_delete_site( $other );
+	}
+} )->skip( fn () => ! is_multisite(), 'This needs a network.' );
 
 it( 'is about the post in the form, and not about others that a plugin saves with it', function () {
 	$id          = a_post( 'Oak bench' );
@@ -273,7 +322,7 @@ it( 'is saved by no form for somebody who may not edit the post', function () {
 	wp_set_current_user( an_author( 'elm' ) );
 
 	// Something else lets everybody save it, such as a form on the site itself.
-	$_POST = array( 'post_ID' => (string) $id, LEFT_OUT => '1' ) + fields_in( publish_box( $id ) );
+	$_POST = array( 'post_ID' => (string) $id, '_wpnonce' => wp_create_nonce( "update-post_$id" ), LEFT_OUT => '1' ) + fields_in( publish_box( $id ) );
 	wp_update_post( array( 'ID' => $id, 'post_title' => 'Oak table' ) );
 
 	expect( get_post( $id )->post_title )->toBe( 'Oak table' )->and( is_left_out( $id ) )->toBeFalse();
@@ -292,8 +341,8 @@ it( 'is in quick edit, which knows how it is for every line', function ( string 
 		->and( $inline( $left_out ) )->toContain( '<div class="' . LEFT_OUT . '">1</div>' )
 		->and( $inline( $other ) )->toContain( '<div class="' . LEFT_OUT . '">0</div>' );
 
-	send( $other, array( LEFT_OUT => '1' ) + fields_in( $form ) );
-	send( $left_out, fields_in( $form ) );
+	send( $other, array( '_wpnonce' => '', LEFT_OUT => '1' ) + fields_in( $form ) );
+	send( $left_out, array( '_wpnonce' => '' ) + fields_in( $form ) );
 
 	expect( is_left_out( $other ) )->toBeTrue()->and( is_left_out( $left_out ) )->toBeFalse();
 } )->with( array( 'post', 'page' ) );

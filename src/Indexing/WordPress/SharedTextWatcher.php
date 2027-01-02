@@ -42,7 +42,7 @@ final readonly class SharedTextWatcher {
 		// Otherwise TablePress has no shortcode in WP-Cron, and there posts are printed.
 		add_filter( 'tablepress_exit_early', fn ( mixed $exits ) => $exits && ! wp_doing_cron() );
 
-		add_action( Worker::FIND, $this->find( ... ) );
+		add_action( Worker::FIND, $this->find( ... ), 10, 2 );
 	}
 
 	/**
@@ -135,14 +135,35 @@ final readonly class SharedTextWatcher {
 	}
 
 	/**
-	 * @param list<string>|string $texts Explicit RETRY_UNPRINTED token (or legacy empty array) after a plugin/theme change.
+	 * @param list<string>|string $texts What the posts have in their text. Or RETRY_UNPRINTED (or nothing, as it once was) after a
+	 *     plugin or theme has changed.
+	 * @param mixed               $known When another process has begun to print such posts again: what it was looking for.
 	 */
-	private function find( array|string $texts ): void {
-		$failure = '';
+	private function find( array|string $texts, mixed $known = null ): void {
+		$failure  = '';
+		$is_retry = $texts === self::RETRY_UNPRINTED || $texts === array();
+		$event    = $is_retry ? array( self::RETRY_UNPRINTED, $known ) : array( $texts, 'killed' );
 
 		try {
 			$notes = ( $this->notes )();
-			$notes->with_text( $texts === self::RETRY_UNPRINTED || $texts === array() ? $notes->unprinted() : $texts );
+
+			if ( $is_retry ) {
+				// Once these posts are printed again, nobody knows any more what the others have to be looked through for.
+				$of_these = $notes->texts_of_unprinted();
+				$texts    = array_values( array_unique( array_merge( (array) $known, $of_these ?? array() ) ) );
+				$event    = array( self::RETRY_UNPRINTED, $texts );
+			}
+
+			if ( $texts || isset( $of_these ) ) {
+				// Some servers kill a process without a word, and the event that has started it is gone by then.
+				wp_schedule_single_event( time() + Worker::KILLED, Worker::FIND, $event );
+
+				if ( $is_retry ) {
+					$notes->retry_unprinted();
+				}
+
+				$notes->with_text( $texts );
+			}
 		} catch ( DatabaseError $error ) {
 			$failure = $error->getMessage();
 		}
@@ -150,9 +171,10 @@ final readonly class SharedTextWatcher {
 		// On a large site this has taken seconds. With each event WordPress writes the list of all, as it was when it read it.
 		// So without a new look at it, those that somebody has added since then would be lost, such as a post for tomorrow.
 		$this->worker->free_memory();
+		wp_clear_scheduled_hook( Worker::FIND, $event );
 
 		if ( $failure !== '' ) {
-			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, Worker::FIND, array( $texts ) );
+			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, Worker::FIND, $is_retry ? $event : array( $texts ) );
 			wp_trigger_error( __CLASS__, $failure, E_USER_WARNING );
 		} elseif ( self::waiting() ) {
 			// So that a post is printed once, and not again for each of them.

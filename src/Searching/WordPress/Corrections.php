@@ -5,6 +5,7 @@ namespace IkesFastSiteSearch\Searching\WordPress;
 use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use IkesFastSiteSearch\Language\Domain\Analysis;
 use IkesFastSiteSearch\Searching\Domain\CorrectedSearch;
+use IkesFastSiteSearch\Shared\Infrastructure\InlineTags;
 use WP_Post;
 use WP_Query;
 
@@ -84,14 +85,21 @@ final readonly class Corrections {
 	 * What a field of a post says, as far as WordPress has read that already. The title is the one that is shown.
 	 */
 	private static function text( WP_Post $post, string $field ): string {
-		$html = match ( true ) {
+		$html = (string) match ( true ) {
 			$field === Field::TITLE      => get_the_title( $post ),
 			$field === Field::EXCERPT    => $post->post_excerpt,
 			$field === Field::CONTENT    => mb_strcut( $post->post_content, 0, self::LONGEST_READ ),
 			Field::is_taxonomy( $field ) => implode( ' ', array_column( (array) get_the_terms( $post, Field::key( $field ) ), 'name' ) ),
 			default                      => '',
 		};
+		$text = InlineTags::taken_out( $html );
 
-		return html_entity_decode( wp_strip_all_tags( str_replace( '<', ' <', $html ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		// A theme may make one letter of a title larger, or put a "New" behind it that only looks like a word of its own. So each word
+		// counts that is there in either way.
+		if ( $field === Field::TITLE && $text !== $html ) {
+			$text .= " $html";
+		}
+
+		return html_entity_decode( wp_strip_all_tags( str_replace( '<', ' <', $text ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 	}
 }

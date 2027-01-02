@@ -11,8 +11,8 @@ final readonly class Tokenizer {
 	/** Longer strings are encoded data, not words. */
 	public const int LONGEST = 64;
 
-	/** "a-b-c-d-e" is a list or an address, not a word with several spellings. */
-	private const int MOST_PARTS = 4;
+	/** As many as an ISBN has. "a-b-c-d-e-f" is a list or an address, not a word with several spellings. */
+	private const int MOST_PARTS = 5;
 
 	/** "3006" is another way to write "30-06", but "32" is not one of "3-2". */
 	private const int SHORTEST_JOINED_NUMBER = 4;
@@ -104,7 +104,7 @@ final readonly class Tokenizer {
 	 * Names these exact rules. An index made with other rules has other terms, and has to be made again.
 	 */
 	public function name(): string {
-		return 'words-2';
+		return 'words-3';
 	}
 
 	/**

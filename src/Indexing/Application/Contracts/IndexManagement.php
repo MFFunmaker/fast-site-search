@@ -30,7 +30,7 @@ interface IndexManagement {
 	public function added_fields(): array;
 
 	/**
-	 * @return list<string> The names of all fields that the posts in the index have.
+	 * @return list<string> The names of all fields that the posts in the index have, but for custom fields that were removed since.
 	 */
 	public function fields(): array;
 

@@ -19,8 +19,11 @@ final readonly class LeaveOutCheckbox {
 	/** What it is called in forms, in the REST API and as a column. */
 	private const string NAME = 'ikes_fast_site_search_left_out';
 
-	/** Tells a form with the checkbox from one without it. Both say nothing when it isn't checked. */
-	private const string NONCE = self::NAME . '_nonce';
+	/**
+	 * The site that a form is from. It also tells a form with the checkbox from one without it, because both say nothing when it
+	 * isn't checked.
+	 */
+	private const string SITE = self::NAME . '_site';
 
 	/**
 	 * @param string                  $file     The plugin's main file.
@@ -118,16 +121,15 @@ final readonly class LeaveOutCheckbox {
 		return __( 'Leave this out of the search', 'ikes-fast-site-search' );
 	}
 
-	private static function show_nonce(): void {
-		// Without the ID that WordPress gives it, because a list has it in two forms.
-		printf( '<input type="hidden" name="%s" value="%s">', esc_attr( self::NONCE ), esc_attr( wp_create_nonce( self::NONCE ) ) );
+	private static function show_site(): void {
+		printf( '<input type="hidden" name="%s" value="%d">', esc_attr( self::SITE ), get_current_blog_id() );
 	}
 
 	private function show_in_classic_editor( mixed $post ): void {
 		$post = $this->searched( $post );
 
 		if ( $post ) {
-			self::show_nonce();
+			self::show_site();
 			printf(
 				'<div class="misc-pub-section"><label><input type="checkbox" name="%s" value="1"%s> %s</label></div>',
 				esc_attr( self::NAME ),
@@ -148,7 +150,7 @@ final readonly class LeaveOutCheckbox {
 	private function show_in_quick_edit( string $column ): void {
 		if ( $column === self::NAME ) {
 			echo '<fieldset class="inline-edit-col-right"><div class="inline-edit-col"><div class="inline-edit-group wp-clearfix">';
-			self::show_nonce();
+			self::show_site();
 			printf( '<label class="alignleft"><input type="checkbox" name="%s" value="1"><span class="checkbox-title">%s</span></label>', esc_attr( self::NAME ), esc_html( self::label() ) );
 			echo '</div></div></fieldset>';
 		}
@@ -179,15 +181,21 @@ final readonly class LeaveOutCheckbox {
 	}
 
 	/**
-	 * From the classic editor and from quick edit.
+	 * From the classic editor and from quick edit. Other plugins save more posts in the same request, such as its translations, also
+	 * on other sites of a network, where a post can have the same number. The form says nothing about those.
 	 */
 	private function save( mixed $post_id ): void {
-		if ( ! is_numeric( $post_id ) || ! wp_verify_nonce( sanitize_key( $_POST[ self::NONCE ] ?? '' ), self::NONCE ) ) {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- This only tells whether there is a form to check.
+		if ( ! is_numeric( $post_id ) || absint( $_POST['post_ID'] ?? 0 ) !== (int) $post_id || absint( $_POST[ self::SITE ] ?? 0 ) !== get_current_blog_id() ) {
 			return;
 		}
+		// phpcs:enable
 
-		// Other plugins save more posts in the same request, such as its translations. The form says nothing about those.
-		if ( absint( $_POST['post_ID'] ?? 0 ) === (int) $post_id && current_user_can( 'edit_post', (int) $post_id ) ) {
+		// The nonces are WordPress's own, because in an editor that stays open it renews only those.
+		$is_sent_by_user = wp_verify_nonce( sanitize_key( $_POST['_wpnonce'] ?? '' ), "update-post_$post_id" )
+			|| wp_verify_nonce( sanitize_key( $_POST['_inline_edit'] ?? '' ), 'inlineeditnonce' );
+
+		if ( $is_sent_by_user && current_user_can( 'edit_post', (int) $post_id ) ) {
 			( $this->left_out )()->set( (int) $post_id, ! empty( $_POST[ self::NAME ] ) );
 		}
 	}

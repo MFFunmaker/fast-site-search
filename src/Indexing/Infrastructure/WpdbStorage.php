@@ -41,6 +41,8 @@ final readonly class WpdbStorage implements Storage {
 	}
 
 	public function create( Generation $generation ): void {
+		// No transaction can hold these statements back when another process has taken over.
+		$this->lock->renew();
 		$this->tables( $generation )->create();
 	}
 
@@ -51,7 +53,12 @@ final readonly class WpdbStorage implements Storage {
 		return ! array_diff( array_map( strtolower( ... ), $wanted ), array_map( strtolower( ... ), Tables::all( $this->db, $this->wpdb->prefix ) ) );
 	}
 
+	public function highest(): int {
+		return Tables::highest( $this->db, $this->wpdb->prefix );
+	}
+
 	public function clean_up( array $kept ): void {
+		$this->lock->renew();
 		Tables::drop_all( $this->db, $this->wpdb->prefix, array_map( fn ( Generation $generation ) => $generation->number, $kept ) );
 	}
 

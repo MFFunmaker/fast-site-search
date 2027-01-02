@@ -318,6 +318,26 @@ function rename_post( int $id, string $title ): void {
 }
 
 /**
+ * Makes 4,000 categories below one, with very long numbers.
+ *
+ * @return int The last of them.
+ */
+function a_very_large_category( int $above ): int {
+	global $wpdb;
+	$first = (int) $wpdb->get_var( "SELECT MAX( term_id ) FROM $wpdb->terms" ) + 10_000_000;
+
+	foreach ( array_chunk( range( $first, $first + 3999 ), 1000 ) as $ids ) {
+		$wpdb->query( "INSERT INTO $wpdb->terms ( term_id, name, slug ) VALUES " . implode( ',', array_map( fn ( int $id ) => "( $id, 'T$id', 't$id' )", $ids ) ) );
+		$wpdb->query( "INSERT INTO $wpdb->term_taxonomy ( term_taxonomy_id, term_id, taxonomy, description, parent ) VALUES " . implode( ',', array_map( fn ( int $id ) => "( $id, $id, 'category', '', $above )", $ids ) ) );
+	}
+
+	clean_taxonomy_cache( 'category' );
+	wp_cache_flush();
+
+	return $first + 3999;
+}
+
+/**
  * @return list<int> Post IDs in order.
  */
 function found( string $search, array $more = array() ): array {

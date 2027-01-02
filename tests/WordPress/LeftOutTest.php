@@ -427,26 +427,15 @@ it( 'works with a very large category where a host throws away long statements',
 	$reports = a_term( 'Reports' );
 	$hidden  = a_post( 'Oak bench' );
 	$shown   = a_post( 'Oak table' );
-
-	// 4,000 categories below it, and the post is in the last one.
-	$first = (int) $wpdb->get_var( "SELECT MAX( term_id ) FROM $wpdb->terms" ) + 100_000;
-
-	foreach ( array_chunk( range( $first, $first + 3999 ), 1000 ) as $ids ) {
-		$wpdb->query( "INSERT INTO $wpdb->terms ( term_id, name, slug ) VALUES " . implode( ',', array_map( fn ( int $id ) => "( $id, 'T$id', 't$id' )", $ids ) ) );
-		$wpdb->query( "INSERT INTO $wpdb->term_taxonomy ( term_taxonomy_id, term_id, taxonomy, description, parent ) VALUES " . implode( ',', array_map( fn ( int $id ) => "( $id, $id, 'category', '', $reports )", $ids ) ) );
-	}
-
-	clean_taxonomy_cache( 'category' );
-	wp_cache_flush();
-	wp_set_post_categories( $hidden, array( $first + 3999 ) );
+	wp_set_post_categories( $hidden, array( a_very_large_category( $reports ) ) );
 	end_request();
 	leave_out( "term:$reports" );
 
 	[ $found, $thrown_away ] = without_long_selects( fn () => array( found( 'oak' ), found( 'oak -elm' ) ) );
 
-	// WordPress would need all of them in one statement. There it is better that it finds too much than nothing that is right.
+	// WordPress would need all of them in one statement. So the database looks for them itself.
 	expect( $found[0] )->toBe( array( $shown ) )
-		->and( $found[1] )->toEqualCanonicalizing( array( $shown, $hidden ) )
+		->and( $found[1] )->toBe( array( $shown ) )
 		->and( $thrown_away )->toBe( array() );
 
 	// With LIKE=wp-engine the whole test runs on such a host.
@@ -463,4 +452,225 @@ it( 'goes on searching when it cannot find out what is left out', function () {
 	while_failing( '/^SELECT post_id FROM .*postmeta/', function () use ( $id ) {
 		expect( found( 'oak' ) )->toBe( array( $id ) );
 	} );
+} );
+
+it( 'asks in portions when many posts meet a very large category', function () {
+	global $wpdb;
+	$reports = a_term( 'Reports' );
+	$hidden  = a_post( 'Oak bench' );
+	wp_set_post_categories( $hidden, array( a_very_large_category( $reports ) ) );
+	end_request();
+
+	$posts    = array( $hidden => 1.0 ) + array_fill_keys( range( 10_000_000, 10_000_999 ), 1.0 );
+	$left_out = new PostsLeftOut( new Database( $wpdb ), $wpdb, Rule::all( array( "term:$reports" ) ), current_datetime() );
+
+	[ $others, $thrown_away ] = without_long_selects( fn () => $left_out->without( $posts ) );
+
+	expect( $thrown_away )->toBe( array() )
+		->and( array_keys( $others ) )->toBe( range( 10_000_000, 10_000_999 ) );
+} );
+
+it( 'does not go round in circles of categories', function () {
+	$one    = a_term( 'One' );
+	$two    = a_term( 'Two', $one );
+	$three  = a_term( 'Three', $two );
+	$hidden = a_post( 'Oak bench', '', array( 'post_category' => array( $three ) ) );
+	$shown  = a_post( 'Oak table' );
+	// WordPress prevents this, but an import doesn't.
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->term_taxonomy, array( 'parent' => $two ), array( 'term_id' => $one ) );
+	wp_cache_flush();
+	clean_taxonomy_cache( 'category' );
+	leave_out( "term:$one" );
+
+	expect( found( 'oak' ) )->toBe( array( $shown ) )->and( found( 'oak -elm' ) )->toBe( array( $shown ) );
+} );
+
+it( 'goes down to the deepest page', function () {
+	$shown  = a_post( 'Oak page', '', array( 'post_type' => 'page' ) );
+	$above  = wp_insert_post( array( 'post_title' => 'Oak 1', 'post_type' => 'page', 'post_status' => 'publish' ) );
+	$parent = $above;
+
+	foreach ( range( 2, 60 ) as $number ) {
+		$parent = wp_insert_post( array( 'post_title' => "Oak $number", 'post_type' => 'page', 'post_status' => 'publish', 'post_parent' => $parent ) );
+	}
+
+	end_request();
+	leave_out( "below:$above" );
+
+	[ $found, $thrown_away ] = without_long_selects( fn () => array( found( 'oak' ), found( 'oak -elm' ) ) );
+
+	expect( $found )->toBe( array( array( $shown ), array( $shown ) ) )->and( $thrown_away )->toBe( array() );
+} );
+
+it( 'finds what is left out in the admin for those who only work on pages', function () {
+	add_role( 'page_editor', 'Page editor', array( 'read' => true, 'edit_pages' => true, 'edit_published_pages' => true, 'publish_pages' => true ) );
+
+	try {
+		$user = wp_insert_user( array( 'user_login' => 'paula', 'user_pass' => 'x', 'user_email' => 'paula@example.test', 'role' => 'page_editor' ) );
+		$page = a_post( 'Oak page', '', array( 'post_type' => 'page', 'post_author' => $user ) );
+		leave_out_post( $page );
+		wp_set_current_user( $user );
+		expect( found( 'oak' ) )->toBe( array() );
+
+		set_current_screen( 'edit-page' );
+		expect( found( 'oak', array( 'post_type' => 'page' ) ) )->toBe( array( $page ) );
+	} finally {
+		remove_role( 'page_editor' );
+	}
+} );
+
+it( 'has WordPress answer where a plugin wants that, also when there is more to the statement', function ( Closure $search ) {
+	$shown = a_post( 'Table', 'Made of oak.' );
+	$kept  = a_post( 'Bench', 'Made of oak.' );
+
+	foreach ( array( $shown, $kept ) as $id ) {
+		wp_insert_comment( array( 'comment_post_ID' => $id, 'comment_content' => 'Nice.', 'comment_approved' => 1 ) );
+	}
+
+	with_filter(
+		'ikes_fast_site_search_post_ids',
+		fn ( array $ids ) => array_diff( $ids, array( $kept ) ),
+		function () use ( $search, $shown, $kept ) {
+			do_action( 'ikes_fast_site_search_reindex', array( $kept ) );
+			end_request();
+
+			expect( $search() )->toBe( array( $shown ) )
+				->and( by_wordpress( $search ) )->toEqualCanonicalizing( array( $shown, $kept ) );
+		}
+	);
+} )->with( array(
+	'a feed of comments'                         => array( fn () => posts_with_comments( new WP_Query( array( 's' => 'oak', 'feed' => 'comments-rss2', 'withcomments' => 1 ) ) ) ),
+	'conditions that another plugin has changed' => array( fn () => with_filter( 'posts_search', fn ( string $sql ) => str_replace( ' LIKE ', '  LIKE ', $sql ), fn () => found( 'oak' ) ) ),
+) );
+
+it( 'still keeps to the rules when a part of the index is gone', function () {
+	$shown  = a_post( 'Red oak table' );
+	$hidden = a_post( 'Red oak bench' );
+	leave_out_post( $hidden );
+
+	while_failing( '/^SELECT post_id FROM .* WHERE hidden >= 2/', function () use ( $shown ) {
+		expect( found( '"red oak"' ) )->toBe( array( $shown ) );
+	} );
+} );
+
+it( 'lets an app find pages that are left out for those who only work on pages', function () {
+	add_role( 'page_editor', 'Page editor', array( 'read' => true, 'edit_pages' => true, 'edit_published_pages' => true, 'publish_pages' => true ) );
+
+	try {
+		$user = wp_insert_user( array( 'user_login' => 'paula', 'user_pass' => 'x', 'user_email' => 'paula@example.test', 'role' => 'page_editor' ) );
+		$page = a_post( 'Oak page', '', array( 'post_type' => 'page', 'post_author' => $user ) );
+		leave_out_post( $page );
+		wp_set_current_user( $user );
+		$search = fn () => with_filter( 'wp_doing_ajax', '__return_true', fn () => by_wordpress( fn () => found( 'oak', array( 'post_type' => 'page' ) ) ) );
+		// A page of the site, and a plugin that knows it has to do with its app.
+		$_SERVER['HTTP_REFERER'] = home_url( '/app/' );
+		expect( $search() )->toBe( array( $page ) );
+
+		// The editor, which looks for a page to link to, and an app that names no page.
+		foreach ( array( admin_url( 'post.php?post=1&action=edit' ), '' ) as $referer ) {
+			$_SERVER['HTTP_REFERER'] = $referer;
+			expect( with_filter( 'wp_doing_ajax', '__return_true', fn () => found( 'oak', array( 'post_type' => array( 'post', 'page' ) ) ) ) )->toBe( array( $page ) );
+		}
+
+		$_SERVER['HTTP_REFERER'] = home_url( '/app/' );
+
+		wp_set_current_user( 0 );
+		expect( $search() )->toBe( array() );
+	} finally {
+		unset( $_SERVER['HTTP_REFERER'] );
+		remove_role( 'page_editor' );
+	}
+} );
+
+it( 'puts the posts of a long list in the order of their dates on a host that throws long statements away', function () {
+	$ids   = array(
+		a_post( 'Oak table', '', array( 'post_date' => '2024-03-01 00:00:00' ) ),
+		a_post( 'Oak bench', '', array( 'post_date' => '2024-05-01 00:00:00' ) ),
+		a_post( 'Oak chair', '', array( 'post_date' => '2024-04-01 00:00:00' ) ),
+	);
+	$among = array( ...$ids, ...range( 1_000_000, 1_003_000 ) );
+	a_post( 'Oak shelf' );
+
+	[ $found, $thrown_away ] = without_long_selects( fn () => found( 'oak', array( 'post__in' => $among, 'orderby' => 'date' ) ) );
+
+	expect( $found )->toBe( array( $ids[1], $ids[2], $ids[0] ) )
+		->and( $thrown_away )->toBe( array() );
+} );
+
+it( 'finds the posts of a long list on such a host also when WordPress has to read them itself', function ( string $hook, Closure $change, array $more ) {
+	$ids   = array( a_post( 'Oak table' ), a_post( 'Oak bench' ) );
+	$among = array( ...$ids, ...range( 1_000_000, 1_003_000 ) );
+	a_post( 'Oak shelf' );
+
+	[ $query, $thrown_away ] = with_filter( $hook, $change, fn () => without_long_selects( fn () => new WP_Query( $more + array( 's' => 'oak', 'post__in' => $among ) ) ) );
+
+	expect( array_column( $query->posts, 'ID' ) )->toEqualCanonicalizing( $ids )
+		->and( $query->found_posts )->toBe( 2 )
+		->and( $thrown_away )->toBe( array() );
+} )->with( array(
+	'for one more field'     => array( 'posts_fields', fn ( string $fields ) => "$fields, 1 AS one_more", array() ),
+	'sorted with that field' => array( 'posts_fields', fn ( string $fields ) => "$fields, 1 AS one_more", array( 'orderby' => 'title' ) ),
+	'without doubles'        => array( 'posts_distinct', fn () => 'DISTINCT', array() ),
+	'in the order of the list, for one more field' => array( 'posts_fields', fn ( string $fields ) => "$fields, 1 AS one_more", array( 'orderby' => 'post__in' ) ),
+	'all of them, in the order of the list' => array( 'posts_fields', fn ( string $fields ) => "$fields, 1 AS one_more", array( 'orderby' => 'post__in', 'posts_per_page' => -1 ) ),
+) );
+
+it( 'puts the posts in the order of a long list on such a host', function ( array $more, Closure $expected ) {
+	$ids   = array_map( fn ( string $thing ) => a_post( "Oak $thing" ), array( 'table', 'bench', 'chair', 'stool' ) );
+	$among = array( $ids[2], ...range( 1_000_000, 1_003_000 ), $ids[0], $ids[3], $ids[1], $ids[2] );
+	a_post( 'Oak shelf' );
+
+	[ $found, $thrown_away ] = without_long_selects( fn () => found( 'oak', $more + array( 'post__in' => $among, 'orderby' => 'post__in' ) ) );
+
+	expect( $found )->toBe( $expected( array( $ids[2], $ids[0], $ids[3], $ids[1] ) ) )
+		->and( $thrown_away )->toBe( array() );
+} )->with( array(
+	'the first page'       => array( array( 'posts_per_page' => 3 ), fn ( array $ids ) => array_slice( $ids, 0, 3 ) ),
+	'the second page'      => array( array( 'posts_per_page' => 3, 'paged' => 2 ), fn ( array $ids ) => array_slice( $ids, 3 ) ),
+	'all of them'          => array( array( 'posts_per_page' => -1 ), fn ( array $ids ) => $ids ),
+	'from the last of it'  => array( array( 'orderby' => array( 'post__in' => 'DESC' ) ), fn ( array $ids ) => array_reverse( $ids ) ),
+) );
+
+it( 'takes the lists of posts out of a statement only where they are conditions of the search', function ( string $condition, int $expected ) {
+	$ids   = array( a_post( 'Oak table' ), a_post( 'Oak bench' ) );
+	$among = array( ...$ids, ...range( 1_000_000, 1_003_000 ) );
+	$list  = implode( ',', $among );
+	a_post( 'Oak shelf' );
+	a_post( 'Oak draft', '', array( 'post_status' => 'draft' ) );
+	$posts  = $GLOBALS['wpdb']->posts;
+	$add    = fn ( string $where ) => "$where AND " . str_replace( array( 'POSTS', 'LIST' ), array( $posts, "$posts.ID IN ($list)" ), $condition );
+	$search = fn () => with_filter( 'posts_distinct', fn () => 'DISTINCT', fn () => new WP_Query( array( 's' => 'oak', 'post__in' => $among ) ) );
+	$query  = with_filter( 'posts_where', $add, $search );
+
+	expect( $query->posts )->toHaveCount( $expected )->and( $query->found_posts )->toBe( $expected );
+} )->with( array(
+	'in a question of its own' => array( "NOT EXISTS ( SELECT 1 FROM POSTS WHERE LIST AND POSTS.post_status = 'draft' )", 2 ),
+	'one of two conditions'    => array( '( LIST OR POSTS.ID = 1 )', 2 ),
+) );
+
+it( 'sends a long list that somebody has added in other ways to no such host either', function ( string $condition ) {
+	$ids   = array( a_post( 'Oak table' ), a_post( 'Oak bench' ) );
+	$list  = implode( ',', array( ...$ids, ...range( 1_000_000, 1_003_000 ) ) );
+	$posts = $GLOBALS['wpdb']->posts;
+	a_post( 'Oak shelf' );
+	$add = fn ( string $where ) => $where . str_replace( 'LIST', "$posts.ID IN ($list)", $condition );
+
+	[ $found, $thrown_away ] = with_filter( 'posts_where', $add, fn () => without_long_selects( fn () => found( 'oak', array( 'orderby' => 'date' ) ) ) );
+
+	expect( $found )->toEqualCanonicalizing( $ids )->and( $thrown_away )->toBe( array() );
+} )->with( array(
+	'in parentheses' => array( ' AND ( ( LIST ) )' ),
+	'twice'          => array( ' AND LIST AND LIST' ),
+) );
+
+it( 'sends no list of thousands of posts to the database twice', function () {
+	$ids = array( a_post( 'Oak table' ), a_post( 'Oak bench' ) );
+	a_post( 'Oak shelf' );
+	$among = array( ...$ids, ...range( 1_000_000, 1_003_000 ) );
+
+	[ $found, $thrown_away ] = without_long_selects( fn () => array( found( 'oak', array( 'post__in' => $among ) ), found( 'oak', array( 'post__in' => $among, 'meta_query' => array( array( 'key' => 'nothing', 'compare' => 'NOT EXISTS' ) ) ) ) ) );
+
+	expect( array_map( fn ( array $of_one ) => count( $of_one ), $found ) )->toBe( array( 2, 2 ) )
+		->and( array_diff( $found[1], $ids ) )->toBe( array() )
+		->and( $thrown_away )->toBe( array() );
 } );

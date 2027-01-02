@@ -97,7 +97,7 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function members_only(): array {
-		$post_ids = $this->db->column( 'SELECT post_id FROM %i WHERE members_only = 1 ORDER BY post_id', array( $this->tables->posts ) );
+		$post_ids = $this->db->column( 'SELECT post_id FROM %i WHERE hidden IN (%d,%d) ORDER BY post_id', array( $this->tables->posts, Tables::MEMBERS_ONLY, Tables::MEMBERS_ONLY | Tables::KEPT_OUT ) );
 
 		// Of a post that waits to be read nobody has asked yet.
 		if ( MembersOnly::is_active() ) {
@@ -108,12 +108,19 @@ final class WpdbIndexReader implements IndexReader {
 	}
 
 	public function is_members_only( int $post_id ): bool {
-		return $this->members_only_map[ $post_id ] ??= $this->db->value( 'SELECT members_only FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) )
-			|| ( MembersOnly::is_active() && $this->db->value( 'SELECT post_id FROM %i WHERE post_id = %d', array( $this->tables->changes, $post_id ) ) );
+		if ( ! isset( $this->members_only_map[ $post_id ] ) ) {
+			$hidden = $this->db->value( 'SELECT hidden FROM %i WHERE post_id = %d', array( $this->tables->posts, $post_id ) );
+
+			// Of a post that isn't in the index, or waits to be read, nobody has asked yet.
+			$this->members_only_map[ $post_id ] = (int) $hidden & Tables::MEMBERS_ONLY
+				|| ( MembersOnly::is_active() && ( $hidden === null || $this->db->value( 'SELECT post_id FROM %i WHERE post_id = %d', array( $this->tables->changes, $post_id ) ) ) );
+		}
+
+		return $this->members_only_map[ $post_id ];
 	}
 
 	public function kept_out(): ?string {
-		$kept_out = "SELECT post_id FROM {$this->tables->posts} WHERE entry = ''";
+		$kept_out = "SELECT post_id FROM {$this->tables->posts} WHERE hidden >= " . Tables::KEPT_OUT;
 
 		// WordPress keeps what a statement has found until a post changes. With this it also notices when the index changes.
 		return $this->db->value( "$kept_out LIMIT 1" ) === null ? null : "$kept_out /* {$this->revision()} */";

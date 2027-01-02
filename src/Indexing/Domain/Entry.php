@@ -27,6 +27,7 @@ final readonly class Entry {
 		public string $modified,
 		public array $fields,
 		public bool $is_members_only,
+		public bool $is_kept_out,
 		public string $fingerprint,
 	) {}
 
@@ -34,7 +35,7 @@ final readonly class Entry {
 		$fields = array();
 		$left   = self::MOST_TERMS;
 		$hash   = hash_init( 'xxh3' );
-		hash_update( $hash, $document->type . "\0" . $document->status . "\0" . ( $document->is_members_only ? '1' : '0' ) );
+		hash_update( $hash, $document->type . "\0" . $document->status . "\0" . ( $document->is_members_only ? '1' : '0' ) . ( $document->is_kept_out ? '1' : '0' ) );
 
 		foreach ( $document->fields as $name => $value ) {
 			$terms = $tokenizer->count( $value );
@@ -53,7 +54,7 @@ final readonly class Entry {
 			}
 		}
 
-		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, $document->is_members_only, hash_final( $hash, true ) );
+		return new self( $document->post_id, $document->type, $document->status, $document->modified, $fields, $document->is_members_only, $document->is_kept_out, hash_final( $hash, true ) );
 	}
 
 	/**

@@ -20,7 +20,13 @@ final class QueryEligibility implements Eligibility {
 	/** What the query asks beside types, statuses and lists of posts; null when that is all. */
 	private readonly ?PostFilter $others;
 
-	/** All that the query asks. */
+	/** The conditions of the query without those on the words. */
+	private readonly string $asked;
+
+	/** The same without its lists of posts, where these could be taken out. */
+	private readonly string $where;
+
+	/** All that the query asks, but for its lists of posts. */
 	private readonly PostFilter $everything;
 
 	/** @var array<string, array<string, bool>> By type and status, because a search asks for the same ones very often. */
@@ -41,23 +47,29 @@ final class QueryEligibility implements Eligibility {
 		private readonly Database $db,
 		private readonly string $posts,
 		private readonly string $join,
-		private readonly string $where,
+		string $where,
 		array $cacheable_tables = array(),
 		private readonly ?PostsLeftOut $left_out = null,
 	) {
+		$this->asked = $where;
 		$this->kinds = KindCondition::of( "1 = 1 $where", $posts );
 		$lists       = array();
 		$others      = array();
 
 		foreach ( $this->kinds->others() as $condition ) {
-			if ( preg_match( '~^' . preg_quote( "$posts.ID", '~' ) . ' (NOT )?IN \(([\d,\s]++)\)$~', $condition, $found ) ) {
-				$lists[] = array( $found[1] !== '', array_flip( array_map( intval( ... ), explode( ',', $found[2] ) ) ) );
+			$list = $this->list_in( $condition );
+
+			if ( $list ) {
+				$lists[] = array( $list[0], array_flip( array_map( intval( ... ), explode( ',', $list[1] ) ) ) );
 			} else {
 				$others[] = $condition;
 			}
 		}
 
-		$this->lists  = $lists;
+		$this->lists = $lists;
+		$where       = $this->without_lists( $where );
+		$this->where = $where;
+
 		$version      = $cacheable_tables && Cache::using_external() && $this->uses_only_tables( $cacheable_tables ) ? $this->version() : null;
 		$this->others = $others || trim( $join ) !== ''
 			? PostFilter::of( $db, $posts, $join, $others ? $others : array( '1 = 1' ), $this->kinds->kinds_sql(), $version )
@@ -66,6 +78,40 @@ final class QueryEligibility implements Eligibility {
 		// WordPress keeps posts with a password from visitors by a condition that it writes together with those on the words,
 		// so that one is missing.
 		$this->everything = new PostFilter( $db, "$posts.ID", "$posts $join", "( 1 = 1 $where ) AND $posts.post_password = ''" );
+	}
+
+	/**
+	 * A filter of a shop may have thousands of products in a list, and some hosts throw such a long statement away.
+	 *
+	 * @param string $where Conditions of the same query, or some of them, starting with "AND".
+	 *
+	 * @return string Without its lists of posts. What filter() and among() have let through is on them.
+	 */
+	public function without_lists( string $where ): string {
+		// Without any on the whole, these may be alternatives, and a part of them wouldn't show that.
+		if ( ! $this->lists ) {
+			return $where;
+		}
+
+		$sql = "1 = 1 $where";
+
+		// From the last one, so that the others stay where they are. The same list in a subquery belongs to that.
+		foreach ( array_reverse( KindCondition::of( $sql, $this->posts )->others(), true ) as $at => $condition ) {
+			if ( $this->list_in( $condition ) ) {
+				$sql = substr_replace( $sql, '1 = 1', $at, strlen( $condition ) );
+			}
+		}
+
+		return substr( $sql, strlen( '1 = 1 ' ) );
+	}
+
+	/**
+	 * @return array{bool, string}|null Whether the posts are left out, and which ones, when the condition is nothing but a list.
+	 */
+	private function list_in( string $condition ): ?array {
+		$is_list = preg_match( '~^([(\s]*+)' . preg_quote( "$this->posts.ID", '~' ) . '\s+(NOT\s+)?IN\s*\(([\d,\s]++)\)([)\s]*+)$~i', $condition, $found );
+
+		return $is_list && substr_count( $found[1], '(' ) === substr_count( $found[4], ')' ) ? array( $found[2] !== '', $found[3] ) : null;
 	}
 
 	public function allows( string $type, string $status ): bool {
@@ -84,11 +130,24 @@ final class QueryEligibility implements Eligibility {
 	}
 
 	public function filter( array $scores ): array {
-		foreach ( $this->lists as [ $is_left_out, $post_ids ] ) {
-			$scores = $is_left_out ? array_diff_key( $scores, $post_ids ) : array_intersect_key( $scores, $post_ids );
-		}
+		$scores = $this->on_lists( $scores );
 
 		return $this->without_left_out( $this->others ? $this->others->keep( $scores ) : $scores );
+	}
+
+	/**
+	 * @template T
+	 *
+	 * @param array<int, T> $posts By ID.
+	 *
+	 * @return array<int, T> Those that the query's own lists of posts allow.
+	 */
+	private function on_lists( array $posts ): array {
+		foreach ( $this->lists as [ $is_left_out, $post_ids ] ) {
+			$posts = $is_left_out ? array_diff_key( $posts, $post_ids ) : array_intersect_key( $posts, $post_ids );
+		}
+
+		return $posts;
 	}
 
 	/**
@@ -108,6 +167,8 @@ final class QueryEligibility implements Eligibility {
 	 * @return list<int> Those that meet all conditions at this moment, whatever the index says, in the same order.
 	 */
 	public function among( array $post_ids ): array {
+		$post_ids = array_keys( $this->on_lists( array_fill_keys( $post_ids, true ) ) );
+
 		if ( ! $post_ids ) {
 			return array();
 		}
@@ -143,6 +204,8 @@ final class QueryEligibility implements Eligibility {
 	 * @return array<int, object> Verified rows keyed by post ID, in the requested order.
 	 */
 	public function among_with_rows( array $post_ids ): array {
+		$post_ids = array_keys( $this->on_lists( array_fill_keys( $post_ids, true ) ) );
+
 		if ( ! $post_ids ) {
 			return array();
 		}
@@ -256,9 +319,9 @@ final class QueryEligibility implements Eligibility {
 	}
 
 	/**
-	 * The conditions, to tell one query from another.
+	 * All conditions, also the lists of posts, to tell one query from another.
 	 */
 	public function sql(): string {
-		return "{$this->join} WHERE {$this->where}" . $this->left_out?->signature();
+		return "{$this->join} WHERE {$this->asked}" . $this->left_out?->signature();
 	}
 }

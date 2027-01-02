@@ -2,7 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use RuntimeException;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 
 /**
  * Numbers for the most used words of a site, so that what the index has of a post doesn't need to spell them out.
@@ -53,6 +53,6 @@ final readonly class CommonWords {
 	}
 
 	public function word( int $number ): string {
-		return $this->words[ $number ] ?? throw new RuntimeException( 'A part of the index is damaged.' );
+		return $this->words[ $number ] ?? throw new DamagedIndex( 'A part of the index is damaged.' );
 	}
 }

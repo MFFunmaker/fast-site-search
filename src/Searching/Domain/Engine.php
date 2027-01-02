@@ -105,6 +105,17 @@ final readonly class Engine {
 	}
 
 	/**
+	 * The same engine, but of one group of fields, such as "meta", it searches only some.
+	 *
+	 * @param list<string> $fields With the name of the group in front.
+	 */
+	public function only_of_group( string $group, array $fields ): self {
+		$of_group = array_filter( array_keys( $this->weights ), fn ( string $field ) => str_starts_with( $field, "$group:" ) );
+
+		return $this->with_weights( array_combine( $fields, array_map( $this->weight( ... ), $fields ) ) + array_fill_keys( array( $group . ':' . self::ANY, ...$of_group ), 0.0 ) );
+	}
+
+	/**
 	 * The same engine, but one field is worth something else.
 	 */
 	public function with( string $field, float $weight ): self {

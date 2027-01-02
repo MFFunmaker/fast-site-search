@@ -391,8 +391,10 @@ it( 'reads a new index up to the post that needs another process, which goes on 
 	expect( keep( $site ) )->toBeTrue()->and( $site->found() )->toBe( $site->posts );
 } );
 
-it( 'loses little of what was slow to read when something ends the process', function () {
-	$site = new SmallSite( ...many_titles( 30 ) );
+it( 'loses little of what was slow to read when something ends the process', function ( array $broken ) {
+	$site = new SmallSite( ...many_titles( 120 ) );
+	// Then each post of its batch is read again by itself.
+	$site->broken = $broken;
 	$slow = new KeepIndex( $site, $site, fn () => analysis()->tokenizer, seconds: 0 );
 	$step = 0;
 	$kill = function () use ( &$step ) {
@@ -400,10 +402,13 @@ it( 'loses little of what was slow to read when something ends the process', fun
 	};
 
 	expect( fn () => $slow( blueprint(), $kill ) )->toThrow( Error::class, 'Killed' )
-		->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 4 )
+		->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 4 - count( $broken ) )
 		->and( keep( $site ) )->toBeTrue()
-		->and( $site->found() )->toBe( $site->posts );
-} );
+		->and( $site->found() )->toBe( array_diff_key( $site->posts, array_flip( $broken ) ) );
+} )->with( array(
+	'when all can be read' => array( array() ),
+	'when one fails'       => array( array( 1 ) ),
+) );
 
 it( 'saves a new index more often when this process has little memory', function ( int $memory, int $saved ) {
 	$site = new SmallSite( ...many_titles( 50 ) );
@@ -477,4 +482,45 @@ it( 'advances past a whole batch of failing posts without looping forever', func
 	expect( $steps )->toBeLessThan( 20 )
 		->and( ( new DescribeIndex( $site, $site ) )()->is_held_up )->toBeTrue()
 		->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( 60 );
+} );
+
+it( 'gets the new index ready although the one in use is damaged', function () {
+	$site = indexed_site( ...many_titles( 120 ) );
+	keep( $site, blueprint( 'other words' ), steps: 1 );
+	$made                      = $site->latest()->next()->number;
+	live_index( $site )->error = new DamagedIndex( 'Somebody has changed it' );
+	$site->change( 5, 'walnut' );
+
+	for ( $step = 1; ! keep( $site, blueprint( 'other words' ), steps: 1 ); $step++ ) {
+		expect( $step )->toBeLessThan( 20 );
+	}
+
+	expect( $site->latest()->live()->number )->toBe( $made )->and( $site->found() )->toBe( $site->posts );
+} );
+
+it( 'says so when the index in use is damaged and no other is being made', function () {
+	$site                      = indexed_site( 'oak' );
+	live_index( $site )->error = new DamagedIndex( 'Somebody has changed it' );
+	$site->change( 1, 'walnut' );
+
+	expect( fn () => keep( $site ) )->toThrow( DamagedIndex::class );
+} );
+
+it( 'gives no number twice, whoever has it', function () {
+	$site             = indexed_site( 'oak' );
+	$site->indexes[7] = new Tests\Fakes\SmallIndex( $site );
+	( new RebuildIndex( $site, $site ) )( blueprint() );
+
+	expect( $site->latest()->next()->number )->toBe( 8 );
+} );
+
+it( 'reads more than one post at once, however little memory there is', function () {
+	$site  = new SmallSite( ...many_titles( 50 ) );
+	$steps = 0;
+	$keep  = new KeepIndex( $site, $site, fn () => analysis()->tokenizer, memory: 0 );
+	$keep( blueprint(), function () use ( &$steps ) {
+		return (bool) ++$steps;
+	} );
+
+	expect( $steps )->toBeLessThan( 10 )->and( $site->found() )->toBe( $site->posts );
 } );

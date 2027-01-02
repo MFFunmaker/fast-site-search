@@ -19,6 +19,12 @@ final class OptionIndexStates implements IndexStates {
 
 	public const string OPTION = 'ikes_fast_site_search_index';
 
+	/** After so many seconds a process can't rely any more on what WordPress read at its start. An import may take hours. */
+	private const int RELIABLE = 10;
+
+	/** @var array<string, float> By options table: when this process last read the state, or began. */
+	private static array $read = array();
+
 	/** What was in the database when it was last looked at. */
 	private ?string $stored = null;
 
@@ -31,11 +37,22 @@ final class OptionIndexStates implements IndexStates {
 	) {}
 
 	public function current(): IndexState {
+		if ( ! isset( self::$read[ $this->options ] ) ) {
+			$age = timer_float();
+			// When somebody has set the server's clock back since this process began, nobody knows how old it is.
+			self::$read[ $this->options ] = hrtime( true ) / 1e9 - ( $age < 0 ? INF : $age );
+		}
+
+		if ( hrtime( true ) / 1e9 - self::$read[ $this->options ] > self::RELIABLE ) {
+			return $this->latest();
+		}
+
 		return self::decoded( get_option( self::OPTION ) );
 	}
 
 	public function latest(): IndexState {
-		$this->stored = $this->db->value( 'SELECT option_value FROM %i WHERE option_name = %s', array( $this->options, self::OPTION ) );
+		self::$read[ $this->options ] = hrtime( true ) / 1e9;
+		$this->stored                 = $this->db->value( 'SELECT option_value FROM %i WHERE option_name = %s', array( $this->options, self::OPTION ) );
 
 		// An object cache that wasn't there when the state changed still has the old one, and WordPress would believe that for
 		// as long as nobody empties it.

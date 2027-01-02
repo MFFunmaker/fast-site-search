@@ -61,6 +61,10 @@ it( 'tells a search without words from one that finds nothing', function () {
 		->and( ranking( 'elephant', array( 1 => 'oak' ) )->total() )->toBe( 0 );
 } );
 
+it( 'finds an ISBN with and without its hyphens', function ( string $written, string $typed ) {
+	expect( results( $typed, array( 1 => array( 'content' => "The book has the number $written." ) ) + others( 20 ) ) )->toBe( array( 1 ) );
+} )->with( array( '978-3-16-148410-0', '9783161484100' ) )->with( array( '978-3-16-148410-0', '9783161484100' ) );
+
 it( 'puts the better post first', function ( string $search, array $better, array $worse ) {
 	// Also when it has the lower ID, which decides between equals.
 	expect( results( $search, array( 1 => $better, 2 => $worse ) + others( 20 ) ) )->toBe( array( 1, 2 ) )

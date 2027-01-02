@@ -6,6 +6,7 @@
 
 use IkesFastSiteSearch\Administration\WordPress\FieldNames;
 use IkesFastSiteSearch\Indexing\WordPress\Worker;
+use IkesFastSiteSearch\Language\LanguageModule;
 use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
@@ -183,6 +184,65 @@ it( 'keeps everything as it was when some of it makes no sense', function ( arra
 	'rules that are no texts'    => array( array( 'rules' => array( array( 'term:1' ) ) ), 'rest_invalid_param' ),
 ) );
 
+it( 'changes only what it is sent, and tells what is saved now, also what somebody else has changed', function ( array $sent ) {
+	$before = array(
+		'weights'        => array( 'title' => 7, 'content' => 3 ),
+		'synonyms'       => array( array( 'sofa', 'couch' ) ),
+		'left_out_types' => array( 'page' ),
+		'meta_keys'      => array( 'colour' ),
+		'rules'          => array( 'term:1' ),
+	);
+	save_settings( $before );
+	$response = ask( 'POST', 'settings', $sent );
+	expect( $response->get_status() )->toBe( 200, (string) wp_json_encode( $response->get_data() ) );
+	$saved = $response->get_data()['saved'];
+
+	expect( array_intersect_key( $saved, $before ) )->toMatchArray( array_diff_key( $sent + $before, array( 'weights' => 1 ) ) )
+		->and( $saved['weights'] )->toMatchArray( ( $sent['weights'] ?? array() ) + $before['weights'] )
+		->and( array_keys( $saved['labels'] ) )->toBe( array_keys( $saved['weights'] ) )
+		->and( $saved['labels']['title'] )->toBe( 'Title' );
+
+	// And the page shows the same when it is loaded again.
+	end_request();
+	$data = settings_page()['data'];
+	expect( array_column( $data['fields'], 'weight', 'name' ) )->toEqual( $saved['weights'] )
+		->and( $data['synonyms'] )->toBe( $saved['synonyms'] )
+		->and( array_column( $data['rules'], 'rule' ) )->toBe( $saved['rules'] );
+} )->with( array(
+	'the weights'             => array( array( 'weights' => array( 'title' => 2 ) ) ),
+	'the synonyms'            => array( array( 'synonyms' => array() ) ),
+	'the kinds of content'    => array( array( 'left_out_types' => array() ) ),
+	'the custom fields'       => array( array( 'meta_keys' => array( 'level', 'material' ) ) ),
+	'the rules'               => array( array( 'rules' => array( 'older:2:post' ) ) ),
+	'a new field, as it is'   => array( array( 'meta_keys' => array( 'colour', 'level' ), 'weights' => array( 'meta:level' => 4 ) ) ),
+	'a field that is removed' => array( array( 'meta_keys' => array(), 'weights' => array() ) ),
+) );
+
+it( 'does not say that something is saved when the database has refused it', function ( string $option, array $sent ) {
+	$before = array( 'weights' => array( 'title' => 7 ), 'meta_keys' => array( 'colour' ), 'left_out_types' => array( 'page' ) );
+	save_settings( $before );
+	$stored = get_option( $option );
+
+	while_failing(
+		"/^\s*(INSERT|UPDATE).*$option/s",
+		function () use ( $sent ) {
+			expect( ask( 'POST', 'settings', $sent )->get_status() )->toBe( 500 );
+		}
+	);
+	expect( get_option( $option ) )->toBe( $stored );
+
+	// The next time it works, and once more changes nothing, which is no failure.
+	foreach ( array( 1, 2 ) as $time ) {
+		expect( ask( 'POST', 'settings', $sent )->get_status() )->toBe( 200, "The $time. time" );
+	}
+} )->with( array(
+	'a weight'          => array( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'title' => 2 ) ) ),
+	'synonyms'          => array( 'ikes_fast_site_search_tuning', array( 'synonyms' => array( array( 'sofa', ' couch ', 'sofa' ) ) ) ),
+	'rules'             => array( 'ikes_fast_site_search_tuning', array( 'rules' => array( 'older:2:post', 'term:1' ) ) ),
+	'custom fields'     => array( 'ikes_fast_site_search_selection', array( 'meta_keys' => array( 'level', 'colour' ) ) ),
+	'a kind of content' => array( 'ikes_fast_site_search_selection', array( 'left_out_types' => array( 'a_type_that_is_gone' ) ) ),
+) );
+
 it( 'keeps what a field is worth whose plugin is off', function () {
 	update_option( 'ikes_fast_site_search_tuning', array( 'weights' => array( 'taxonomy:brand' => 8.0, 'title' => 2.0 ), 'synonyms' => array() ) );
 	save_settings( array( 'weights' => array( 'title' => 3 ) ) );
@@ -250,6 +310,14 @@ it( 'tells what was looked for instead of a misspelled word', function () {
 	expect( tried( 'cabnet' )['corrections'] )->toBe( array( array( 'typed' => 'cabnet', 'meant' => array( 'cabinet', 'cabinets' ) ) ) );
 } );
 
+it( 'takes no word for a misspelled one that a post can do without, as visitors are told', function () {
+	a_post( 'Cabinet wish' );
+
+	expect( tried( 'cabinet with' ) )
+		->total->toBe( 1 )
+		->corrections->toBe( array() );
+} );
+
 it( 'has no preview of what WordPress answers', function ( string $search ) {
 	a_post( 'Oak cabinet' );
 
@@ -287,6 +355,30 @@ it( 'makes a new index when other content is chosen, and the old one answers unt
 	expect( index()->stage )->toBe( 'reading' );
 	background_work();
 	expect( found( 'oak' ) )->toBe( $both )->toContain( $post );
+} );
+
+it( 'leaves the reading to the background where a plugin keeps posts for members', function () {
+	$id        = a_post( 'Oak cabinet', 'The door code is zanzibar.' );
+	$is_script = true;
+
+	// In the admin and for its scripts some plugins say that nothing is protected.
+	with_filter(
+		'ikes_fast_site_search_members_only',
+		function ( array $members_only ) use ( $id, &$is_script ) {
+			return $is_script ? $members_only : array( ...$members_only, $id );
+		},
+		function () use ( $id, &$is_script ) {
+			ask( 'POST', 'index/rebuild' );
+			wp_clear_scheduled_hook( 'ikes_fast_site_search_work' );
+			expect( ask( 'POST', 'index/work' )->get_data() )->toMatchArray( array( 'stage' => 'reading', 'read' => 0 ) );
+
+			$is_script = false;
+			background_work();
+			expect( index()->stage )->toBeNull()
+				->and( found( 'oak' ) )->toBe( array( $id ) )
+				->and( found( 'zanzibar' ) )->toBe( array() );
+		}
+	);
 } );
 
 it( 'does not find a kind of content that is left out, not even when WordPress has to answer', function () {
@@ -355,7 +447,7 @@ it( 'says in words what each rule leaves out, and how much', function () {
 		'older:2:post'   => array( 'Posts older than 2 years', 1 ),
 		'older:2:recipe' => array( 'recipe older than 2 years', 0 ),
 		"below:$help"    => array( 'Help, and all pages below it', 2 ),
-		"below:$returns" => array( 'Help › Returns & more, and all pages below it', 1 ),
+		"below:$returns" => array( 'Help › Returns & more (help/returns-more), and all pages below it', 1 ),
 		'below:99999999' => array( 'A page that no longer exists, and all pages below it', 0 ),
 	);
 
@@ -426,6 +518,127 @@ it( 'names what can be left out, each with what is above it', function () {
 		->and( ask( 'GET', 'left-out/choices?about=posts' )->get_status() )->toBe( 400 );
 } );
 
+it( 'finds names with an "&" in them, which WordPress keeps as HTML or not', function () {
+	$term = wp_insert_term( 'News & Reports', 'category' )['term_id'];
+	$html = a_post( 'Questions &amp; answers', '', array( 'post_type' => 'page' ) );
+	$text = a_post( 'Questions & more', '', array( 'post_type' => 'page' ) );
+	expect( array( get_term( $term )->name, get_post( $html )->post_title, get_post( $text )->post_title ) )->toBe( array( 'News &amp; Reports', 'Questions &amp; answers', 'Questions & more' ) );
+
+	$rules = fn ( string $about, string $search ) => array_column( ask( 'GET', "left-out/choices?about=$about&search=" . rawurlencode( $search ) )->get_data()['groups'][0]['choices'] ?? array(), 'rule' );
+
+	expect( $rules( 'terms', 'news & rep' ) )->toBe( array( "term:$term" ) )
+		->and( $rules( 'pages', 'questions &' ) )->toBe( array( "below:$html", "below:$text" ) );
+} );
+
+it( 'adds the end of the address where the name and what is above it are the same', function () {
+	$page   = fn ( string $title, int $above = 0 ) => a_post( $title, '', array( 'post_type' => 'page', 'post_parent' => $above ) );
+	$first  = $page( 'Contact' );
+	$second = $page( 'Contact' );
+	$berlin = $page( 'Berlin', $second );
+	$oak    = $page( 'Oak' );
+	$oak_2  = $page( 'Oak' );
+	$care   = $page( 'Care', $oak );
+	$care_2 = $page( 'Care', $oak_2 );
+	$ja     = $page( '連絡' );
+	$ja_2   = $page( '連絡' );
+	a_post( 'Berlin', '', array( 'post_type' => 'page', 'post_status' => 'draft', 'post_parent' => $second ) );
+	$alps   = wp_insert_term( 'Alps & more', 'category' )['term_id'];
+	$alps_2 = wp_insert_term( 'Alps & more', 'category', array( 'slug' => 'summer' ) )['term_id'];
+	$tag    = wp_insert_term( 'Alps & more', 'post_tag' )['term_id'];
+
+	$pages = array(
+		$first  => 'Contact (contact)',
+		$second => 'Contact (contact-2)',
+		$berlin => 'Contact › Berlin',
+		$oak    => 'Oak (oak)',
+		$oak_2  => 'Oak (oak-2)',
+		$care   => 'Oak › Care (oak/care)',
+		$care_2 => 'Oak › Care (oak-2/care)',
+		$ja     => '連絡 (連絡)',
+		$ja_2   => '連絡 (連絡-2)',
+	);
+	$terms = array( $alps => 'Alps & more (alps-more)', $alps_2 => 'Alps & more (summer)', $tag => 'Alps & more' );
+	$named = function ( string $about, string $search ): array {
+		$choices = array_merge( ...array_column( ask( 'GET', "left-out/choices?about=$about&search=" . rawurlencode( $search ) )->get_data()['groups'], 'choices' ) );
+
+		return array_combine( array_map( fn ( array $choice ) => (int) substr( strstr( $choice['rule'], ':' ), 1 ), $choices ), array_column( $choices, 'label' ) );
+	};
+	$label = fn ( string $rule ) => ask( 'GET', "left-out?rule=$rule" )->get_data()['label'];
+
+	expect( $named( 'pages', '' ) )->toBe( $pages )
+		->and( $named( 'terms', 'alps' ) )->toBe( $terms );
+
+	foreach ( $pages as $id => $name ) {
+		expect( $label( "below:$id" ) )->toBe( "$name, and all pages below it" );
+	}
+
+	expect( $label( "term:$alps_2" ) )->toBe( 'Everything in Alps & more (summer)' )
+		->and( $label( "term:$tag" ) )->toBe( 'Everything in Tags › Alps & more' );
+} );
+
+it( 'tells pages apart whose names only look the same once the address is there, or in the browser', function () {
+	wp_set_current_user( 1 );
+	$page  = fn ( string $title, string $slug ) => a_post( $title, '', array( 'post_type' => 'page', 'post_name' => $slug ) );
+	$first = $page( 'Contact', 'contact' );
+	$two   = $page( 'Contact', 'contact-2' );
+	$named = $page( 'Contact (contact-2)', 'elsewhere' );
+	$html  = $page( 'Questions &amp; answers', 'html' );
+	$text  = $page( 'Questions & answers', 'text' );
+	$wide  = $page( 'Questions  & answers', 'wide' );
+	$two_s = $page( 'Opening  hours', 'hours' );
+	$three = $page( 'Opening   hours', 'hours-2' );
+	$long  = $page( str_repeat( 'Long ', 1800 ) . 'name', 'long' );
+	// WordPress makes an address of this that is no text.
+	$bad   = $page( '100%bad', '' );
+	$bad_2 = $page( '100%bad', '' );
+	$alone = $page( 'Help (desk)', 'desk' );
+	expect( mb_check_encoding( rawurldecode( get_post( $bad )->post_name ), 'UTF-8' ) )->toBeFalse();
+
+	$pages = array(
+		$first => 'Contact (contact)',
+		$two   => "Contact (contact-2) ($two)",
+		$named => "Contact (contact-2) ($named)",
+		$html  => 'Questions & answers (html)',
+		$text  => 'Questions & answers (text)',
+		$wide  => 'Questions & answers (wide)',
+		$two_s => 'Opening hours (hours)',
+		$three => 'Opening hours (hours-2)',
+		$bad   => '100%bad (100%bad)',
+		$bad_2 => '100%bad (100%bad-2)',
+		$alone => 'Help (desk)',
+	);
+	$offered = array_column( ask( 'GET', 'left-out/choices?about=pages' )->get_data()['groups'][0]['choices'], 'label', 'rule' );
+	$rules   = array_map( fn ( int $id ) => "below:$id", array_keys( $pages ) );
+
+	expect( array_intersect_key( $offered, array_flip( $rules ) ) )->toEqual( array_combine( $rules, $pages ) );
+
+	save_settings( array( 'rules' => array( ...$rules, "below:$long" ) ) );
+	// Some hosts throw long statements away.
+	[ $page, $thrown_away ] = without_long_selects( fn () => settings_page() );
+	$read                   = array_column( $page['data']['rules'], 'label', 'rule' );
+	expect( $thrown_away )->toBe( array() )
+		->and( $read[ "below:$long" ] )->toEndWith( 'Long name (long), and all pages below it' );
+	unset( $read[ "below:$long" ] );
+	expect( $read )->toEqual( array_map( fn ( string $name ) => "$name, and all pages below it", array_combine( $rules, $pages ) ) )
+		->and( $page['html'] )->toContain( '100%bad (100%bad), and all' );
+} );
+
+it( 'says of which kind a page is that is left out with those below it, where that is none of the usual ones', function () {
+	wp_set_current_user( 1 );
+	register_post_type( 'guide', array( 'public' => true, 'hierarchical' => true, 'label' => 'Guides' ) );
+
+	try {
+		$page  = a_post( 'Contact', '', array( 'post_type' => 'page' ) );
+		$guide = a_post( 'Contact', '', array( 'post_type' => 'guide' ) );
+		$label = fn ( int $id ) => ask( 'GET', "left-out?rule=below:$id" )->get_data()['label'];
+
+		expect( $label( $page ) )->toBe( 'Contact, and all pages below it' )
+			->and( $label( $guide ) )->toBe( 'Guides › Contact, and all pages below it' );
+	} finally {
+		unregister_post_type( 'guide' );
+	}
+} );
+
 it( 'asks for a part of the name where there is too much for one list', function () {
 	global $wpdb;
 	$wpdb->query( "INSERT INTO $wpdb->posts ( post_title, post_type, post_status, post_content, post_excerpt, to_ping, pinged, post_content_filtered ) VALUES " . implode( ',', array_map( fn ( int $number ) => "( 'Page $number', 'page', 'publish', '', '', '', '', '' )", range( 1000, 1500 ) ) ) );
@@ -454,8 +667,11 @@ it( 'names the posts that were left out one by one', function () {
 		->data->single->toBe( 2 )
 		->html->toContain( 'data-show-single' )
 		->and( ask( 'GET', 'left-out/single' )->get_data() )->toBe( array(
-			array( 'title' => 'Oak chest', 'url' => admin_url( "post.php?post=$new&action=edit" ) ),
-			array( 'title' => 'Oak bench', 'url' => admin_url( "post.php?post=$old&action=edit" ) ),
+			'items' => array(
+				array( 'title' => 'Oak chest', 'url' => admin_url( "post.php?post=$new&action=edit" ) ),
+				array( 'title' => 'Oak bench', 'url' => admin_url( "post.php?post=$old&action=edit" ) ),
+			),
+			'total' => 2,
 		) );
 } );
 
@@ -495,16 +711,36 @@ it( 'does not forget a choice that is made while another process works on the in
 	$page = a_post( 'Oak guide', '', array( 'post_type' => 'page' ) );
 	$lock = index_lock( new Database( another_connection() ) );
 	expect( $lock->acquire() )->toBeTrue();
+	$status = fn () => array_intersect_key( ask( 'GET', 'index' )->get_data(), array( 'stage' => 1, 'outdated' => 1 ) );
+	expect( $status() )->toBe( array( 'outdated' => false, 'stage' => null ) );
 
 	try {
 		save_settings( array( 'left_out_types' => array( 'post' ) ) );
-		expect( found( 'oak' ) )->toHaveCount( 2 );
+		expect( found( 'oak' ) )->toHaveCount( 2 )
+			// So the page knows that there is work to do.
+			->and( $status() )->toBe( array( 'outdated' => true, 'stage' => null ) );
 	} finally {
 		$lock->release();
 	}
 
 	background_work();
-	expect( found( 'oak' ) )->toBe( array( $page ) );
+	expect( found( 'oak' ) )->toBe( array( $page ) )
+		->and( $status() )->toBe( array( 'outdated' => false, 'stage' => null ) );
+} );
+
+it( 'tells whether visitors find what was chosen, whatever else is done to the index', function () {
+	a_post( 'Oak cabinet' );
+	$is_outdated = fn () => ask( 'GET', 'index' )->get_data()['outdated'];
+
+	expect( ask( 'POST', 'index/rebuild' )->get_data() )
+		->stage->not->toBeNull()
+		->outdated->toBeFalse();
+
+	save_settings( array( 'meta_keys' => array( 'colour' ) ) );
+	expect( $is_outdated() )->toBeTrue();
+	// They still have an index with exactly this.
+	save_settings( array() );
+	expect( $is_outdated() )->toBeFalse();
 } );
 
 it( 'tells which posts hold a new index up, and why', function () {
@@ -549,12 +785,13 @@ it( 'tells that a changed pattern waits until the posts with it are found', func
 	expect( ask( 'GET', 'index' )->get_data()['waiting'] )->toBe( 0 );
 } );
 
-it( 'tells the page where to have the work done that only visitors can do', function () {
-	$cron   = settings_page()['data']['cron'];
+it( 'tells the page where to have the work done that only visitors can do, and again with every answer because the address expires', function () {
 	$prefix = 'http://example.test/wp-cron.php?ikes_fast_site_search_work=';
 
-	expect( str_starts_with( $cron, $prefix ) )->toBeTrue()
-		->and( Worker::is_valid_cron_token( substr( $cron, strlen( $prefix ) ) ) )->toBeTrue();
+	foreach ( array( settings_page()['data']['status'], ask( 'POST', 'index/work' )->get_data(), ask( 'POST', 'index/rebuild' )->get_data() ) as $status ) {
+		expect( $status['cron'] ?? '' )->toStartWith( $prefix )
+			->and( Worker::is_valid_cron_token( substr( $status['cron'], strlen( $prefix ) ) ) )->toBeTrue();
+	}
 } );
 
 it( 'suggests the custom fields that people see, with what is in them', function () {
@@ -626,7 +863,7 @@ it( 'shows the site as it is', function () {
 		->and( $data['search'] )->toBe( 'cabinet' )
 		->and( array_column( $data['preview']['posts'], 'title' ) )->toBe( array( 'Oak cabinet' ) )
 		->and( (array) $data['words'] )->toBe( array( 'sofa' => 0, 'couch' => 0 ) )
-		->and( $html )->toContain( 'data-word="sofa"', 'data-word="couch"', 'id="fss-field-taxonomy:mood"', 'data-custom' )
+		->and( $html )->toContain( 'data-word="sofa"', 'data-word="couch"', 'id="fss-field-taxonomy%3Amood"', 'data-custom' )
 		->and( substr_count( $html, 'type="range"' ) )->toBe( 8 + 1 )
 		->and( $handles )->toContain( 'ikes-fast-site-search', 'ikes-fast-site-search-ranking' );
 
@@ -673,7 +910,53 @@ it( 'tells when other plugins have a say', function () {
 	expect( $others() )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => false ) )
 		->and( with_filter( 'ikes_fast_site_search_weights', fn ( array $weights ) => $weights, $others ) )->toBe( array( 'has_other_weights' => true, 'has_other_contents' => false ) )
 		->and( with_filter( 'ikes_fast_site_search_post_ids', fn ( array $ids ) => $ids, $others ) )->toBe( array( 'has_other_weights' => false, 'has_other_contents' => true ) );
+
+	// The browser would go by the slider of the text, although nobody's search looks there.
+	$oak = a_post( 'Oak cabinet' );
+	a_post( 'Table', 'Made of oak.' );
+	with_filter( 'post_search_columns', fn () => array( 'post_title' ), function () use ( $oak, $others ) {
+		expect( array_column( tried( 'oak' )['posts'], 'id' ) )->toBe( array( $oak ) )
+			->and( $others()['has_other_weights'] )->toBeTrue();
+	} );
 } );
+
+it( 'tells the page how the index writes the letters that are not the same in all languages', function ( string $locale, array $expected ) {
+	with_filter( 'pre_option_WPLANG', fn () => $locale, function () use ( $locale, $expected ) {
+		$letters = settings_page()['data']['letters'];
+
+		expect( $letters )->toMatchArray( $expected );
+
+		foreach ( $letters as $letter => $written ) {
+			expect( ( new LanguageModule() )->analysis( $locale )->tokenizer->count( "x{$letter}x" )->counts )->toBe( array( "x{$written}x" => 1 ) );
+		}
+	} );
+} )->with( array(
+	'English' => array(
+		'',
+		array(
+			'ö' => 'o',
+			'å' => 'a',
+			'ß' => 's',
+		),
+	),
+	'German'  => array(
+		'de_DE',
+		array(
+			'ö' => 'oe',
+			'å' => 'a',
+			'ß' => 'ss',
+		),
+	),
+	'Danish'  => array(
+		'da_DK',
+		array(
+			'ö' => 'o',
+			'å' => 'aa',
+			'ø' => 'oe',
+		),
+	),
+	'Serbian' => array( 'sr_RS', array( 'đ' => 'dj' ) ),
+) );
 
 it( 'warns when it can not tell which posts a membership plugin protects', function () {
 	$told = fn () => settings_page()['data']['unknown_memberships'];
@@ -739,6 +1022,130 @@ it( 'works on an empty site and before there is an index', function () {
 	expect( is_answered( array( 's' => 'oak' ) ) )->toBeTrue()->and( found( 'oak' ) )->toHaveCount( 1 );
 } );
 
+it( 'opens and saves also when a table of the index is not there, as in half a copy of a site', function ( string $missing ) {
+	global $wpdb;
+	$sent = array( 'title' => 8, 'meta:colour' => 4 );
+	a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'colour' => 'red' ) ) );
+	save_settings( array( 'meta_keys' => array( 'colour' ) ) );
+	check_everything();
+	$table = "{$wpdb->prefix}ikes_fast_site_search_" . json_decode( get_option( 'ikes_fast_site_search_index' ) )->live->number . "_$missing";
+	$wpdb->query( "RENAME TABLE $table TO {$wpdb->prefix}aside" );
+	$wpdb->suppress_errors();
+	new_request();
+
+	try {
+		$warnings = warnings_of(
+			function () use ( $sent, $missing ) {
+				expect( array_column( settings_page()['data']['fields'], 'weight', 'name' ) )->toMatchArray( array( 'title' => 5, 'meta:colour' => 1 ) );
+
+				$response = ask( 'POST', 'settings', array( 'weights' => $sent ) );
+				expect( $response->get_status() )->toBe( 200 )
+					->and( $response->get_data()['saved']['weights'] )->toMatchArray( $sent )
+					// So the page says that searches can be tried as soon as the index is ready, and counts nothing until then.
+					->and( $response->get_data()['searchable'] )->toBeFalse()
+					->and( ask( 'POST', 'words', array( 'words' => array( 'oak' ) ) )->get_data() )->toBeNull();
+
+				if ( $missing === 'fields' ) {
+					expect( tried( 'oak' ) )->toBeNull();
+				}
+			}
+		);
+		expect( $warnings )->toBe( array() );
+
+		// What was saved counts from the first search on.
+		check_everything();
+		expect( found( 'red' ) )->toHaveCount( 1 )
+			->and( get_option( 'ikes_fast_site_search_tuning' )['weights'] )->toEqual( $sent );
+	} finally {
+		$wpdb->suppress_errors( false );
+		$wpdb->query( "RENAME TABLE {$wpdb->prefix}aside TO $table" );
+	}
+} )->with( array( 'fields', 'terms' ) );
+
+it( 'opens when a table of the index can not be read, and the button on it makes a new index', function ( string $table ) {
+	global $wpdb;
+	$id     = a_post( 'Oak cabinet' );
+	$number = fn () => json_decode( get_option( 'ikes_fast_site_search_index' ) )->live->number;
+	$old    = $number();
+	$break  = fn ( string $sql ) => preg_match( "/^\\s*(SELECT|INSERT|REPLACE|UPDATE|DELETE).*ikes_fast_site_search_{$old}_$table\\b/s", $sql ) ? 'SELECT nothing FROM no_such_table' : $sql;
+
+	// As after a crash or on a full disk: the table is on the list, and every statement about it fails.
+	$wpdb->suppress_errors();
+	add_filter( 'query', $break );
+
+	try {
+		warnings_of(
+			function () use ( $id, $number, $old ) {
+				rename_post( $id, 'Fir cabinet' );
+				expect( settings_page()['html'] )->toContain( 'data-rebuild' )
+					->and( ask( 'POST', 'index/rebuild' )->get_status() )->toBe( 200 );
+
+				for ( $tries = 0; $tries < 5 && $number() === $old; $tries++ ) {
+					expect( ask( 'POST', 'index/work' )->get_status() )->toBe( 200 );
+				}
+			}
+		);
+	} finally {
+		remove_filter( 'query', $break );
+		$wpdb->suppress_errors( false );
+	}
+
+	expect( $number() )->not->toBe( $old )
+		->and( is_answered( array( 's' => 'fir' ) ) )->toBeTrue()
+		->and( found( 'fir' ) )->toBe( array( $id ) );
+} )->with( array( 'terms', 'postings', 'words', 'posts', 'fields', 'kinds', 'changes' ) );
+
+it( 'opens when what is in a table of the index is damaged', function () {
+	$id     = a_post( 'Oak cabinet' );
+	$number = json_decode( get_option( 'ikes_fast_site_search_index' ) )->live->number;
+	$GLOBALS['wpdb']->query( "UPDATE {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_{$number}_terms SET terms = 'x'" );
+
+	// Visitors get what WordPress finds then, so the page says of each search that WordPress answers it.
+	$warnings = warnings_of(
+		function () {
+			expect( settings_page()['data']['preview'] )->toBeNull()
+				->and( tried( 'oak' ) )->toBeNull()
+				->and( ask( 'POST', 'words', array( 'words' => array( 'oak' ) ) )->get_data() )->toBeNull()
+				->and( ask( 'POST', 'index/rebuild' )->get_status() )->toBe( 200 );
+		}
+	);
+	expect( $warnings )->toBe( array_fill( 0, 2, 'IkesFastSiteSearch\\Searching\\WordPress\\SiteTuning::preview(): A part of the index is damaged.' ) );
+
+	background_work();
+	expect( array_column( tried( 'oak' )['posts'], 'id' ) )->toBe( array( $id ) );
+} );
+
+it( 'says that there is no index yet when the one in use is from a version that split texts in another way', function () {
+	$id    = a_post( 'Oak cabinet' );
+	$state = json_decode( get_option( 'ikes_fast_site_search_index' ), true );
+	update_option( 'ikes_fast_site_search_index', wp_json_encode( array( 'live' => array( 'analysis' => 'en_US words-1 english-2' ) + $state['live'] ) + $state ) );
+	new_request();
+
+	expect( is_answered( array( 's' => 'oak' ) ) )->toBeFalse()
+		->and( ask( 'GET', 'index' )->get_data()['searchable'] )->toBeFalse()
+		->and( settings_page()['data']['status']['searchable'] )->toBeFalse();
+
+	// The open page sees to a new one.
+	expect( ask( 'POST', 'index/work' )->get_data()['searchable'] )->toBeTrue()
+		->and( array_column( tried( 'oak' )['posts'], 'id' ) )->toBe( array( $id ) );
+} );
+
+it( 'works where no kind of content may be found at all', function () {
+	wp_set_current_user( 1 );
+	$types = array_map( get_post_type_object( ... ), get_post_types( array( 'exclude_from_search' => false ) ) );
+	array_walk( $types, fn ( WP_Post_Type $type ) => $type->exclude_from_search = true );
+
+	try {
+		expect( settings_page() )
+			->data->types->toBe( array() )
+			->html->toContain( 'data-types' );
+		// The rest can be changed all the same.
+		expect( ask( 'POST', 'settings', array( 'weights' => array( 'title' => 2 ) ) )->get_status() )->toBe( 200 );
+	} finally {
+		array_walk( $types, fn ( WP_Post_Type $type ) => $type->exclude_from_search = false );
+	}
+} );
+
 it( 'shows names and titles as text, whatever is in them', function () {
 	$evil = '</script><img src=x onerror=alert(1)>"\'';
 	register_post_type( 'evil', array( 'public' => true, 'labels' => array( 'name' => $evil ) ) );
@@ -787,4 +1194,312 @@ it( 'leaves all other pages alone', function () {
 	$code = '$_SERVER["HTTP_HOST"] = "example.test"; define( "DISABLE_WP_CRON", true ); require getenv( "WP_TESTS_PATH" ) . "/wp-load.php"; echo implode( " ", preg_grep( "/^IkesFastSiteSearch.Administration/", get_declared_classes() ) );';
 	exec( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' 2>&1', $output );
 	expect( end( $output ) )->toBe( 'IkesFastSiteSearch\\Administration\\AdministrationModule' );
+} );
+
+it( 'still opens with a rule about a very large category where a host throws away long statements', function () {
+	wp_set_current_user( 1 );
+	$reports = wp_insert_term( 'Reports', 'category' )['term_id'];
+	$hidden  = a_post( 'Oak bench' );
+	a_post( 'Oak table' );
+	wp_set_post_categories( $hidden, array( a_very_large_category( $reports ) ) );
+	end_request();
+	save_settings( array( 'rules' => array( "term:$reports" ) ) );
+
+	[ $page, $thrown_away ] = without_long_selects( fn () => settings_page() );
+
+	expect( $page['html'] )->toContain( 'Reports' )
+		->and( $page['data']['rules'][0]['posts'] )->toBe( 1 )
+		->and( $thrown_away )->toBe( array() );
+} );
+
+it( 'still opens with a rule about one of very many pages with the same name where a host throws away long statements', function () {
+	global $wpdb;
+	wp_set_current_user( 1 );
+	$last = a_post( 'Oak table' );
+	$row  = fn ( int $id, string $title, string $slug, int $above ) => "( $id, '$title', '$slug', $above, 'page', 'publish', '', '', '', '', '' )";
+	$rows = array();
+
+	foreach ( range( 1, 4000 ) as $number ) {
+		$rows[] = $row( $last + $number, "City $number", "city-$number", 0 );
+		$rows[] = $row( $last + 4000 + $number, 'Contact', 'contact', $last + $number );
+	}
+
+	$wpdb->query( "INSERT INTO $wpdb->posts ( ID, post_title, post_name, post_parent, post_type, post_status, post_content, post_excerpt, to_ping, pinged, post_content_filtered ) VALUES " . implode( ',', $rows ) );
+	save_settings( array( 'rules' => array( 'below:' . ( $last + 4007 ) ) ) );
+	end_request();
+
+	[ $page, $thrown_away ] = without_long_selects( fn () => settings_page() );
+
+	expect( $page['data']['rules'][0]['label'] )->toBe( 'City 7 › Contact (city-7/contact), and all pages below it' )
+		->and( $thrown_away )->toBe( array() );
+} );
+
+it( 'tries a search as visitors do, also for a plugin that asks what it is', function () {
+	wp_set_current_user( 1 );
+	$id      = a_post( 'Cabinet' );
+	$queries = array();
+
+	with_filter(
+		'ikes_fast_site_search_corrects',
+		function ( bool $corrects, WP_Query $query ) use ( &$queries ): bool {
+			$queries[] = array( $query->is_search(), $query->get( 's' ), $query->get( 'post_type' ), $query->query['s'] ?? null );
+
+			return $query->is_search();
+		},
+		fn () => expect( array_column( tried( 'cabnet' )['posts'], 'id' ) )->toBe( array( $id ) )->toBe( found( 'cabnet' ) )
+	);
+
+	expect( array_unique( $queries, SORT_REGULAR ) )->toBe( array( array( true, 'cabnet', 'any', 'cabnet' ) ) );
+} );
+
+it( 'finds in the preview what visitors find when a plugin tells the search of the page from others', function () {
+	wp_set_current_user( 1 );
+	$id = a_post( 'Cabinet' );
+
+	with_filter(
+		'ikes_fast_site_search_corrects',
+		fn ( bool $corrects, WP_Query $query ): bool => $query->is_main_query(),
+		fn () => expect( array_column( tried( 'cabnet' )['posts'], 'id' ) )->toBe( array( $id ) )
+			->and( array_column( page_of_results( array( 's' => 'cabnet' ) )->posts, 'ID' ) )->toBe( array( $id ) )
+	);
+} );
+
+it( 'tries a search with the same characters that visitors have typed', function ( string $typed ) {
+	wp_set_current_user( 1 );
+	a_post( 'C++ for 100%25 of oak+table and %2Dred', 'AC\DC' );
+	$heard = array();
+	$hear  = function ( array $columns, string $search, WP_Query $query ) use ( &$heard ): array {
+		$heard[] = array( $search, $query->get( 's' ), $query->query['s'], $query->get( 'search_terms' ) );
+
+		return $columns;
+	};
+
+	with_filter(
+		'post_search_columns',
+		$hear,
+		function () use ( $typed ) {
+			$tried = tried( $typed );
+			// As the form sends it, and as WordPress reads it.
+			$_GET['s'] = wp_slash( $typed );
+
+			try {
+				$found = page_of_results( array( 's' => $_GET['s'] ) )->posts;
+			} finally {
+				unset( $_GET['s'] );
+			}
+
+			expect( $found )->toHaveCount( 1 )
+				->and( array_column( $tried['posts'] ?? array(), 'id' ) )->toBe( array_column( $found, 'ID' ) );
+		}
+	);
+
+	expect( $heard[0] )->toBe( $heard[1] )->and( $heard[0][0] )->toBe( $typed );
+} )->with( array( 'C++', '%2Dred', 'oak+table', '100%25', 'AC\DC' ) );
+
+it( 'finds in the preview only what visitors find in the fields that a plugin has chosen', function () {
+	wp_set_current_user( 1 );
+	a_post( 'Chair', 'Indigo' );
+
+	with_filter(
+		'post_search_columns',
+		fn () => array( 'post_title' ),
+		fn () => expect( tried( 'indigo' )['total'] )->toBe( count( found( 'indigo' ) ) )->toBe( 0 )
+			->and( tried( 'chair' )['total'] )->toBe( count( found( 'chair' ) ) )->toBe( 1 )
+	);
+} );
+
+it( 'counts nothing in the preview for custom fields that a plugin has turned off', function () {
+	wp_set_current_user( 1 );
+	a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'colour' => 'red' ) ) );
+	save_settings( array( 'meta_keys' => array( 'colour' ) ) );
+	check_everything();
+
+	$as_it_is = array(
+		'meta_keys' => array( 'colour' ),
+		'weights'   => array( 'meta:colour' => 1 ),
+	);
+	expect( tried( 'red', $as_it_is )['total'] )->toBe( 1 );
+
+	with_filter(
+		'ikes_fast_site_search_weights',
+		fn ( array $weights ) => array( 'meta:*' => 0 ) + $weights,
+		fn () => expect( tried( 'red', $as_it_is )['total'] )->toBe( count( found( 'red' ) ) )->toBe( 0 )
+	);
+
+	save_settings( array() );
+	check_everything();
+} );
+
+it( 'says that the page can rank everything itself only when it looked for the words as they were typed', function () {
+	wp_set_current_user( 1 );
+	$id       = a_post( 'Cabnet' );
+	$cabinets = array_map( fn () => a_post( 'Cabinet' ), range( 1, 11 ) );
+	$thorough = fn ( array $changed = array() ) => tried( 'cabnet', array( 'thorough' => true ) + $changed );
+
+	expect( $thorough()['has_all'] )->toBeTrue()
+		->and( $thorough()['total'] )->toBe( 1 );
+
+	// Nobody finds the only post with the word, so the search looks for a similar one.
+	update_post_meta( $id, PostsLeftOut::SINGLE, '1' );
+	$found = $thorough();
+	expect( $found['total'] )->toBe( 11 )
+		->and( array_column( $found['posts'], 'id' ) )->toEqualCanonicalizing( $cabinets )
+		->and( $found['has_all'] )->toBeFalse();
+
+	// The same when it is only in a field that counts nothing, until that changes.
+	$text = a_post( 'Chair', 'Cabnet' );
+	expect( array_column( $thorough( array( 'weights' => array( 'title' => 5, 'content' => 0 ) ) )['posts'], 'id' ) )->not->toContain( $text )
+		->and( $thorough( array( 'weights' => array( 'title' => 5, 'content' => 0 ) ) )['has_all'] )->toBeFalse()
+		->and( $thorough( array( 'weights' => array( 'title' => 5, 'content' => 1 ) ) ) )->toMatchArray( array( 'total' => 1, 'has_all' => true ) );
+} );
+
+it( 'remembers what was left out while the plugin that has made it is off', function () {
+	wp_set_current_user( 1 );
+	$register = fn () => register_post_type( 'book', array( 'public' => true, 'label' => 'Books' ) );
+	$register();
+	$id = a_post( 'Oak book', '', array( 'post_type' => 'book' ) );
+
+	try {
+		save_settings( array( 'left_out_types' => array( 'book' ) ) );
+		check_everything();
+		expect( found( 'oak' ) )->toBe( array() );
+
+		unregister_post_type( 'book' );
+		new_request();
+		save_settings( array( 'weights' => array( 'title' => 7 ) ) );
+		$register();
+		new_request();
+		check_everything();
+		expect( found( 'oak' ) )->toBe( array() );
+
+		save_settings( array() );
+		check_everything();
+		expect( found( 'oak' ) )->toBe( array( $id ) );
+	} finally {
+		unregister_post_type( 'book' );
+	}
+} );
+
+it( 'has a slider of its own for each custom field, also when their names only differ in a space', function () {
+	wp_set_current_user( 1 );
+	save_settings( array( 'meta_keys' => array( 'book-title', 'book title', 'book  title' ) ) );
+	$tags     = new WP_HTML_Tag_Processor( settings_page()['html'] );
+	$labels   = array();
+	$controls = array();
+
+	while ( $tags->next_tag() ) {
+		if ( $tags->get_tag() === 'LABEL' && $tags->get_attribute( 'for' ) ) {
+			$labels[] = $tags->get_attribute( 'for' );
+		} elseif ( $tags->get_attribute( 'type' ) === 'range' ) {
+			$controls[] = $tags->get_attribute( 'id' );
+		}
+	}
+
+	expect( $controls )->toBe( array_unique( $controls ) )
+		->and( array_diff( $controls, $labels ) )->toBe( array() )
+		->and( preg_grep( '/\s/', $controls ) )->toBe( array() );
+} );
+
+it( 'names each field so that nobody takes it for another one', function () {
+	wp_set_current_user( 1 );
+	register_taxonomy( 'colour', 'post', array( 'public' => true, 'label' => 'Colour' ) );
+	$keys = array( 'book-title', 'book title', 'book  title', 'colour', 'title', 'material' );
+
+	try {
+		// The last one can't be searched, because names are kept without the spaces around them. So nobody can choose it.
+		a_post( 'Oak cabinet', '', array( 'meta_input' => array_fill_keys( array( ...$keys, ' colour' ), 'beech' ) ) );
+		save_settings( array( 'meta_keys' => $keys ) );
+		$labels = array_column( settings_page()['data']['fields'], 'label', 'name' );
+
+		expect( array_intersect_key( $labels, array_flip( array( 'title', 'taxonomy:colour', ...array_map( fn ( string $key ) => "meta:$key", $keys ) ) ) ) )->toEqual( array(
+			'title'            => 'Title',
+			'taxonomy:colour'  => 'Colour (taxonomy:colour)',
+			'meta:book-title'  => 'Book title (book-title)',
+			'meta:book title'  => 'Book title (book title)',
+			// Or the browser would show both with one space.
+			'meta:book  title' => 'Book title (book ␣title)',
+			'meta:colour'      => 'Colour (meta:colour)',
+			'meta:title'       => 'Title (title)',
+			'meta:material'    => 'Material',
+		) )
+			->and( array_column( ask( 'GET', 'custom-fields' )->get_data(), 'label', 'name' ) )->toEqual( array(
+				'book-title'  => 'Book title (book-title)',
+				'book title'  => 'Book title (book title)',
+				'book  title' => 'Book title (book ␣title)',
+				'colour'      => 'Colour (meta:colour)',
+				'title'       => 'Title (title)',
+				'material'    => 'Material',
+			) );
+	} finally {
+		unregister_taxonomy( 'colour' );
+	}
+} );
+
+it( 'gives the page the name of a custom field as it is, also one with HTML in it', function () {
+	wp_set_current_user( 1 );
+	$keys = array( 'a&amp;b', 'a&b', '100%25', 'a "b"', 'größe' );
+	save_settings( array( 'meta_keys' => $keys ) );
+	$html  = settings_page()['html'];
+	$tags  = new WP_HTML_Tag_Processor( $html );
+	$names = array();
+
+	while ( $tags->next_tag() ) {
+		if ( $tags->get_attribute( 'data-custom' ) && $tags->get_attribute( 'data-field' ) ) {
+			// As the page reads it.
+			$names[] = rawurldecode( $tags->get_attribute( 'data-field' ) );
+		}
+	}
+
+	preg_match_all( '~<label for="fss-field-meta[^>]+>([^<]*)</label>~', $html, $labels );
+
+	expect( $names )->toEqualCanonicalizing( array_map( fn ( string $key ) => "meta:$key", $keys ) )
+		// As a browser shows them.
+		->and( array_map( html_entity_decode( ... ), $labels[1] ) )->toEqualCanonicalizing( array( 'A&amp;b', 'A&b', '100%25', 'A "b"', 'Größe' ) );
+} );
+
+it( 'has no slider for a custom field that was just removed, so it can be added again before the new index is ready', function () {
+	wp_set_current_user( 1 );
+	a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'colour' => 'red', 'level' => 'easy' ) ) );
+	$sliders = fn () => array_intersect_key( array_column( settings_page()['data']['fields'], 'is_custom', 'name' ), array_flip( array( 'meta:level', 'meta:colour' ) ) );
+
+	with_filter(
+		'ikes_fast_site_search_meta_keys',
+		fn ( array $keys ) => array( ...$keys, 'level' ),
+		function () use ( $sliders ) {
+			save_settings( array( 'meta_keys' => array( 'colour' ) ) );
+			check_everything();
+			expect( $sliders() )->toBe( array( 'meta:level' => false, 'meta:colour' => true ) );
+
+			save_settings( array() );
+			expect( found( 'red' ) )->toHaveCount( 1 )
+				->and( $sliders() )->toBe( array( 'meta:level' => false ) );
+		}
+	);
+} );
+
+it( 'counts nothing in the preview for a custom field that was removed, also before the new index is ready', function ( array $weights ) {
+	a_post( 'Oak cabinet', '', array( 'meta_input' => array( 'colour' => 'red' ) ) );
+	save_settings( array( 'meta_keys' => array( 'colour' ), 'weights' => $weights ) );
+	check_everything();
+	expect( tried( 'red', array( 'meta_keys' => array( 'colour' ), 'weights' => array( 'meta:colour' => 1 ) ) )['total'] )->toBe( 1 );
+
+	save_settings( array() );
+	expect( found( 'red' ) )->toHaveCount( 1 )
+		->and( tried( 'red' )['total'] )->toBe( 0 )
+		->and( tried( 'oak' )['total'] )->toBe( 1 );
+} )->with( array(
+	'with its usual weight' => array( array() ),
+	'with one of its own'   => array( array( 'meta:colour' => 4 ) ),
+) );
+
+it( 'takes as many fields as a shop has', function () {
+	wp_set_current_user( 1 );
+	$weights = array();
+
+	foreach ( range( 1, 1500 ) as $number ) {
+		$weights[ "taxonomy:pa_$number" ] = 2;
+	}
+
+	expect( ask( 'POST', 'settings', settings( array( 'weights' => $weights ) ) )->get_status() )->toBe( 200 )
+		->and( ask( 'POST', 'preview', array( 'search' => 'oak' ) + settings( array( 'weights' => $weights ) ) )->get_status() )->toBe( 200 );
 } );

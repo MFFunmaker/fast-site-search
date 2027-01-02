@@ -122,4 +122,4 @@ $corrections = apply_filters( 'ikes_fast_site_search_corrections', array(), $que
 Each word is there as it was typed, with the one that was looked for instead. Both are plain text, so escape them. The array is empty
 when nothing was corrected, and when WordPress or another plugin answered the search. Each word that was meant is in one of the posts
 that the query has given, so it gives away nothing else. If you take posts away or change their titles after the query has run, do that
-in `$query->posts` before you ask.
+in `$query->posts` before you ask. When a query gives more than 100 posts at once, only the first 100 are looked at.

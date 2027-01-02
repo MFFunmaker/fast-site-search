@@ -16,6 +16,7 @@ use IkesFastSiteSearch\Indexing\Infrastructure\WpdbStorage;
 use IkesFastSiteSearch\Language\Domain\EnglishStemmer;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
+use IkesFastSiteSearch\Shared\Infrastructure\LostLock;
 
 beforeEach( function () {
 	$this->db   = new Database( $GLOBALS['wpdb'] );
@@ -569,4 +570,85 @@ it( 'goes on after the server has ended the connection', function () {
 		$this->db->value( 'SELECT 7' );
 	};
 	expect( fn () => $this->db->transaction( $work ) )->toThrow( DatabaseError::class )->and( $posts() )->toBe( array( '1', '2' ) );
+} );
+
+it( 'never makes an index in the place of another', function () {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$this->storage->index( $generation )->apply( array( 1 => 1 ), entries_of( array( 1 => array( 'title' => 'Oak cabinet' ) ) ) );
+	expect( $this->storage->highest() )->toBe( 9001 );
+
+	// A process that comes back late knows nothing of it.
+	expect( fn () => while_failing( '/^no statement/', fn () => $this->storage->create( $generation ) ) )->toThrow( DatabaseError::class )
+		->and( $this->storage->index( $generation )->posts() )->toBe( 1 );
+} );
+
+it( 'makes and deletes no index after another process has taken over', function () {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$GLOBALS['wpdb']->query( "UPDATE {$GLOBALS['wpdb']->options} SET option_value = '99999999999-other-1' WHERE option_name = 'ikes_fast_site_search_lock'" );
+
+	try {
+		expect( fn () => $this->storage->clean_up( array() ) )->toThrow( LostLock::class )
+			->and( $this->storage->has( $generation ) )->toBeTrue()
+			->and( fn () => $this->storage->create( test_generation( 9002 ) ) )->toThrow( LostLock::class )
+			->and( $this->storage->has( test_generation( 9002 ) ) )->toBeFalse();
+	} finally {
+		$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = 'ikes_fast_site_search_lock'" );
+	}
+} );
+
+it( 'needs little memory to change long posts that are small as the index has them', function ( array $numbers, array $after, int $most_memory ) {
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index = $this->storage->index( $generation );
+	$of    = fn ( int $number, int $many ) => array( 'content' => implode( ' ', array_map( fn ( int $i ) => 'sku' . ( 100_000 + $number + $i ), range( 1, $many ) ) ) );
+	$start = 0;
+
+	foreach ( $numbers as $i => $many ) {
+		$index->apply( array( $i + 1 => 1 ), entries_of( array( $i + 1 => $of( $start, $many ) ) ) );
+		$start += $many;
+	}
+
+	$index->apply( array( 100 => 1 ), entries_of( array( 100 => array( 'content' => 'oak' ) ) ) );
+	$entries = entries_of( array_map( fn ( int $many ) => $of( 500_000, $many ), $after ) );
+	gc_collect_cycles();
+	memory_reset_peak_usage();
+	$before = memory_get_usage();
+	$index->apply( array_fill_keys( range( 1, count( $numbers ) ), 1 ), $entries );
+
+	expect( memory_get_peak_usage() - $before )->toBeLessThan( $most_memory )
+		->and( $index->posts() )->toBe( 1 + count( $after ) )
+		->and( count( contents( $this->db, 9001 )[2] ) )->toBe( 1 + array_sum( $after ) );
+} )->with( array(
+	'many that are gone'           => array( array_fill( 0, 20, 4000 ), array(), 32_000_000 ),
+	'one of them is very long'     => array( array( 19_000, 40_000 ), array(), 32_000_000 ),
+	'one that has only other ones' => array( array( 50_000 ), array( 1 => 50_000 ), 56_000_000 ),
+) );
+
+it( 'takes many long posts out in several steps', function () {
+	mt_srand( 7 );
+	$generation = test_generation( 9001 );
+	$this->storage->create( $generation );
+	$index = $this->storage->index( $generation );
+	$words = fn () => implode( ' ', array_map( fn () => substr( strtr( md5( (string) mt_rand() ), '0123456789', 'ghijklmnop' ), 0, 9 ), range( 1, 9000 ) ) );
+
+	foreach ( range( 1, 8 ) as $id ) {
+		$index->apply( array( $id => 1 ), entries_of( array( $id => array( 'content' => $words() ) ) ) );
+	}
+
+	$index->apply( array( 9 => 1 ), entries_of( array( 9 => array( 'content' => 'oak' ) ) ) );
+	$steps = 0;
+	with_filter(
+		'query',
+		function ( string $sql ) use ( &$steps ) {
+			$steps += $sql === 'START TRANSACTION' ? 1 : 0;
+			return $sql;
+		},
+		fn () => $index->apply( array_fill_keys( range( 1, 8 ), 1 ), array() )
+	);
+
+	expect( $steps )->toBeGreaterThan( 1 )
+		->and( $index->posts() )->toBe( 1 )
+		->and( array_keys( contents( $this->db, 9001 )[2] ) )->toBe( array( 'term oak' ) );
 } );

@@ -20,6 +20,9 @@ final class ChangeWatcher {
 	/** With so few posts nobody notices the time that it takes, even when PHP can't let the visitor go first. */
 	private const int QUICK = 5;
 
+	/** What the text of a post has when a block shows one of its custom fields. The slash before it can be written in two ways. */
+	private const string BINDING = '/post-meta"';
+
 	/** @var array<int, array<int, true>> Post IDs, as keys, by site. */
 	private array $changed = array();
 
@@ -33,6 +36,9 @@ final class ChangeWatcher {
 
 	/** @var array<string, ?string> Names of terms before they are changed, by taxonomy and ID. */
 	private array $term_names = array();
+
+	/** @var array<int, array{int, array<int, string>}> By site: the post whose custom fields were changed last, and their names. */
+	private array $meta_names = array();
 
 	/**
 	 * @param Closure(): ChangeNotes $notes                     For the current site.
@@ -159,7 +165,8 @@ final class ChangeWatcher {
 		$before = $this->term_names[ $key ] ?? null;
 		unset( $this->term_names[ $key ] );
 
-		if ( $before !== get_term_field( 'name', $term_id, $taxonomy, 'raw' ) ) {
+		// During an import WordPress may keep the old name, because somebody has asked it not to forget anything.
+		if ( $before !== get_term_field( 'name', $term_id, $taxonomy, 'raw' ) || ! empty( $GLOBALS['_wp_suspend_cache_invalidation'] ) ) {
 			$notes = ( $this->notes )();
 
 			if ( $notes->has_taxonomy( $taxonomy ) ) {
@@ -173,9 +180,29 @@ final class ChangeWatcher {
 	 * @param int|list<int> $meta_id
 	 */
 	private function meta_changed( int|array $meta_id, ?int $post_id, string $key ): void {
-		if ( $post_id && ( $this->notes )()->has_meta( $key ) ) {
+		if ( $post_id && ( ( $this->notes )()->has_meta( $key ) || self::is_shown_by_block( $post_id, $key ) ) ) {
 			$this->note( array( $post_id ) );
 		}
+	}
+
+	/**
+	 * Whether a block in the text of a post shows this custom field of it.
+	 */
+	private static function is_shown_by_block( int $post_id, string $key ): bool {
+		if ( ! self::is_for_blocks( $key ) ) {
+			return false;
+		}
+
+		$text = (string) get_post_field( 'post_content', $post_id, 'raw' );
+
+		return str_contains( $text, self::BINDING ) && str_contains( $text, '"' . $key . '"' );
+	}
+
+	/**
+	 * WordPress shows only those in a block that code has registered for the editor, so for nearly all others this ends at once.
+	 */
+	private static function is_for_blocks( string $key ): bool {
+		return ! is_protected_meta( $key, 'post' ) && array_filter( $GLOBALS['wp_meta_keys']['post'] ?? array(), fn ( array $of_type ) => ! empty( $of_type[ $key ]['show_in_rest'] ) );
 	}
 
 	/**
@@ -190,6 +217,8 @@ final class ChangeWatcher {
 
 			if ( $notes->has_meta( $key ) ) {
 				$this->note( $notes->posts_with_meta( $key ) );
+			} elseif ( self::is_for_blocks( $key ) ) {
+				$this->note( $notes->posts_with_meta( $key, self::BINDING ) );
 			}
 		}
 	}
@@ -198,10 +227,22 @@ final class ChangeWatcher {
 	 * After a custom field got another name, WordPress tells only the new one.
 	 */
 	private function meta_renamed( mixed $check, int $meta_id, mixed $value, mixed $new_key ): void {
-		$meta = is_string( $new_key ) ? get_metadata_by_mid( 'post', $meta_id ) : false;
+		if ( ! is_string( $new_key ) ) {
+			return;
+		}
 
-		if ( $meta && $meta->meta_key !== $new_key && ( $this->notes )()->has_meta( $meta->meta_key ) ) {
-			$this->note( array( (int) $meta->post_id ) );
+		$site = get_current_blog_id();
+
+		// WooCommerce saves every custom field of a product this way, each with the name that it has already.
+		if ( ! isset( $this->meta_names[ $site ][1][ $meta_id ] ) ) {
+			$this->meta_names = array( $site => ( $this->notes )()->names_of_meta( $meta_id ) );
+		}
+
+		[ $post_id, $names ] = $this->meta_names[ $site ];
+
+		if ( ( $names[ $meta_id ] ?? $new_key ) !== $new_key ) {
+			$this->meta_names = array();
+			$this->meta_changed( $meta_id, $post_id, $names[ $meta_id ] );
 		}
 	}
 
@@ -244,12 +285,19 @@ final class ChangeWatcher {
 			return;
 		}
 
-		$changed = &$this->changed[ get_current_blog_id() ];
-		$new     = $this->is_ending ? $post_ids : array_values( array_filter( $post_ids, fn ( int $post_id ) => ! isset( $changed[ $post_id ] ) ) );
-		$changed = array_fill_keys( $new, true ) + ( $changed ?? array() );
+		$site_id = get_current_blog_id();
+		$new     = array();
+
+		// An import changes hundreds of thousands of posts in one process, so these are added to the others, and never copied.
+		foreach ( $post_ids as $post_id ) {
+			if ( $this->is_ending || ! isset( $this->changed[ $site_id ][ $post_id ] ) ) {
+				$this->changed[ $site_id ][ $post_id ] = true;
+				$new[]                                 = $post_id;
+			}
+		}
 
 		if ( $new && ( $this->notes )()->posts( $new ) ) {
-			$this->has_changed_found[ get_current_blog_id() ] = true;
+			$this->has_changed_found[ $site_id ] = true;
 		}
 
 		if ( $this->is_ending ) {

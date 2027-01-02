@@ -3,9 +3,11 @@
 namespace IkesFastSiteSearch\Searching\Application;
 
 use IkesFastSiteSearch\Searching\Domain\Breadth;
+use IkesFastSiteSearch\Searching\Domain\Clause;
 use IkesFastSiteSearch\Searching\Domain\Eligibility;
 use IkesFastSiteSearch\Searching\Domain\Engine;
 use IkesFastSiteSearch\Searching\Domain\Ranking;
+use IkesFastSiteSearch\Searching\Domain\Requirement;
 use IkesFastSiteSearch\Searching\Domain\Tuning;
 
 /**
@@ -36,23 +38,23 @@ final readonly class FindContenders {
 	 * @param list<string> $fields  Those whose weight may change.
 	 */
 	public function __invoke( string $search, Ranking $ranking, Engine $engine, Eligibility $eligibility, array $fields ): Contenders {
-		$requirement = $this->search_posts->interpret( $search, $engine );
+		$typed = $this->search_posts->interpret( $search, $engine );
 
-		if ( ! $requirement ) {
+		if ( ! $typed ) {
 			return new Contenders( array(), true );
 		}
 
-		$latest     = hrtime( true ) + self::MOST_NANOSECONDS;
-		$unsearched = array_values( array_filter( $fields, fn ( string $field ) => $engine->weight( $field ) === 0.0 ) );
-		$everywhere = $unsearched ? $engine->with_weights( array_fill_keys( $unsearched, 1.0 ) ) : $engine;
-		$all        = $ranking->total() > self::MOST ? null : $this->search_posts->rank( $requirement, $everywhere, $eligibility, Breadth::WIDEST, self::MOST );
+		// What was looked for in the end. Those are other words when no result could have the ones that were typed.
+		$requirement = Requirement::of( $ranking->clauses, $engine );
+		$latest      = hrtime( true ) + self::MOST_NANOSECONDS;
+		$unsearched  = array_values( array_filter( $fields, fn ( string $field ) => $engine->weight( $field ) === 0.0 ) );
+		$everywhere  = $unsearched ? $engine->with_weights( array_fill_keys( $unsearched, 1.0 ) ) : $engine;
+		$all         = $ranking->total() > self::MOST ? null : $this->search_posts->rank( $requirement, $everywhere, $eligibility, Breadth::WIDEST, self::MOST );
 
 		if ( $all && $all->total() <= self::MOST ) {
-			// When the current weights found nothing, the ranking came from doubtful typo fallback while raising a weight
-			// will switch back to exact clauses. Then the server must answer instead of the browser ranking stale clauses.
-			$is_same_clauses = $ranking->total() > 0 || $all->total() === 0;
-
-			return new Contenders( $all->posts(), $is_same_clauses );
+			// With another weight, a search may find the words as they were typed, and then it looks for these. So whoever has
+			// only the posts with others can't tell what it finds then.
+			return new Contenders( $all->posts(), self::terms( $ranking->clauses ) === self::terms( array( ...$typed->needed, ...$typed->extras ) ) );
 		}
 
 		$posts = $ranking->best( 0, self::BEST );
@@ -71,5 +73,17 @@ final readonly class FindContenders {
 
 		// A post that is only found with another weight is no result as things are, but it may become one.
 		return new Contenders( array_values( array_unique( $posts ) ), false );
+	}
+
+	/**
+	 * @param list<Clause> $clauses
+	 *
+	 * @return list<string> In the same order for the same clauses.
+	 */
+	private static function terms( array $clauses ): array {
+		$terms = array_unique( array_merge( ...array_map( fn ( Clause $clause ) => $clause->terms(), $clauses ) ) );
+		sort( $terms, SORT_STRING );
+
+		return $terms;
 	}
 }

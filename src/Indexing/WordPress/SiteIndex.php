@@ -3,6 +3,7 @@
 namespace IkesFastSiteSearch\Indexing\WordPress;
 
 use Closure;
+use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexDescription;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexedField;
 use IkesFastSiteSearch\Indexing\Application\Contracts\IndexManagement;
@@ -56,7 +57,11 @@ final readonly class SiteIndex implements IndexManagement {
 	}
 
 	public function fields(): array {
-		return array_values( array_map( fn ( IndexedField $field ) => $field->name, ( $this->reader )()?->fields() ?? array() ) );
+		$names  = array_map( fn ( IndexedField $field ) => $field->name, ( $this->reader )()?->fields() ?? array() );
+		$wanted = array_map( Field::meta( ... ), ( new WordPressCorpus( $this->selections->current() ) )->current()->meta_keys );
+
+		// A custom field that was just removed is there until the next index is ready.
+		return array_values( array_filter( $names, fn ( string $name ) => ! Field::is_meta( $name ) || in_array( $name, $wanted, true ) ) );
 	}
 
 	public function has_other_influence(): bool {
@@ -71,7 +76,10 @@ final readonly class SiteIndex implements IndexManagement {
 	}
 
 	public function select( array $left_out_types, array $meta_keys ): void {
-		if ( ( $this->select_content )( new Selection( $left_out_types, $meta_keys ) ) ) {
+		// Nobody can choose a post type while the plugin that has made it is off, so it stays as it was.
+		$absent = array_diff( $this->selections->current()->left_out_types, WordPressCorpus::searchable_types() );
+
+		if ( ( $this->select_content )( new Selection( array( ...$left_out_types, ...$absent ), $meta_keys ) ) ) {
 			$this->worker->start_over();
 		}
 	}
@@ -81,6 +89,14 @@ final readonly class SiteIndex implements IndexManagement {
 	}
 
 	public function work( float $seconds ): void {
+		if ( MembersOnly::is_active() ) {
+			// Some membership plugins say that nothing is protected when they are asked in the admin or by its scripts.
+			$this->worker->continue_later();
+
+			return;
+		}
+
+		wp_raise_memory_limit( 'admin' );
 		$this->worker->work( $seconds );
 	}
 

@@ -45,7 +45,7 @@ it( 'extracts post_type/post_status SQL for composite index seeks while omitting
 		'wp_posts'
 	);
 
-	expect( $condition->others() )->toBe( array( 'YEAR( wp_posts.post_date ) = 2020' ) )
+	expect( array_values( $condition->others() ) )->toBe( array( 'YEAR( wp_posts.post_date ) = 2020' ) )
 		->and( $condition->kinds_sql() )->toBe( array( "wp_posts.post_type = 'post'", "(wp_posts.post_status = 'publish')" ) );
 } );
 

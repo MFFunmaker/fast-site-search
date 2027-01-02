@@ -52,6 +52,12 @@ final readonly class PostOrder {
 			return array();
 		}
 
+		$list = self::list_in( $this->orderby, $this->posts );
+
+		if ( $list ) {
+			return array_slice( self::as_listed( $post_ids, ...$list ), $skipped, $count );
+		}
+
 		if ( $count !== null && count( $post_ids ) > self::MANY && $skipped + $count <= self::MAX_PULL_NEED ) {
 			$pulled = $this->pull_by_date( $post_ids, $skipped, $count );
 
@@ -61,6 +67,48 @@ final readonly class PostOrder {
 		}
 
 		return $this->sorted( $post_ids, $skipped, $count ) ?? ( $count === null ? null : $this->slice_of_parts( $post_ids, $skipped, $count ) );
+	}
+
+	/**
+	 * A list of thousands of products can be too long for a statement, and only few of them have to be put in order.
+	 *
+	 * @param list<int> $post_ids
+	 *
+	 * @return string The same order, but for no others than these posts.
+	 */
+	public static function of_only( array $post_ids, string $orderby, string $posts ): string {
+		$list = self::list_in( $orderby, $posts );
+
+		if ( ! $list ) {
+			return $orderby;
+		}
+
+		return $post_ids ? "FIELD( $posts.ID, " . implode( ',', self::as_listed( $post_ids, ...$list ) ) . ' )' : '';
+	}
+
+	/**
+	 * @return array{list<int>, bool}|null The posts that the order lists, as "post__in" does, and whether the last one comes first.
+	 */
+	private static function list_in( string $orderby, string $posts ): ?array {
+		return preg_match( '~^\s*FIELD\(\s*' . preg_quote( "$posts.ID", '~' ) . '\s*,([\d,\s]++)\)\s*(ASC|DESC)?\s*$~i', $orderby, $found )
+			? array( array_map( intval( ... ), explode( ',', $found[1] ) ), strtoupper( $found[2] ?? '' ) === 'DESC' )
+			: null;
+	}
+
+	/**
+	 * @param list<int> $post_ids
+	 * @param list<int> $of_order The posts that the order lists.
+	 *
+	 * @return list<int> As the database would sort them: what isn't on the list comes before its first one.
+	 */
+	private static function as_listed( array $post_ids, array $of_order, bool $is_reversed ): array {
+		$posts  = array_fill_keys( $post_ids, true );
+		$places = array_fill_keys( $of_order, true );
+		$listed = array_keys( array_intersect_key( $places, $posts ) );
+		$others = array_keys( array_diff_key( $posts, $places ) );
+		rsort( $others );
+
+		return $is_reversed ? array( ...array_reverse( $listed ), ...$others ) : array( ...$others, ...$listed );
 	}
 
 	/**

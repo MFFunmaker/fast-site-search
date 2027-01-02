@@ -59,6 +59,26 @@ test( 'WordPress does not find the hidden column, or it would keep its name with
 	assert.equal( 'id' in open( 7, true ).column, false );
 } );
 
+test( 'bulk edit does not go on with what was chosen for other posts and cancelled', () => {
+	const choice = { value: '1' };
+	const started = [];
+
+	globalThis.document = {
+		getElementById: () => null,
+		querySelector: ( selector ) => selector === `#bulk-edit select[name="${ FIELD }"]` ? choice : null,
+	};
+	globalThis.inlineEditPost = {
+		setBulk() {
+			started.push( this, choice.value );
+			return false;
+		},
+	};
+	load( 'quick-edit' );
+
+	assert.equal( globalThis.inlineEditPost.setBulk(), false );
+	assert.deepEqual( started, [ globalThis.inlineEditPost, '' ] );
+} );
+
 /* The block editor */
 
 const inEditor = ( post, place ) => {

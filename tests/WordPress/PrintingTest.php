@@ -358,6 +358,50 @@ it( 'does what waits for WP-Cron when the settings page asks for it, also where 
 	'not on other pages' => false,
 ) );
 
+it( 'does one thing for the settings page also where WordPress takes long to start, and leaves the rest as it is', function () {
+	$patterns = array_map( fn () => a_post( 'Woods', '<p>Pine</p>', array( 'post_type' => 'wp_block' ) ), range( 1, 2 ) );
+	$ids      = array_map( fn ( int $pattern ) => a_post( 'Bench', "<!-- wp:block {\"ref\":$pattern} /-->" ), $patterns );
+	run_events();
+
+	foreach ( array_combine( $patterns, array( 'Walnut', 'Cherry' ) ) as $pattern => $wood ) {
+		wp_update_post( array( 'ID' => $pattern, 'post_content' => "<p>$wood</p>" ) );
+	}
+
+	end_request();
+
+	$waiting = fn () => array_merge( ...array_values( array_map( fn ( array $hooks ) => array_column( $hooks[ Worker::FIND ] ?? array(), 'args' ), _get_cron_array() ) ) );
+	$found   = fn () => array_merge( found( 'walnut' ), found( 'cherry' ) );
+	$here    = $_SERVER;
+	$limit   = ini_set( 'max_execution_time', '30' );
+	expect( $waiting() )->toHaveCount( 2 )->and( $found() )->toBe( array() );
+	[ , $second ] = $waiting();
+
+	$_SERVER['REQUEST_TIME_FLOAT']      = microtime( true ) - 20;
+	$_GET['ikes_fast_site_search_work'] = Worker::cron_token();
+
+	try {
+		with_filter(
+			'wp_doing_cron',
+			'__return_true',
+			function () use ( $second, $waiting ) {
+				new_request();
+				do_action( 'wp_loaded' );
+
+				expect( $waiting() )->toBe( array( $second ) )
+					// WordPress goes on with these.
+					->and( array_merge( ...array_values( array_map( array_keys( ... ), wp_get_ready_cron_jobs() ) ) ) )->not->toContain( Worker::FIND, Worker::WORK, Worker::COMPARE );
+			}
+		);
+	} finally {
+		$_GET    = array();
+		$_SERVER = $here;
+		ini_set( 'max_execution_time', $limit );
+	}
+
+	run_events();
+	expect( $found() )->toEqualCanonicalizing( $ids );
+} );
+
 it( 'refuses unsigned cron nudges and refuses printing when cookies arrived at boot', function () {
 	$pattern = a_post( 'Woods', '<p>Walnut</p>', array( 'post_type' => 'wp_block' ) );
 	$id      = a_post( 'Bench', "Oak <!-- wp:block {\"ref\":$pattern} /-->" );
@@ -941,4 +985,288 @@ it( 'prints posts also when only the functions of a cache know where it is', fun
 	expect( another_process( '', '', "\$_wp_using_ext_object_cache = true; $cache" ) )->toBeTrue()
 		->and( index()->failures )->toBe( array() )
 		->and( found( 'noon' ) )->toBe( array( $id ) );
+} );
+
+it( 'leaves nothing for WordPress to do again when the settings page has it work', function () {
+	global $wpdb;
+	// More than one process can do, because each has to stop after its first step.
+	$wpdb->query( "INSERT INTO $wpdb->posts (post_title, post_content, post_excerpt, to_ping, pinged, post_content_filtered) VALUES " . implode( ', ', array_fill( 0, 120, "('Bench', '', '', '', '', '')" ) ) );
+	do_action( 'ikes_fast_site_search_reindex', $wpdb->get_col( "SELECT ID FROM $wpdb->posts" ) );
+	wp_schedule_single_event( time() - 5, 'ikes_fast_site_search_work' );
+	$_GET['ikes_fast_site_search_work'] = Worker::cron_token();
+	$here                               = $_SERVER;
+	$time                               = ini_set( 'max_execution_time', '1' );
+
+	try {
+		with_filter(
+			'ikes_fast_site_search_batch_fields',
+			function ( array $fields ) {
+				usleep( 600_000 );
+				return $fields;
+			},
+			fn () => with_filter(
+				'wp_doing_cron',
+				'__return_true',
+				function () {
+					new_request();
+					do_action( 'wp_loaded' );
+				}
+			)
+		);
+	} finally {
+		ini_set( 'max_execution_time', $time );
+		$_GET    = array();
+		$_SERVER = $here;
+	}
+
+	$ready = array_filter( wp_get_ready_cron_jobs(), fn ( array $events ) => isset( $events['ikes_fast_site_search_work'] ) );
+	expect( index()->waiting )->toBeGreaterThan( 0 )
+		->and( $ready )->toBe( array() )
+		// Another process goes on soon.
+		->and( wp_next_scheduled( 'ikes_fast_site_search_work' ) )->toBeLessThan( time() + 10 );
+} );
+
+it( 'leaves WordPress none of its other events either when the settings page has it work', function () {
+	a_post( 'Bench' );
+	end_request();
+	$texts = array( '<!-- wp:pattern ' );
+	wp_schedule_single_event( time() - 5, Worker::COMPARE, array( 0 ) );
+	$time_of_find = time() - 4;
+	wp_schedule_single_event( $time_of_find, Worker::FIND, array( $texts ) );
+	$_GET['ikes_fast_site_search_work'] = Worker::cron_token();
+	$here                               = $_SERVER;
+	$time                               = ini_set( 'max_execution_time', '1' );
+	$_SERVER['REQUEST_TIME_FLOAT']      = microtime( true );
+
+	try {
+		with_filter(
+			'ikes_fast_site_search_members_only',
+			function ( array $members_only ) {
+				usleep( 600_000 );
+				return $members_only;
+			},
+			fn () => with_filter(
+				'wp_doing_cron',
+				'__return_true',
+				function () {
+					new_request();
+					do_action( 'wp_loaded' );
+				}
+			)
+		);
+	} finally {
+		ini_set( 'max_execution_time', $time );
+		$_GET    = array();
+		$_SERVER = $here;
+	}
+
+	$ready = array_filter( wp_get_ready_cron_jobs(), fn ( array $events ) => (bool) array_intersect_key( $events, array_flip( array( Worker::WORK, Worker::COMPARE, Worker::FIND ) ) ) );
+	expect( $ready )->toBe( array() )
+		// The next process has it on its list.
+		->and( wp_next_scheduled( Worker::FIND, array( $texts ) ) )->toBe( $time_of_find );
+} );
+
+it( 'gives all events of one request together only so much time', function () {
+	global $wpdb;
+	$wpdb->query( "INSERT INTO $wpdb->posts (post_title, post_content, post_excerpt, to_ping, pinged, post_content_filtered) VALUES " . implode( ', ', array_fill( 0, 120, "('Bench', '', '', '', '', '')" ) ) );
+	do_action( 'ikes_fast_site_search_reindex', $wpdb->get_col( "SELECT ID FROM $wpdb->posts" ) );
+	$here  = $_SERVER;
+	$time  = ini_set( 'max_execution_time', '30' );
+	$steps = 0;
+	$work  = function () use ( &$steps ) {
+		with_filter(
+			'ikes_fast_site_search_batch_fields',
+			function ( array $fields ) use ( &$steps ) {
+				++$steps;
+				return $fields;
+			},
+			fn () => with_filter( 'wp_doing_cron', '__return_true', fn () => do_action( Worker::WORK ) )
+		);
+	};
+
+	try {
+		// Events of other plugins have taken 20 seconds already.
+		$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 20;
+		$work();
+		expect( $steps )->toBe( 1 )->and( index()->waiting )->toBeGreaterThan( 0 );
+
+		$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true );
+		$work();
+		expect( $steps )->toBeGreaterThan( 2 )->and( index()->waiting )->toBe( 0 );
+	} finally {
+		ini_set( 'max_execution_time', $time );
+		$_SERVER = $here;
+	}
+} );
+
+it( 'gives no hour more when somebody sets the clock back by one', function () {
+	global $wpdb;
+	$wpdb->query( "INSERT INTO $wpdb->posts (post_title, post_content, post_excerpt, to_ping, pinged, post_content_filtered) VALUES " . implode( ', ', array_fill( 0, 120, "('Bench', '', '', '', '', '')" ) ) );
+	do_action( 'ikes_fast_site_search_reindex', $wpdb->get_col( "SELECT ID FROM $wpdb->posts" ) );
+	$here                          = $_SERVER;
+	$time                          = ini_set( 'max_execution_time', '1' );
+	$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) + HOUR_IN_SECONDS;
+	$slowly                        = function ( array $fields ) {
+		usleep( 300_000 );
+		return $fields;
+	};
+
+	try {
+		with_filter( 'ikes_fast_site_search_batch_fields', $slowly, fn () => with_filter( 'wp_doing_cron', '__return_true', fn () => do_action( Worker::WORK ) ) );
+	} finally {
+		ini_set( 'max_execution_time', $time );
+		$_SERVER = $here;
+	}
+
+	expect( index()->waiting )->toBeGreaterThan( 0 );
+} );
+
+it( 'looks once more for the posts with a pattern when the first process was killed', function () {
+	$pattern = a_post( 'Woods', '<p>Walnut</p>', array( 'post_type' => 'wp_block' ) );
+	$id      = a_post( 'Bench', "Oak <!-- wp:block {\"ref\": $pattern} /-->" );
+	run_events();
+	expect( found( 'walnut' ) )->toBe( array( $id ) );
+	wp_update_post( array( 'ID' => $pattern, 'post_content' => '<p>Zebrawood</p>' ) );
+	end_request();
+
+	$kill = fn ( string $sql ) => str_contains( $sql, 'post_content LIKE' ) ? throw new Error( 'Killed' ) : $sql;
+
+	expect( fn () => with_filter( 'query', $kill, fn () => run_events() ) )->toThrow( Error::class, 'Killed' );
+	$events = array_merge( ...array_values( array_column( _get_cron_array(), Worker::FIND ) ) );
+	expect( $events )->toHaveCount( 1 )->and( found( 'zebrawood' ) )->toBe( array() );
+
+	// Two minutes later.
+	_set_cron_array( array() );
+	do_action_ref_array( Worker::FIND, array_values( $events )[0]['args'] );
+	expect( found( 'zebrawood' ) )->toBe( array( $id ) )->and( SharedTextWatcher::waiting() )->toBe( 0 );
+} );
+
+it( 'finds the other posts with a shortcode that ended PHP also when the database fails at first', function () {
+	add_shortcode( 'bad', fn () => 'Walnut' );
+	$ids = array_map( fn ( int $i ) => a_post( "Bench $i", 'Oak [bad]' ), range( 1, 4 ) );
+	run_events();
+	// After three of them it is printed nowhere.
+	array_map( fn ( int $id ) => give_up_on( $id, 'bad' ), array_slice( $ids, 0, 3 ) );
+	_set_cron_array( array() );
+
+	SharedTextWatcher::retry_unprinted_later();
+	$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_" . json_decode( get_option( 'ikes_fast_site_search_index' ) )->live->number . '_changes' );
+	while_failing( '/post_content LIKE/', fn () => run_events() );
+
+	$texts = array_column( array_merge( ...array_values( array_column( _get_cron_array(), Worker::FIND ) ) ), 'args' );
+	expect( $texts )->toHaveCount( 1 )->and( $texts[0][1] )->toContain( '[bad' );
+} );
+
+it( 'prints posts again also when a process has ended while it noted which', function ( string $statement, int $time, bool $is_killed ) {
+	add_shortcode( 'bad', fn () => 'Walnut' );
+	$others = array_map( fn ( int $i ) => a_post( "Stool $i" ), range( 1, 3 ) );
+	array_map( fn ( int $id ) => give_up_on( $id, 'bad' ), $others );
+	$id = a_post( 'Bench', 'Oak [bad]' );
+	run_events();
+	expect( found( 'walnut' ) )->toBe( array() );
+	_set_cron_array( array() );
+
+	SharedTextWatcher::retry_unprinted_later();
+	$errors = $GLOBALS['wpdb']->suppress_errors();
+	$end    = function ( string $sql ) use ( $statement, $is_killed, &$time ) {
+		if ( ! preg_match( $statement, $sql ) || --$time !== 0 ) {
+			return $sql;
+		}
+
+		return $is_killed ? throw new Error( 'Killed' ) : 'SELECT nothing FROM no_such_table';
+	};
+
+	try {
+		with_filter( 'query', $end, fn () => warnings_of( fn () => run_events() ) );
+	} catch ( Error $error ) {
+		expect( $error->getMessage() )->toBe( 'Killed' );
+	} finally {
+		$GLOBALS['wpdb']->suppress_errors( $errors );
+	}
+
+	expect( $time )->toBeLessThan( 1 );
+
+	// A minute later, or two after it was killed.
+	$events = array_merge( ...array_values( array_column( _get_cron_array(), Worker::FIND ) ) );
+	_set_cron_array( array() );
+	expect( $events )->toHaveCount( 1 );
+	do_action_ref_array( Worker::FIND, array_values( $events )[0]['args'] );
+	run_events();
+	expect( found( 'walnut' ) )->toBe( array( $id ) )->and( index()->unprinted )->toBe( array() );
+} )->with( array(
+	'because the database failed before'     => array( '/^\s*INSERT INTO \S+_changes\W/', 1, false ),
+	'because the database failed after that' => array( '/^\s*SELECT .* OR option_name LIKE/s', 2, false ),
+	'because the server has killed it'       => array( '/^\s*INSERT INTO \S+_changes\W/', 1, true ),
+) );
+
+it( 'reads the custom fields of a post only for a block that asks for them', function () {
+	$ids = array( a_post( 'Bench', 'Oak [opening_hours]' ), a_post( 'Stool', 'Oak [opening_hours]' ) );
+	array_map( fn ( int $id ) => add_post_meta( $id, '_builder_data', str_repeat( 'x', 1000 ) ), $ids );
+	do_action( 'ikes_fast_site_search_reindex', $ids );
+	wp_cache_flush();
+
+	$statements = array();
+	with_filter(
+		'query',
+		function ( string $sql ) use ( &$statements ) {
+			$statements[] = $sql;
+			return $sql;
+		},
+		fn () => background_work()
+	);
+
+	expect( found( 'noon' ) )->toEqualCanonicalizing( $ids )
+		->and( preg_grep( '/SELECT post_id, meta_key, meta_value FROM/', $statements ) )->toBe( array() );
+} );
+
+it( 'reads only a few posts at once when they have long excerpts or custom fields', function ( int $posts, array $post, ?string $field ) {
+	$ids = array();
+
+	for ( $i = 0; $i < $posts; $i++ ) {
+		$ids[] = a_post( "Bench $i", 'Oak', $post );
+
+		if ( $field ) {
+			add_post_meta( end( $ids ), $field, str_repeat( 'walnut ', 100_000 ) );
+		}
+	}
+
+	$groups = array();
+	with_filter(
+		'ikes_fast_site_search_batch_fields',
+		function ( array $fields, array $post_ids ) use ( &$groups ) {
+			$groups[] = count( $post_ids );
+			return $fields;
+		},
+		function () {
+			delete_option( 'ikes_fast_site_search_index' );
+			hourly_check();
+		}
+	);
+
+	expect( array_sum( $groups ) )->toBe( $posts )->and( count( $groups ) )->toBeGreaterThan( 1 )
+		->and( found( 'oak' ) )->toHaveCount( $posts )
+		->and( found( 'walnut' ) )->toHaveCount( $posts );
+} )->with( array(
+	'excerpts'      => array( 40, array( 'post_excerpt' => str_repeat( 'walnut ', 9000 ) ), null ),
+	'custom fields' => array( 5, array(), '_sku' ),
+) );
+
+it( 'reads a post with a long custom field on its own in a new index, also when it is the only one', function () {
+	$id = a_post( 'Bench', 'Oak' );
+	add_post_meta( $id, '_sku', str_repeat( 'walnut ', 100_000 ) );
+	$is_first = null;
+
+	with_filter(
+		'ikes_fast_site_search_batch_fields',
+		function ( array $fields ) use ( &$is_first ) {
+			$is_first ??= json_decode( get_option( 'ikes_fast_site_search_index' ) )->next->stage ?? null;
+			return $fields;
+		},
+		function () {
+			delete_option( 'ikes_fast_site_search_index' );
+			hourly_check();
+		}
+	);
+
+	expect( $is_first )->toBe( 'catching up' )->and( found( 'walnut' ) )->toBe( array( $id ) );
 } );

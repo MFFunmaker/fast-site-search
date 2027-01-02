@@ -134,6 +134,7 @@ it( 'changes only the misspelled words of what was typed', function ( string $ty
 	'one of several'                     => array( 'the oak cabnet', array( 'cabnet' => 'cabinet' ), 'the oak [cabinet]' ),
 	'capitals, spaces and marks'         => array( ' Oak,  CABNET (old)!', array( 'cabnet' => 'cabinet' ), ' Oak,  [cabinet] (old)!' ),
 	'the same word in two forms'         => array( 'cabnet or cabnets', array( 'cabnets' => 'cabinet' ), '[cabinet] or [cabinet]' ),
+	'two words that only look related'   => array( 'cabnet cabnets', array( 'cabnet' => 'cabinet', 'cabnets' => 'cabaret' ), '[cabinet] [cabaret]' ),
 	'a longer word that begins the same' => array( 'cabnet cabnetry', array( 'cabnet' => 'cabinet' ), '[cabinet] cabnetry' ),
 	'a word with an apostrophe'          => array( "a cabnet's door", array( 'cabnet' => 'cabinet' ), "a [cabinet]'s door" ),
 	'a part of a word with a hyphen'     => array( 'oak-cabnet', array( 'cabnet' => 'cabinet' ), 'oak-[cabinet]' ),

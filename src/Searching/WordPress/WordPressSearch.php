@@ -3,6 +3,7 @@
 namespace IkesFastSiteSearch\Searching\WordPress;
 
 use IkesFastSiteSearch\Indexing\Application\Contracts\Field;
+use IkesFastSiteSearch\Searching\Domain\Engine;
 use WP_Query;
 
 /**
@@ -27,6 +28,9 @@ final class WordPressSearch {
 	/** The whole statement, before other plugins see it. */
 	public string $request = '';
 
+	/** What is in the statement so that it only gives the posts of the page. Empty when it gives others. */
+	public string $only = '';
+
 	/** @var list<int>|null The posts of the page, when WordPress need not look for them any more. */
 	public ?array $page = null;
 
@@ -42,8 +46,8 @@ final class WordPressSearch {
 	/** Whether Fast Site Search answered this query's clauses (preventing competing search plugins from overwriting it). */
 	public bool $is_answered = false;
 
-	/** Whether another plugin wants WordPress to answer. Then it finds what plugins keep out of the index, too. */
-	public bool $is_for_wordpress = false;
+	/** Whether another plugin wants WordPress to answer. Then it finds what plugins keep out of the index, too. Null until somebody was asked. */
+	public ?bool $is_for_wordpress = null;
 
 	/** What the index has found instead of misspelled words. */
 	public ?Corrections $corrections = null;
@@ -87,6 +91,15 @@ final class WordPressSearch {
 		$used    = array_keys( array_filter( $columns, fn ( string $column ) => str_contains( $sql, ".$column LIKE " ) ) );
 
 		return count( $used ) === count( $columns ) ? null : $used;
+	}
+
+	/**
+	 * @return Engine The same one, limited to these fields.
+	 */
+	public function limit( Engine $engine ): Engine {
+		$fields = $this->fields();
+
+		return $fields === null ? $engine : $engine->only( $fields );
 	}
 
 	/**

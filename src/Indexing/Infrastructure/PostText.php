@@ -2,22 +2,17 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use IkesFastSiteSearch\Shared\Infrastructure\InlineTags;
+
 /**
  * Gets from the HTML of a post the words that a reader sees.
  */
 final readonly class PostText {
 
-	/** Tags that don't separate words: "<b>H</b>ello" is one word, but two table cells are not. */
-	private const string INLINE = 'a|abbr|acronym|b|bdi|bdo|big|cite|code|data|del|dfn|em|font|i|ins|kbd|mark|q|s|samp|small|span|strike|strong|sub|sup|time|tt|u|var|wbr';
 
 	/** Shortcode attributes with text that is shown. */
 	private const string SHOWN = 'alt|button_text|caption|content|description|heading|label|subheading|subtitle|tagline|text|title';
 
-	/**
-	 * Up to the end of a tag, or of a shortcode with "[]". An end inside quotes is not one. Where another one begins, this one has
-	 * no end: if PHP had to look through the rest of the text for it each time, a long one could keep it busy for minutes.
-	 */
-	private const string ATTRIBUTES = '(?:[^"\'%1$s]++|"[^"]*+"|\'[^\']*+\'|["\'])*+';
 
 	/** @var array<string, string> Tag-stripping regular expressions that run whenever HTML tags are present. */
 	private array $tag_rules;
@@ -30,16 +25,16 @@ final readonly class PostText {
 	 * @param array<string> $shortcodes The names of those that exist. "[sic]" is text.
 	 */
 	public function __construct( array $shortcodes ) {
-		$attributes           = sprintf( self::ATTRIBUTES, '<>' );
+		$attributes           = sprintf( InlineTags::ATTRIBUTES, '<>' );
 		$this->invisible_open = "~<(script|style|template)(?![\w:-])$attributes>~i";
 		$this->tag_rules      = array(
-			'~</?+(?:' . self::INLINE . ")(?![\w:-])$attributes>~i" => '',
+			InlineTags::pattern()      => '',
 			"~</?+[a-z]$attributes>~i" => ' ',
 			'~<[!?][^>]*+>~'           => ' ',
 		);
 
 		$names           = implode( '|', array_map( fn ( string $name ) => preg_quote( $name, '~' ), array_filter( $shortcodes, fn ( string $name ) => $name !== '' ) ) );
-		$this->shortcode = $names === '' ? null : "~\[/?+(?:$names)(?![\w-])(" . sprintf( self::ATTRIBUTES, '\[\]' ) . ')\]~';
+		$this->shortcode = $names === '' ? null : "~\[/?+(?:$names)(?![\w-])(" . sprintf( InlineTags::ATTRIBUTES, '\[\]' ) . ')\]~';
 	}
 
 	public function of( ?string $html ): string {

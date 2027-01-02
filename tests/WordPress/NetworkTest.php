@@ -5,6 +5,7 @@
  */
 
 use IkesFastSiteSearch\Indexing\Infrastructure\Tables;
+use IkesFastSiteSearch\Indexing\WordPress\Worker;
 use IkesFastSiteSearch\Plugin;
 use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
@@ -197,4 +198,52 @@ it( 'leaves nothing behind on any site when it is deleted', function () {
 			->and( tables_of( $site_id ) )->toBe( array() )
 			->and( on_site( $site_id, fn () => $GLOBALS['wpdb']->get_col( "SELECT meta_key FROM {$GLOBALS['wpdb']->postmeta} WHERE meta_key LIKE '%ikes\\_fast\\_site\\_search%'" ) ) )->toBe( array() );
 	}
+} );
+
+it( 'looks on every site after something has changed for the whole network', function ( Closure $change, bool $everywhere ) {
+	on_site( $this->other, fn () => hourly_check() );
+	$sites = array( get_main_site_id(), $this->other );
+
+	foreach ( $sites as $site_id ) {
+		on_site( $site_id, fn () => _set_cron_array( array() ) );
+	}
+
+	// WordPress would ask its server for more updates.
+	remove_action( 'upgrader_process_complete', array( 'Language_Pack_Upgrader', 'async_upgrade' ), 20 );
+	array_map( fn ( string $ask ) => remove_action( 'upgrader_process_complete', $ask ), array( 'wp_version_check', 'wp_update_plugins', 'wp_update_themes' ) );
+	$change();
+	$is_asked = fn () => wp_next_scheduled( 'ikes_fast_site_search_work' ) !== false;
+	expect( $is_asked() )->toBeTrue()->and( on_site( $this->other, $is_asked ) )->toBe( $everywhere );
+} )->with( array(
+	'a plugin is turned on for all'  => array( fn () => do_action( 'activated_plugin', 'acme/acme.php', true ), true ),
+	'a plugin is turned off for all' => array( fn () => do_action( 'deactivated_plugin', 'acme/acme.php', true ), true ),
+	'a plugin is turned on for one'  => array( fn () => do_action( 'activated_plugin', 'acme/acme.php', false ), false ),
+	'an update'                      => array( fn () => do_action( 'upgrader_process_complete', null, array() ), true ),
+) );
+
+it( 'leaves the sites of another network alone', function () {
+	global $wpdb;
+	on_site( $this->other, fn () => hourly_check() );
+	$wpdb->insert( $wpdb->site, array( 'domain' => 'elsewhere.test', 'path' => '/' ) );
+	$network = $wpdb->insert_id;
+	$wpdb->update( $wpdb->blogs, array( 'site_id' => $network ), array( 'blog_id' => $this->other ) );
+	clean_blog_cache( $this->other );
+
+	try {
+		do_action( 'deactivate_ikes-fast-site-search/ikes-fast-site-search.php', true );
+		expect( index()->is_searchable )->toBeFalse()
+			->and( on_site( $this->other, fn () => index()->is_searchable ) )->toBeTrue();
+	} finally {
+		$wpdb->update( $wpdb->blogs, array( 'site_id' => get_current_network_id() ), array( 'blog_id' => $this->other ) );
+		$wpdb->delete( $wpdb->site, array( 'id' => $network ) );
+		clean_blog_cache( $this->other );
+	}
+} );
+
+it( 'does the work of one site only for who has its own address for that', function () {
+	$here = Worker::cron_token();
+
+	expect( Worker::is_valid_cron_token( $here ) )->toBeTrue()
+		->and( on_site( $this->other, fn () => Worker::is_valid_cron_token( $here ) ) )->toBeFalse()
+		->and( on_site( $this->other, fn () => Worker::is_valid_cron_token( Worker::cron_token() ) ) )->toBeTrue();
 } );

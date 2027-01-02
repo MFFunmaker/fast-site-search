@@ -39,6 +39,7 @@ final class SearchReplacement {
 		private readonly TablePressSearch $tables,
 		private readonly Closure $left_out,
 		private readonly ?Closure $has_membership_protection = null,
+		private readonly ?Closure $notice = null,
 	) {
 		$this->searches = new WeakMap();
 		$this->fallback = new WordPressFallback( $site, $database, $left_out, $has_membership_protection );
@@ -120,6 +121,11 @@ final class SearchReplacement {
 			// Most likely the index was made anew at this very moment. WordPress still can answer.
 			// Keep $this->searches[$query] intact (only clearing page/total) so limit_comments() stays masked.
 			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+
+			if ( $this->notice !== null ) {
+				( $this->notice )( $error );
+			}
+
 			$search->page        = null;
 			$search->total       = null;
 			$search->corrections = null;
@@ -134,11 +140,17 @@ final class SearchReplacement {
 			return $answered;
 		}
 
+		$this->ask_others( $query, $search );
+
 		return $this->fallback->apply( $this->tables->searched( $clauses ), $query, $search );
 	}
 
 	private function limit_comments( mixed $where, WP_Query $query ): mixed {
 		$search = $this->searches[ $query ] ?? null;
+
+		if ( $search ) {
+			$this->ask_others( $query, $search );
+		}
 
 		return $search || self::is_for_nothing( $query ) ? $this->fallback->limit_comments( $where, $query, $search ) : $where;
 	}
@@ -189,6 +201,9 @@ final class SearchReplacement {
 			return null;
 		}
 
+		// What is found is on the lists of posts that the query has. In the statement these would only make it too long for some hosts.
+		[ $where, $others, $for_all ] = array( array_map( $eligibility->without_lists( ... ), $where ), $eligibility->without_lists( $others ), $eligibility->without_lists( $for_all ) );
+
 		// WPGraphQL turns the order round to go backwards.
 		$relevance       = $graphql ? (string) preg_replace( '/ DESC$/', '', $search->order ) : $search->order;
 		$is_by_relevance = $relevance !== '' && str_starts_with( trim( $clauses['orderby'] ), $relevance );
@@ -216,7 +231,7 @@ final class SearchReplacement {
 		$search->corrections                            = $site->corrections( $corrections );
 		$search->has_limits                             = trim( $clauses['limits'] ) !== '';
 
-		$clauses = $this->only( $search->page, $clauses, $graphql ? array( $for_all, '' ) : $where );
+		$clauses = $this->only( $search, $clauses, $graphql ? array( $for_all, '' ) : $where );
 
 		// When another plugin wants more than the posts, WordPress has to run the statement. Otherwise it need not, but this
 		// still is what it would run, and the name under which it caches the posts. Under its own statement for the words it
@@ -237,25 +252,27 @@ final class SearchReplacement {
 	}
 
 	/**
+	 * @param WordPressSearch       $search  With its page and the total.
 	 * @param array<string, string> $clauses
 	 * @param array{string, string} $where   Around the conditions on the words.
-	 * @param list<int>             $page    In their order.
 	 *
 	 * @return array<string, string>
 	 */
-	private function only( array $page, array $clauses, array $where ): array {
+	private function only( WordPressSearch $search, array $clauses, array $where ): array {
 		$posts = $GLOBALS['wpdb']->posts;
-		$ids   = implode( ',', $page );
+		$ids   = implode( ',', (array) $search->page );
+		// When WordPress runs this, it keeps the total with what it has found. With another one it has to be another statement.
+		$search->only = ( $ids === '' ? 'AND 1 = 0' : "AND $posts.ID IN ($ids) AND $posts.post_password = ''" ) . " /* of $search->total */";
 
-		if ( ! $page ) {
-			return array( 'where' => "$where[0] AND 1 = 0 $where[1]" ) + $clauses;
+		if ( $ids === '' ) {
+			return array( 'where' => "$where[0] $search->only $where[1]" ) + $clauses;
 		}
 
 		return array(
-			'where'   => "$where[0] AND $posts.ID IN ($ids) AND $posts.post_password = '' $where[1]",
+			'where'   => "$where[0] $search->only $where[1]",
 			// WooCommerce asks for no order and takes the statement for its filters. To sort by a list of 50,000 products takes seconds.
 			'orderby' => trim( $clauses['orderby'] ) === '' ? '' : "FIELD( $posts.ID, $ids )",
-			'limits'  => $clauses['limits'] === '' ? '' : 'LIMIT 0, ' . count( $page ),
+			'limits'  => $clauses['limits'] === '' ? '' : 'LIMIT 0, ' . count( (array) $search->page ),
 		) + $clauses;
 	}
 
@@ -272,22 +289,20 @@ final class SearchReplacement {
 		$posts = $GLOBALS['wpdb']->posts;
 		$ids   = implode( ',', $post_ids );
 
-		if ( ! ( $this->database )()->accepts( $ids . implode( ' ', $clauses ) ) ) {
-			return null;
-		}
-
 		// Someone may have given a post a password a moment ago.
 		$condition = $post_ids ? "AND $posts.ID IN ($ids) AND $posts.post_password = ''" : 'AND 1 = 0';
+		$limited   = array(
+			'where'   => "$where[0] $condition $where[1]",
+			'orderby' => PostOrder::of_only( $post_ids, $clauses['orderby'], $posts ),
+		) + $clauses;
 
-		return array( 'where' => "$where[0] $condition $where[1]" ) + $clauses;
+		return ( $this->database )()->accepts( implode( ' ', $limited ) ) ? $limited : null;
 	}
 
 	private function answers( WP_Query $query, WordPressSearch $search, SiteSearch $site, QueryEligibility $eligibility ): bool {
-		$answers = ! WordPressFallback::is_for_editors() && ! $search->needs_exact_text( $query ) && $site->covers( $query, $eligibility );
-
-		// When the index can't answer, nobody has to say no to it. Whether somebody would have said no is asked first, so that whoever
-		// listens hears the true answer last.
-		$may_answer = $answers ? null : (bool) apply_filters( 'ikes_fast_site_search_answers', true, $query );
+		if ( WordPressFallback::is_for_editors( $query ) || $search->needs_exact_text( $query ) || ! $site->covers( $query, $eligibility ) ) {
+			return $this->ask_others( $query, $search );
+		}
 
 		/**
 		 * Filters whether the index answers a search. Otherwise WordPress does. Say no, and it also finds the posts that
@@ -299,10 +314,28 @@ final class SearchReplacement {
 		 * @param bool     $answers Whether it does.
 		 * @param WP_Query $query   The search.
 		 */
-		$is_answered              = (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
-		$search->is_for_wordpress = ! ( $may_answer ?? $is_answered );
+		$is_answered              = (bool) apply_filters( 'ikes_fast_site_search_answers', true, $query );
+		$search->is_for_wordpress = ! $is_answered;
 
 		return $is_answered;
+	}
+
+	/**
+	 * When the index can't answer, nobody has to say no to it. Whether somebody would have said no is asked first, so that whoever
+	 * listens hears the true answer last.
+	 *
+	 * @return bool Whether somebody wants the index to answer nevertheless.
+	 */
+	private function ask_others( WP_Query $query, WordPressSearch $search ): bool {
+		if ( $search->is_for_wordpress !== null ) {
+			return false;
+		}
+
+		/** This filter is documented in src/Searching/WordPress/SearchReplacement.php */
+		$search->is_for_wordpress = ! apply_filters( 'ikes_fast_site_search_answers', true, $query );
+
+		/** This filter is documented in src/Searching/WordPress/SearchReplacement.php */
+		return (bool) apply_filters( 'ikes_fast_site_search_answers', false, $query );
 	}
 
 	private static function has_balanced_parens( string $sql ): bool {
@@ -344,12 +377,14 @@ final class SearchReplacement {
 	private function give_page( mixed $posts, WP_Query $query ): mixed {
 		$search = $this->searches[ $query ] ?? null;
 
+		if ( $search && $posts !== null ) {
+			// Even if these are the same posts, somebody else has found them.
+			$search->total       = null;
+			$search->corrections = null;
+		}
+
 		// If another plugin has changed the statement, it expects WordPress to run it.
 		if ( $posts !== null || ! $search || $search->page === null || $search->request !== $query->request ) {
-			if ( $search && ( $posts !== null || $search->request !== $query->request ) ) {
-				$search->total = null;
-			}
-
 			return $posts;
 		}
 
@@ -410,7 +445,11 @@ final class SearchReplacement {
 	private function skip_found_posts_query( mixed $sql, WP_Query $query ): mixed {
 		$search = $this->searches[ $query ] ?? null;
 
-		if ( ! $search || $search->total === null || $search->request !== $query->request || $query->get( 'suppress_filters' ) || trim( (string) $sql ) !== 'SELECT FOUND_ROWS()' ) {
+		// WordPress has often made another statement of it that gives only the IDs, and plugins add remarks. But with these conditions
+		// it can't count more than this page.
+		$is_ours = $search && $search->only !== '' && str_contains( (string) $query->request, $search->only );
+
+		if ( ! $is_ours || $search->total === null || $query->get( 'suppress_filters' ) || trim( (string) $sql ) !== 'SELECT FOUND_ROWS()' ) {
 			return $sql;
 		}
 
@@ -442,6 +481,9 @@ final class SearchReplacement {
 
 		if ( $corrected ) {
 			( new CorrectionNotice( $query, $corrected ) )->boot( (string) $template );
+		} elseif ( str_contains( (string) ( $GLOBALS['_wp_current_template_content'] ?? '' ), 'wp:ikes-fast-site-search/' ) ) {
+			// Only then, because all other pages load nothing of the notice.
+			CorrectionNotice::leave_empty( (string) $template );
 		}
 
 		return $template;

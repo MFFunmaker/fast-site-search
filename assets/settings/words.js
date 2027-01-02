@@ -7,7 +7,7 @@
 ( function ( app ) {
 	const { __, _n, sprintf } = wp.i18n;
 	const { open, close, toggle, reveal, resize, glide, isPressed, isLeaving } = app.motion;
-	const { say, number, plain } = app.text;
+	const { say, comma, number, plain } = app.text;
 	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 
@@ -33,6 +33,7 @@
 		const inputOf = ( set ) => find( 'input', set );
 		const boxOf = ( set ) => find( '.fss-box', set );
 		const setOf = ( event ) => event.target.closest( '.fss-words' );
+		const isDraft = ( set ) => Boolean( inputOf( set ).value.trim() );
 
 		/* How it looks */
 
@@ -40,7 +41,7 @@
 
 		const draw = ( set, options ) => {
 			const words = wordsOf( set );
-			const name = words.join( ', ' );
+			const name = words.join( comma );
 			const isKnown = words.length > 0 && words.every( ( word ) => posts.has( word ) );
 			const input = inputOf( set );
 
@@ -373,7 +374,10 @@
 			/** The first input with a mistake. */
 			check: ( unusable ) => sets().map( ( set ) => check( set, unusable ) ).find( Boolean ),
 
-			isTyping: () => sets().some( ( set ) => inputOf( set ).value.trim() ),
+			isTyping: () => sets().some( isDraft ),
+
+			/** Takes away what is no word yet. */
+			forget: () => sets().forEach( ( set ) => ( inputOf( set ).value = '' ) ),
 
 			read: () => sets().map( wordsOf ).filter( ( words ) => words.length > 0 ),
 
@@ -383,7 +387,10 @@
 				count();
 			},
 
-			/** Changes only what is different, so what stays can move from where it is. */
+			/**
+			 * Changes only what is different, so what stays can move from where it is. What is no word yet stays as well, because
+			 * nothing else has it.
+			 */
 			write: ( synonyms ) => {
 				// First those that stay as they are, then those that are just leaving, then those with one of the words.
 				const left = [ ...sets(), ...[ ...list.children ].filter( isLeaving ) ];
@@ -398,7 +405,7 @@
 
 				match( ( set, its, words ) => JSON.stringify( its ) === JSON.stringify( words ) );
 				match( ( set, its, words ) => ! isLeaving( set ) && its.some( ( word ) => words.includes( word ) ) );
-				left.filter( ( set ) => ! isLeaving( set ) ).forEach( ( set ) => close( set, { box: boxOf( set ) } ) );
+				left.filter( ( set ) => ! isLeaving( set ) && ( tiles( set ).length || ! isDraft( set ) ) ).forEach( ( set ) => close( set, { box: boxOf( set ) } ) );
 
 				glide( sets, () => synonyms.forEach( ( words, i ) => {
 					const set = wanted[ i ] ?? makeSet( words );
@@ -412,7 +419,11 @@
 					}
 
 					fill( set, words );
-					inputOf( set ).value = '';
+
+					if ( words.includes( inputOf( set ).value.trim() ) ) {
+						inputOf( set ).value = '';
+					}
+
 					draw( set );
 					check( set );
 				} ) );

@@ -14,6 +14,9 @@ final class Lock {
 	/** Longer than any single step of the work takes. */
 	private const int SECONDS = 120;
 
+	/** Nobody keeps it for so long. When it seems so, the clock of a server was wrong. */
+	private const int IMPOSSIBLE = 10 * self::SECONDS;
+
 	/** What tells this process's row from those of others, while it has the lock. */
 	private ?string $key = null;
 
@@ -33,15 +36,15 @@ final class Lock {
 		// A transaction that renews the lock keeps its row locked too, and the statements below would wait for that.
 		$other = $this->db->value( 'SELECT option_value FROM %i WHERE option_name = %s', array( $this->options, $this->name ) );
 
-		if ( $other !== null && (int) $other >= time() ) {
+		if ( $other !== null && (int) $other >= time() && (int) $other <= time() + self::IMPOSSIBLE ) {
 			return false;
 		}
 
 		$key   = bin2hex( random_bytes( 8 ) );
 		$value = self::value( $key );
 		$taken = $this->db->run(
-			"UPDATE %i SET option_value = %s WHERE option_name = %s AND SUBSTRING_INDEX( option_value, '-', 1 ) + 0 < %d",
-			array( $this->options, $value, $this->name, time() )
+			"UPDATE %i SET option_value = %s WHERE option_name = %s AND SUBSTRING_INDEX( option_value, '-', 1 ) + 0 NOT BETWEEN %d AND %d",
+			array( $this->options, $value, $this->name, time(), time() + self::IMPOSSIBLE )
 		) || $this->db->run(
 			"INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
 			array( $this->options, $this->name, $value )

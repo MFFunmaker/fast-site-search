@@ -13,7 +13,8 @@
 	--fss-edge: #82868b;
 	--fss-line: rgb(0 0 0 / 0.08);
 	--fss-track: rgb(0 0 0 / 0.12);
-	--fss-score: rgb(29 35 39 / 0.42);
+	/* 3:1 on white and on the track */
+	--fss-score: rgb(29 35 39 / 0.52);
 	--fss-active: #f0f0f1;
 	--fss-error: #b32d2e;
 	/* Without any blur, because browsers draw it again for each frame in which something on the sheet moves. */
@@ -55,6 +56,7 @@ html:has(.fss) {
 	max-width: 62ch;
 	color: var(--fss-soft);
 	line-height: 1.5;
+	overflow-wrap: anywhere;
 	text-wrap: pretty;
 }
 
@@ -270,7 +272,11 @@ html:has(.fss) {
 
 /* Buttons */
 
+/* A long one takes two lines rather than more than the screen. */
 .fss .button {
+	padding-block: 4px;
+	line-height: 1.5;
+	white-space: normal;
 	touch-action: manipulation;
 	transition: transform 150ms var(--fss-ease-out);
 }
@@ -698,6 +704,7 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 
 .fss-option[aria-selected="true"] {
 	background: var(--fss-active);
+	box-shadow: inset 0 0 0 1px var(--fss-accent);
 }
 
 .fss-look {
@@ -1097,6 +1104,13 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	color: inherit;
 }
 
+/* On grey, the usual colour is too light to read for some. */
+.fss-head,
+.fss-builder {
+	--wp-admin-theme-color: var(--wp-admin-theme-color-darker-20, #135e96);
+	--fss-accent: var(--wp-admin-theme-color);
+}
+
 .fss-builder {
 	padding: 16px;
 	border-radius: 6px;
@@ -1130,7 +1144,7 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 }
 
 .fss .fss-ends p {
-	flex: 1 0 auto;
+	flex: 1 1 auto;
 	max-width: none;
 	min-height: 1.5em;
 	font-variant-numeric: tabular-nums;
@@ -1141,6 +1155,10 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 .fss .fss-ends p[data-old] {
 	opacity: 0.5;
 	transition-delay: 150ms;
+}
+
+.fss-ends .button:disabled {
+	transition: color 0s 150ms, background-color 0s 150ms, border-color 0s 150ms;
 }
 
 .fss-ends .fss-quiet {
@@ -1404,6 +1422,7 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	inset-block-end: 16px;
 	z-index: 2;
 	display: flex;
+	flex-wrap: wrap;
 	gap: 8px;
 	align-items: center;
 	min-height: 40px;
@@ -1423,9 +1442,20 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	pointer-events: none;
 }
 
+/* Where there is no room for the buttons next to the text, they are below it. */
 .fss-bar > div {
-	flex: 1;
+	flex: 1 1 180px;
 	min-width: 0;
+}
+
+.fss-bar > .fss-buttons {
+	display: flex;
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	justify-content: flex-end;
+	margin-inline-start: auto;
 }
 
 .fss .fss-bar p {
@@ -1447,6 +1477,10 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 
 .fss-bar .fss-quiet {
 	margin-inline: 8px;
+}
+
+.fss .fss-bar .button {
+	margin: 0;
 }
 
 .fss .fss-bar [data-save] {

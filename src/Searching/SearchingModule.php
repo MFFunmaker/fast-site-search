@@ -25,6 +25,7 @@ use IkesFastSiteSearch\Searching\WordPress\SiteSearch;
 use IkesFastSiteSearch\Searching\WordPress\SiteTuning;
 use IkesFastSiteSearch\Searching\WordPress\TablePressSearch;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
+use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use WeakMap;
 use WP_Screen;
 use wpdb;
@@ -51,7 +52,7 @@ final class SearchingModule {
 		$tables = new TablePressSearch();
 
 		$tables->boot();
-		( new SearchReplacement( $this->site( ... ), $this->database( ... ), $tables, fn () => $this->posts_left_out( OptionTunings::rules() ), $this->indexing->has_membership_protection( ... ) ) )->boot();
+		( new SearchReplacement( $this->site( ... ), $this->database( ... ), $tables, fn () => $this->posts_left_out( OptionTunings::rules() ), $this->indexing->has_membership_protection( ... ), $this->indexing->notice( ... ) ) )->boot();
 
 		add_action( 'current_screen', $this->offer_notice( ... ) );
 		add_action( 'rest_api_init', $this->draw_notice( ... ) );
@@ -151,7 +152,14 @@ final class SearchingModule {
 				return $ready;
 			}
 
-			$index = $this->indexing->reader();
+			try {
+				$index = $this->indexing->reader();
+				$types = $index?->post_types();
+			} catch ( DatabaseError ) {
+				// The index is damaged, or a copy of the site came without it. There will be a new one.
+				$index = null;
+				$types = array();
+			}
 
 			if ( ! $index ) {
 				$ready = array( $this->language->analysis( $this->language->site_locale() ), null, null, array() );
@@ -167,7 +175,7 @@ final class SearchingModule {
 				$analysis,
 				new PreviewSearch( $search_posts, new FindContenders( $search_posts ), $occurrences ),
 				new CountPosts( $analysis, $dictionary, $occurrences ),
-				$index->post_types(),
+				$types,
 			);
 
 			return $ready;
