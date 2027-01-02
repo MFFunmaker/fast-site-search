@@ -466,6 +466,8 @@ trec-covid (2027-01-01). Without a rule a search asks only for the single posts:
 That is the time to get the list of all these posts, a bit for each, when more than 1,000 were found. With Redis or Memcached it
 is kept until a post or a category changes. Saving rules takes 20 ms, and counting what one leaves out 1 to 110.
 
+On a site of a usual size there is little to pay: with 3,633 posts, a rule about almost half of them adds about 1 ms to a search.
+
 It can't help in these cases:
 
 - To WordPress, a block that lists posts by a keyword is a search as well. So what is left out is missing there, though the editor
