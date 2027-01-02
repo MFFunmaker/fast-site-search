@@ -3,6 +3,7 @@
 namespace IkesFastSiteSearch\Searching\WordPress;
 
 use Closure;
+use IkesFastSiteSearch\Searching\Domain\CorrectedSearch;
 use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
 use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
@@ -54,6 +55,7 @@ final class SearchReplacement {
 		add_filter( 'comment_feed_where', $this->limit_comments( ... ), PHP_INT_MAX, 2 );
 
 		add_filter( 'posts_pre_query', $this->give_page( ... ), 10, 2 );
+		add_filter( 'posts_pre_query', $this->forget_corrections( ... ), PHP_INT_MAX, 2 );
 		add_filter( 'jetpack_search_should_handle_query', $this->without_jetpack_search( ... ), 10, 2 );
 		add_filter( 'found_posts_query', $this->skip_found_posts_query( ... ), PHP_INT_MAX, 2 );
 		add_filter( 'found_posts', $this->give_total( ... ), PHP_INT_MIN, 2 );
@@ -64,6 +66,10 @@ final class SearchReplacement {
 			PHP_INT_MAX,
 			3
 		);
+
+		// Not a filter for others to change anything, but one that they ask.
+		add_filter( 'ikes_fast_site_search_corrections', fn ( mixed $none, mixed $query = null ): mixed => $query instanceof WP_Query ? $this->corrected( $query )?->words() ?? $none : $none, 10, 2 );
+		add_filter( 'template_include', $this->prepare_notice( ... ), PHP_INT_MAX );
 	}
 
 	private function remember_conditions( mixed $conditions, WP_Query $query ): mixed {
@@ -116,6 +122,7 @@ final class SearchReplacement {
 			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
 			$search->page        = null;
 			$search->total       = null;
+			$search->corrections = null;
 			$search->is_answered = false;
 			$answered            = null;
 		}
@@ -190,9 +197,12 @@ final class SearchReplacement {
 
 		// An order can be by something that another plugin has added to the fields.
 		if ( ! $limits || ( ! $is_by_relevance && ! $is_usual ) ) {
-			$ranking = $site->all( $query, $search, $eligibility );
+			$found   = $site->all( $query, $search, $eligibility );
+			$limited = $found ? $this->limited_to( $found[0], $clauses, $where ) : null;
 
-			return $ranking ? $this->limited_to( $ranking->posts(), $clauses, $where ) : null;
+			$search->corrections = $limited ? $site->corrections( $found[1] ) : null;
+
+			return $limited;
 		}
 
 		$order = $is_by_relevance ? null : new PostOrder( ( $this->database )(), $wpdb->posts, $clauses['join'], $others, $clauses['groupby'], $clauses['orderby'] );
@@ -202,8 +212,9 @@ final class SearchReplacement {
 			return null;
 		}
 
-		[ $search->page, $search->total ] = $found;
-		$search->has_limits               = trim( $clauses['limits'] ) !== '';
+		[ $search->page, $search->total, $corrections ] = $found;
+		$search->corrections                            = $site->corrections( $corrections );
+		$search->has_limits                             = trim( $clauses['limits'] ) !== '';
 
 		$clauses = $this->only( $search->page, $clauses, $graphql ? array( $for_all, '' ) : $where );
 
@@ -212,8 +223,9 @@ final class SearchReplacement {
 		// would later take them for its own results.
 		if ( ! $is_usual ) {
 			if ( ! ( $this->database )()->accepts( $clauses['where'] . $clauses['orderby'] ) ) {
-				$search->page  = null;
-				$search->total = null;
+				$search->page        = null;
+				$search->total       = null;
+				$search->corrections = null;
 
 				return null;
 			}
@@ -373,6 +385,25 @@ final class SearchReplacement {
 	}
 
 	/**
+	 * Nothing was corrected in results that somebody else has given, or that WordPress finds with another statement.
+	 */
+	private function forget_corrections( mixed $posts, WP_Query $query ): mixed {
+		$search = $this->searches[ $query ] ?? null;
+
+		if ( $search?->corrections ) {
+			$is_ours = $posts === null
+				? $search->request === $query->request
+				: $search->page === array_map( fn ( mixed $post ) => (int) ( $post->ID ?? $post ), array_values( (array) $posts ) );
+
+			if ( ! $is_ours ) {
+				$search->corrections = null;
+			}
+		}
+
+		return $posts;
+	}
+
+	/**
 	 * Skips WordPress's SELECT FOUND_ROWS() round-trip when the index already knows the exact total, letting give_total()
 	 * supply it directly via the found_posts filter with zero SQL.
 	 */
@@ -400,6 +431,27 @@ final class SearchReplacement {
 		$search->skipped_found_query = false;
 
 		return $total;
+	}
+
+	/**
+	 * Only pages that are made from a template get here. Feeds, the REST API and the admin area don't.
+	 */
+	private function prepare_notice( mixed $template ): mixed {
+		$query     = $GLOBALS['wp_the_query'];
+		$corrected = $this->corrected( $query );
+
+		if ( $corrected ) {
+			( new CorrectionNotice( $query, $corrected ) )->boot( (string) $template );
+		}
+
+		return $template;
+	}
+
+	/**
+	 * What was typed, with the right words, when some of them were misspelled.
+	 */
+	private function corrected( WP_Query $query ): ?CorrectedSearch {
+		return ( $this->searches[ $query ] ?? null )?->corrections?->in( $query );
 	}
 
 	/**

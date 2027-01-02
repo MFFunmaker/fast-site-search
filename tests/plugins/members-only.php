@@ -259,7 +259,11 @@ foreach ( $plugins as $plugin => $rules ) {
 
 			return str_contains( $done->stdout, "found: Handbook $name" );
 		};
-		$is_found = fn ( string $words, array $more = array() ): bool => str_contains( $look( add_query_arg( array( 's' => rawurlencode( $words ) ) + $more, home_url( '/' ) ) ), "Handbook $name" );
+		$results  = fn ( string $words, array $more = array() ): string => $look( add_query_arg( array( 's' => rawurlencode( $words ) ) + $more, home_url( '/' ) ) );
+		$is_found = fn ( string $words, array $more = array() ): bool => str_contains( $results( $words, $more ), "Handbook $name" );
+		$typo     = fn ( string $of ): string => substr_replace( $of, 'x', 5, 1 );
+		// WP-Members only keeps the word from the page of the post itself. A theme can still print it in any list.
+		$line     = fn ( string $words ): string => preg_match( '~<p class="ikes-fast-site-search-notice.*?</p>~s', $results( $words ), $found ) ? $found[0] : '';
 		$phrase   = "\"door is $secret\"";
 		$feed     = array( 'feed' => 'rss2', 'withcomments' => 1 );
 
@@ -271,13 +275,19 @@ foreach ( $plugins as $plugin => $rules ) {
 		$background();
 		$check( 'open: the page shows the word, and a search finds it', $is_shown() && $is_found( $secret ) && $is_found( $phrase ) && $is_found( $secret, $feed ) );
 
+		$check( 'open: after a typo, a line above the results names the word', str_contains( $line( $typo( $secret ) ), $secret ) );
+
 		$step( 'on' );
 		$background();
 		$check( 'protected: the page keeps the word', ! $is_shown() );
 		$check( 'protected: a search doesn\'t find the word', ! $is_found( $secret ) );
 		$check( 'protected: the index has the title, whoever asks', $by_admin( $name ) );
 		$check( 'protected: and not the word', ! $by_admin( $secret ) );
-		$check( 'protected: nor with a typo', ! $is_found( substr_replace( $secret, 'x', 5, 1 ) ) );
+		$check( 'protected: nor with a typo', ! $is_found( $typo( $secret ) ) );
+		$check( 'protected: and no line names the word', ! str_contains( $line( $typo( $secret ) ) . $line( "$name {$typo( $secret )}" ), $secret ) );
+		// Some plugins leave the post out of the results, and some show another title.
+		$after_typo = $results( $typo( $name ) );
+		$check( 'protected: nor a word of its title, unless that is shown', str_contains( $after_typo, "Handbook $name" ) || ! str_contains( $after_typo, $name ) );
 		$check( 'protected: nor in quotes, where WordPress itself searches', ! $is_found( $phrase ) );
 		$check( 'protected: nor does a feed of comments show it', ! $is_found( $secret, $feed ) );
 		WP_CLI::log( '          the title ' . ( $is_found( $name ) ? 'is still found' : 'isn\'t found either: the plugin leaves the post out of searches' ) );

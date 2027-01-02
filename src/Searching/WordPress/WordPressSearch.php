@@ -45,6 +45,9 @@ final class WordPressSearch {
 	/** Whether another plugin wants WordPress to answer. Then it finds what plugins keep out of the index, too. */
 	public bool $is_for_wordpress = false;
 
+	/** What the index has found instead of misspelled words. */
+	public ?Corrections $corrections = null;
+
 	/** Memoized SQL conditions with string literals and comments emptied. */
 	private ?string $stripped = null;
 

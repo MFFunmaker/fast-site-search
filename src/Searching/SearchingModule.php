@@ -17,6 +17,7 @@ use IkesFastSiteSearch\Searching\Infrastructure\IndexDictionary;
 use IkesFastSiteSearch\Searching\Infrastructure\IndexOccurrences;
 use IkesFastSiteSearch\Searching\Infrastructure\OptionTunings;
 use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
+use IkesFastSiteSearch\Searching\WordPress\CorrectionNotice;
 use IkesFastSiteSearch\Searching\WordPress\SearchReplacement;
 use IkesFastSiteSearch\Searching\WordPress\SiteEngine;
 use IkesFastSiteSearch\Searching\WordPress\SiteLeftOut;
@@ -25,6 +26,7 @@ use IkesFastSiteSearch\Searching\WordPress\SiteTuning;
 use IkesFastSiteSearch\Searching\WordPress\TablePressSearch;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use WeakMap;
+use WP_Screen;
 use wpdb;
 
 /**
@@ -50,6 +52,27 @@ final class SearchingModule {
 
 		$tables->boot();
 		( new SearchReplacement( $this->site( ... ), $this->database( ... ), $tables, fn () => $this->posts_left_out( OptionTunings::rules() ), $this->indexing->has_membership_protection( ... ) ) )->boot();
+
+		add_action( 'current_screen', $this->offer_notice( ... ) );
+		add_action( 'rest_api_init', $this->draw_notice( ... ) );
+	}
+
+	/**
+	 * Has the block with the corrected words in all editors that can use it.
+	 */
+	private function offer_notice( WP_Screen $screen ): void {
+		if ( in_array( $screen->base, array( 'site-editor', 'post', 'widgets', 'customize' ), true ) ) {
+			CorrectionNotice::register_example();
+		}
+	}
+
+	/**
+	 * An editor asks here for the picture of a block. In every other answer of the REST API the block stays empty.
+	 */
+	private function draw_notice(): void {
+		if ( str_starts_with( (string) ( $GLOBALS['wp']->query_vars['rest_route'] ?? '' ), '/wp/v2/block-renderer/' . CorrectionNotice::BLOCK ) ) {
+			CorrectionNotice::register_example();
+		}
 	}
 
 	private function database(): Database {

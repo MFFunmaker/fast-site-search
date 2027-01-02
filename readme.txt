@@ -15,7 +15,7 @@ Fast site search that handles typos and puts the best matches first. No bloat, n
 WordPress looks through every post for the exact letters that a visitor typed. Posts with them in the title come first, then the newest. This plugin makes an index of your site, like the one at the back of a book, and answers searches from it.
 
 * **The best posts come first.** Each word counts for more in a title than in a text, and for more when few posts have it.
-* **Typos are forgiven.** "remingtno" finds "remington", if your site has that word.
+* **Typos are forgiven.** "remingtno" finds "remington", if your site has that word. A line above the results says which word was used: "Showing results for remington".
 * **Other forms of a word are found**, in English: "hunting" also finds "hunt".
 * **The last word may be unfinished**, so "remi" finds "remington".
 * **More is searched:** categories, tags and other public taxonomies, excerpts, authors' names and product codes (SKUs), besides titles and texts.
@@ -65,10 +65,14 @@ These work at once:
 
 * `ikes_fast_site_search_weights`: what each field is worth.
 * `ikes_fast_site_search_synonyms`: what else to look for when a word is typed.
+* `ikes_fast_site_search_corrects`: whether typos are corrected.
+* `ikes_fast_site_search_notice`: what stands above the results when a typo was corrected.
 * `ikes_fast_site_search_answers`: whether the index answers a search or WordPress does.
 * `ikes_fast_site_search_cache_query`: whether the results of a search are kept for a while, on a site with an object cache such as Redis.
 
 `do_action( 'ikes_fast_site_search_reindex', $post_ids )` has posts read again.
+
+`apply_filters( 'ikes_fast_site_search_corrections', array(), $query )` tells which words were corrected in a search that has run.
 
 This makes titles count for more than the settings page says, and finds "trousers" when "pants" is typed (filters are one-directional, so add both directions if you want both):
 
@@ -132,6 +136,18 @@ Yes. Each site has its own index.
 Only `_sku` unless you add others under Settings > Fast Site Search, because custom fields often hold things that visitors must not see. A theme or plugin can add them too:
 
 `add_filter( 'ikes_fast_site_search_meta_keys', fn ( $keys ) => array( ...$keys, 'isbn' ) );`
+
+= Can I move or remove the line "Showing results for…"? =
+
+Yes. It appears above the results when a word was misspelled, and looks like any other text of your theme. With a block theme and WordPress 7.0 or newer, open the template for search results in the site editor and put the block "Showing results for…" where you want it. In a classic theme, this line of code does the same, anywhere before the results:
+
+`<?php do_action( 'ikes_fast_site_search_show_notice' ); ?>`
+
+Either way it is shown only once. If your theme or page builder makes its list of results in an unusual way, the line may be missing or stand in a strange place. This helps then too.
+
+This removes it, and typos are still corrected:
+
+`add_filter( 'ikes_fast_site_search_notice', '__return_empty_string' );`
 
 = Is the text of synced patterns, tables and shortcodes found? =
 
