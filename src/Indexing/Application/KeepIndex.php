@@ -37,10 +37,20 @@ final readonly class KeepIndex {
 	/** It also does when reading has taken so much memory. */
 	private const int MOST_BYTES = 48_000_000;
 
+	/** A new index is saved each time that its entries take this part of it. */
+	private const float TO_SAVE = 1 / 3;
+
+	/** Of the memory that is left, reading may take so much. Saving takes some more. */
+	private const float OF_MEMORY = 0.4;
+
+	/** How much memory reading may take. */
+	private int $bytes;
+
 	/**
 	 * @param Closure(string): Tokenizer $tokenizer Gives the one for a locale.
 	 * @param int                        $batch     How many posts of a new index are read at once.
 	 * @param float                      $seconds   What was read for so long is saved.
+	 * @param int                        $memory    How many bytes this process may still take.
 	 */
 	public function __construct(
 		private IndexStates $states,
@@ -48,7 +58,10 @@ final readonly class KeepIndex {
 		private Closure $tokenizer,
 		private int $batch = self::BATCH,
 		private float $seconds = self::AT_ONCE,
-	) {}
+		int $memory = PHP_INT_MAX,
+	) {
+		$this->bytes = (int) min( self::MOST_BYTES, $memory * self::OF_MEMORY );
+	}
 
 	/**
 	 * @param Closure(): bool $may_go_on Asked after each step.
@@ -213,7 +226,7 @@ final readonly class KeepIndex {
 					continue;
 				}
 
-				if ( $draft->is_full() ) {
+				if ( $draft->size() >= $this->bytes * self::TO_SAVE ) {
 					$draft->save( $expected, $entry->post_id );
 					$saved = hrtime( true ) / 1e9;
 				}
@@ -261,7 +274,7 @@ final readonly class KeepIndex {
 
 				$entries[] = Entry::of( $document, $tokenizer );
 
-				if ( hrtime( true ) / 1e9 - $start >= $this->seconds || memory_get_usage() - $memory >= self::MOST_BYTES ) {
+				if ( hrtime( true ) / 1e9 - $start >= $this->seconds || memory_get_usage() - $memory >= $this->bytes ) {
 					return array( $entries, $document->post_id, true );
 				}
 			}

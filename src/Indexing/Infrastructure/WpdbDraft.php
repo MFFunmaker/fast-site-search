@@ -15,9 +15,6 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
  */
 final class WpdbDraft implements Draft {
 
-	/** Bytes of memory, about, before a save. */
-	private const int FULL = 16_000_000;
-
 	/** Bytes of memory, about, to put one slice together. */
 	private const int SLICE = 4_000_000;
 
@@ -105,8 +102,8 @@ final class WpdbDraft implements Draft {
 		}
 	}
 
-	public function is_full(): bool {
-		return $this->size >= self::FULL;
+	public function size(): int {
+		return $this->size;
 	}
 
 	public function save( int $expected, int $last_post = 0 ): void {

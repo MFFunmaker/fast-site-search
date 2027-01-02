@@ -515,9 +515,25 @@ final readonly class Worker {
 	 * How much may be in use before some more work.
 	 */
 	private static function most_memory(): int {
-		$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
+		$limit = self::memory_limit();
 
 		return $limit > 0 ? max( (int) ( $limit * self::MOST_MEMORY ), memory_get_usage() + self::SOME_MEMORY ) : PHP_INT_MAX;
+	}
+
+	/**
+	 * How many bytes this process may still take.
+	 */
+	public static function memory_left(): int {
+		$limit = self::memory_limit();
+
+		return $limit > 0 ? max( 0, $limit - memory_get_usage( true ) ) : PHP_INT_MAX;
+	}
+
+	/**
+	 * @return int In bytes. Not above zero when there is none.
+	 */
+	private static function memory_limit(): int {
+		return (int) wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
 	}
 
 	/**

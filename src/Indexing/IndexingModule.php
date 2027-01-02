@@ -200,7 +200,7 @@ final class IndexingModule {
 		return new Worker(
 			fn () => $this->lock(),
 			fn () => $this->wanted( $this->printed_names() ),
-			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? fn () => $this->worker()->recover_after_crash() : null ), $this->tokenizer( ... ), 500 ),
+			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? fn () => $this->worker()->recover_after_crash() : null ), $this->tokenizer( ... ), 500, memory: Worker::memory_left() ),
 			fn () => new CheckIndex( $this->states(), $this->storage() ),
 			fn () => new RebuildIndex( $this->states(), $this->storage() ),
 			$this->index_changes( ... ),

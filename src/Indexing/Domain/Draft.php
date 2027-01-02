@@ -17,9 +17,9 @@ interface Draft {
 	public function add( Entry $entry ): void;
 
 	/**
-	 * Whether there is so much to save that waiting for more would take too much memory.
+	 * How many bytes of memory, about, the entries take that were added since the last time they were saved.
 	 */
-	public function is_full(): bool;
+	public function size(): int;
 
 	/**
 	 * Saves the entries added since the last time, all or nothing.

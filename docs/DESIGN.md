@@ -247,6 +247,9 @@ makes its blocks and shortcodes as for the page, without what the theme and othe
 - **WP-Cron stops before the memory is full.** Many plugins leave a bit behind for each post that they show, up to 5 KB with those
   that were tried. When two thirds of what PHP may use are in use, another process goes on. Otherwise a post would get the blame
   that only came last. WP-CLI has no such limit.
+- **A new index takes no more memory than there is.** Reading stops to save when it has taken 48 MB, or 40 percent of what PHP may
+  still use if that is less. For 500 posts of 3,000 words each 32 MB are enough that way. With 48 MB in any case it took 95, and where a
+  server lets PHP have no more than that, each process died at the same post and the site never got its index.
 - **WP-Cron gets no more than a visitor.** Content Control hides nothing from it. So while a post is printed `wp_doing_cron()` says
   no, and Content Control, which looks at the constant instead, is asked to decide again.
 - **An address of WP-Cron with more in it than usual changes no names.** Some plugins leave shortcodes out when something is in the

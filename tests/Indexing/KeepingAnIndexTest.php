@@ -405,6 +405,17 @@ it( 'loses little of what was slow to read when something ends the process', fun
 		->and( $site->found() )->toBe( $site->posts );
 } );
 
+it( 'saves a new index more often when this process has little memory', function ( int $memory, int $saved ) {
+	$site = new SmallSite( ...many_titles( 50 ) );
+	$keep = new KeepIndex( $site, $site, fn () => analysis()->tokenizer, memory: $memory );
+
+	expect( fn () => $keep( blueprint(), fn () => throw new Error( 'Killed' ) ) )->toThrow( Error::class, 'Killed' )
+		->and( ( new DescribeIndex( $site, $site ) )()->posts_read )->toBe( $saved );
+} )->with( array(
+	'plenty' => array( 200_000_000, 0 ),
+	'little' => array( 12_000_000, 49 ),
+) );
+
 it( 'sets a post aside that fails, and indexes the others', function () {
 	$site         = indexed_site( 'oak', 'walnut', 'cherry' );
 	$site->broken = array( 2 );
