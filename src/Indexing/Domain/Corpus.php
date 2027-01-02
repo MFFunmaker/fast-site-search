@@ -47,6 +47,13 @@ final readonly class Corpus {
 	}
 
 	/**
+	 * Whether the owner has chosen the same for both.
+	 */
+	public function has_choice_of( self $other ): bool {
+		return $this->types === $other->types && $this->meta_keys === $other->meta_keys;
+	}
+
+	/**
 	 * Two sites that name the same things in another order have the same corpus.
 	 *
 	 * @param array<string> $names

@@ -206,3 +206,23 @@ it( 'keeps an answer in a persistent cache until something changes', function ()
 		wp_using_ext_object_cache( (bool) $was );
 	}
 } );
+
+it( 'finds a post without a single word where WordPress answers', function () {
+	// Without a category and an author there are no words at all.
+	$id = a_post( '★★★', more: array( 'post_type' => 'page', 'post_author' => 0 ) );
+
+	expect( $GLOBALS['wpdb']->get_var( "SELECT LENGTH( entry ) FROM {$GLOBALS['wpdb']->prefix}ikes_fast_site_search_" . json_decode( get_option( 'ikes_fast_site_search_index' ) )->live->number . "_posts WHERE post_id = $id" ) )->toBe( '0' )
+		->and( found( '★★★' ) )->toBe( array( $id ) );
+} );
+
+it( 'asks anew which words are very common, because each site of a network has its own', function () {
+	a_post( 'Oak cabinet' );
+	a_post( 'Oak' );
+	a_post( 'Cabinet' );
+	$with    = fn ( array $words ) => with_filter( 'wp_search_stopwords', fn () => $words, fn () => count( found( 'oak cabinet' ) ) );
+	$without = $with( array( 'the' ) );
+
+	expect( $with( array( 'oak' ) ) )->toBe( 2 )
+		->and( $with( array( 'the' ) ) )->toBe( $without )
+		->and( $with( array( 'cabinet' ) ) )->toBe( 2 );
+} );

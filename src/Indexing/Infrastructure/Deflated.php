@@ -2,6 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 use RuntimeException;
 
 /**
@@ -24,19 +25,19 @@ final readonly class Deflated {
 		$stored = substr( $packed, 0, max( 0, $length ) );
 
 		if ( $length < 1 || crc32( $stored ) !== unpack( 'V', $packed, $length )[1] ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		if ( $stored[0] === '0' ) {
 			if ( $max_length > 0 && $length - 1 > $max_length ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			return substr( $stored, 1 );
 		}
 
 		if ( $stored[0] !== '1' ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		if ( ! function_exists( 'gzinflate' ) ) {
@@ -46,7 +47,7 @@ final readonly class Deflated {
 		$content = @gzinflate( substr( $stored, 1 ), $max_length ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Checked immediately below.
 
 		if ( $content === false || ( $max_length > 0 && strlen( $content ) > $max_length ) ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		return $content;

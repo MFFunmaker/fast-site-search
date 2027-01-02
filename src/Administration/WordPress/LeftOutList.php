@@ -53,7 +53,7 @@ final readonly class LeftOutList {
 
 		return match ( $kind ) {
 			'term'  => $this->label_of_term( (int) $number ),
-			'older' => self::label_of_age( (int) $number, get_post_type_object( $type )->labels->name ?? $type ),
+			'older' => self::label_of_age( (int) $number, self::label_of_type( $type ) ),
 			default => $this->label_of_page( (int) $number ),
 		};
 	}
@@ -83,10 +83,19 @@ final readonly class LeftOutList {
 	private function label_of_page( int $id ): string {
 		$page = $this->names->page( $id );
 
-		return $page
-			/* translators: %s: title of a page, with those above it */
-			? sprintf( __( '%s, and all pages below it', 'ikes-fast-site-search' ), $page['path'] )
-			: __( 'A page that no longer exists, and all pages below it', 'ikes-fast-site-search' );
+		if ( ! $page ) {
+			return __( 'A page that no longer exists, and all pages below it', 'ikes-fast-site-search' );
+		}
+
+		// A plugin can have pages of its own, with the same names.
+		$path = $page['kind'] === 'page' ? $page['path'] : self::label_of_type( $page['kind'] ) . " › $page[path]";
+
+		/* translators: %s: title of a page, with those above it */
+		return sprintf( __( '%s, and all pages below it', 'ikes-fast-site-search' ), $path );
+	}
+
+	private static function label_of_type( string $name ): string {
+		return get_post_type_object( $name )->labels->name ?? $name;
 	}
 
 	private static function label_of_taxonomy( string $name ): string {
@@ -103,18 +112,22 @@ final readonly class LeftOutList {
 	}
 
 	/**
-	 * @return list<array{title: string, url: string}> The newest of these, and where each one is edited.
+	 * @return array{items: list<array{title: string, url: string}>, total: int} The newest of these, where each one is edited
+	 *     if that can be done, and how many there are.
 	 */
 	public function single_items(): array {
 		$ids = $this->left_out->newest_of_these( $this->types, self::NAMED );
 		_prime_post_caches( $ids, false, false );
 
-		return array_map(
-			fn ( int $id ) => array(
-				'title' => SiteSettings::title( $id ),
-				'url'   => esc_url_raw( (string) get_edit_post_link( $id, 'raw' ), array( 'http', 'https' ) ),
+		return array(
+			'items' => array_map(
+				fn ( int $id ) => array(
+					'title' => SiteSettings::title( $id ),
+					'url'   => esc_url_raw( (string) get_edit_post_link( $id, 'raw' ), array( 'http', 'https' ) ),
+				),
+				$ids
 			),
-			$ids
+			'total' => $this->one_by_one(),
 		);
 	}
 
@@ -149,7 +162,7 @@ final readonly class LeftOutList {
 		return array(
 			'groups'   => array_map(
 				fn ( string $kind, array $choices ) => array(
-					'label'   => $is_about_pages ? get_post_type_object( $kind )->labels->name ?? $kind : self::label_of_taxonomy( $kind ),
+					'label'   => $is_about_pages ? self::label_of_type( $kind ) : self::label_of_taxonomy( $kind ),
 					'choices' => $choices,
 				),
 				array_keys( $groups ),

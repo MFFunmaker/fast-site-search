@@ -90,6 +90,10 @@ final class SmallSite implements Documents, IndexStates, Storage {
 		return isset( $this->indexes[ $generation->number ] );
 	}
 
+	public function highest(): int {
+		return max( array( 0, ...array_keys( $this->indexes ) ) );
+	}
+
 	public function clean_up( array $kept ): void {
 		$this->indexes = array_intersect_key( $this->indexes, array_flip( array_column( $kept, 'number' ) ) );
 	}

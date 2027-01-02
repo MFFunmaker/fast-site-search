@@ -211,3 +211,50 @@ it( 'does not count when nobody wants to know', function () {
 
 	expect( $query->posts )->toHaveCount( 6 )->and( $query->found_posts )->toBe( 0 );
 } );
+
+it( 'counts all posts when another plugin has changed the statement', function ( string $hook, Closure $change ) {
+	foreach ( range( 1, 7 ) as $number ) {
+		a_post( "Oak $number" );
+	}
+
+	with_filter(
+		$hook,
+		$change,
+		function () {
+			foreach ( array( '', 'ids' ) as $fields ) {
+				foreach ( array( 1, 3 ) as $page ) {
+					$query = new WP_Query( array( 's' => 'oak', 'posts_per_page' => 3, 'paged' => $page, 'fields' => $fields ) );
+
+					expect( array( count( $query->posts ), $query->found_posts, $query->max_num_pages ) )->toBe( array( $page === 1 ? 3 : 1, 7, 3 ) );
+				}
+			}
+		}
+	);
+} )->with( array(
+	'only different posts' => array( 'posts_distinct', fn () => 'DISTINCT' ),
+	'a remark'             => array( 'posts_request', fn ( string $sql ) => "$sql /* mine */" ),
+) );
+
+it( 'counts anew what WordPress has kept', function () {
+	$posts = array_map( fn ( int $number ) => a_post( "Oak $number" ), range( 1, 7 ) );
+	$count = function (): array {
+		$query = new WP_Query( array( 's' => 'oak', 'posts_per_page' => 3, 'fields' => 'ids' ) );
+
+		return array( $query->posts, $query->found_posts );
+	};
+
+	with_filter(
+		'posts_distinct',
+		fn () => 'DISTINCT',
+		function () use ( $count, $posts ) {
+			[ $page, $total ] = $count();
+			expect( $total )->toBe( 7 );
+
+			// No post changes, but what the owner leaves out.
+			$other = array_values( array_diff( $posts, $page ) )[0];
+			update_option( 'ikes_fast_site_search_tuning', array( 'rules' => array( "below:$other" ) ) );
+
+			expect( $count() )->toBe( array( $page, 6 ) );
+		}
+	);
+} );

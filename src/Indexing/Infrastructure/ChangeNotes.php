@@ -18,11 +18,8 @@ final readonly class ChangeNotes {
 	/** So many posts are compared at once. */
 	private const int COMPARED = 500;
 
-	/**
-	 * The revision of a post that only shows something that has changed, such as a pattern or the name of a category. One that
-	 * somebody has changed gets the time, and those with the highest are indexed first.
-	 */
-	private const int SHOWS_A_CHANGE = 1;
+	/** Far below the time, and far more numbers than anybody can note changes in. */
+	private const int LOW = 1_000_000_000;
 
 	/**
 	 * @param RiskyWork $printing Which posts are not printed because they have ended PHP.
@@ -33,6 +30,16 @@ final readonly class ChangeNotes {
 		private IndexStates $states,
 		private RiskyWork $printing,
 	) {}
+
+	/**
+	 * The revision of a post that only shows something that has changed, such as a pattern or the name of a category. One that
+	 * somebody has changed gets the time, and those with the highest are indexed first.
+	 *
+	 * It is another one each time. Otherwise a process that is late could tick off a change that came after the one it has read.
+	 */
+	public static function low_revision(): int {
+		return random_int( 1, self::LOW );
+	}
 
 	/**
 	 * @param list<int> $post_ids   Any posts, also of kinds that are not indexed.
@@ -115,9 +122,11 @@ final readonly class ChangeNotes {
 
 		foreach ( $generations as $generation ) {
 			// When nobody keeps posts for members, only those can have changed that were for members before.
-			foreach ( $members_only->has_anyone_to_ask() ? array( 0, 1 ) : array( 1 ) as $was ) {
-				$lists[] = '( SELECT post_id, members_only FROM %i WHERE members_only = %d AND post_id > %d ORDER BY post_id LIMIT %d )';
-				array_push( $args, $this->tables( $generation )->posts, $was, $after, self::COMPARED );
+			foreach ( $members_only->has_anyone_to_ask() ? array( false, true ) : array( true ) as $was ) {
+				foreach ( array( 0, Tables::KEPT_OUT ) as $other ) {
+					$lists[] = '( SELECT post_id, %d AS members_only FROM %i WHERE hidden = %d AND post_id > %d ORDER BY post_id LIMIT %d )';
+					array_push( $args, (int) $was, $this->tables( $generation )->posts, $other | ( $was ? Tables::MEMBERS_ONLY : 0 ), $after, self::COMPARED );
+				}
 			}
 		}
 
@@ -223,38 +232,63 @@ final readonly class ChangeNotes {
 			$texts = $new_blocks ? array_merge( ...array_map( self::of_pattern( ... ), $new_blocks ) ) : array();
 		}
 
-		$this->posts( array_keys( $types ), self::SHOWS_A_CHANGE );
+		$this->posts( array_keys( $types ), self::low_revision() );
 	}
 
 	/**
 	 * @return list<string> A post that shows this synced pattern has one of them in its text.
 	 */
 	public static function of_pattern( int $pattern_id ): array {
-		return array( "\"ref\":$pattern_id}", "\"ref\":$pattern_id," );
+		// WordPress writes no spaces there, but somebody who types the block may.
+		return array( "\"ref\":$pattern_id}", "\"ref\":$pattern_id,", "\"ref\": $pattern_id}", "\"ref\": $pattern_id," );
 	}
 
 	/**
-	 * Notes the posts that have ended PHP when they were printed.
-	 *
-	 * @return list<string> Any other post with one of these texts was read without the block or shortcode that did it.
+	 * @return list<string>|null Any other post with one of these texts was read without the block or shortcode that ended PHP
+	 *     in one. Null when none has done so.
 	 */
-	public function unprinted(): array {
+	public function texts_of_unprinted(): ?array {
 		$given_up = $this->printing->given_up();
 
-		if ( $given_up ) {
-			$ids = array_keys( $given_up );
-			$this->printing->try_again( $ids );
-			$this->posts( $ids, self::SHOWS_A_CHANGE );
-		}
-
-		return array_merge( ...array_map( fn ( string $name ) => array( "[$name", '<!-- wp:' . strip_core_block_namespace( $name ) ), PostPrinter::dangerous( $given_up ) ) );
+		return $given_up ? array_merge( ...array_map( fn ( string $name ) => array( "[$name", '<!-- wp:' . strip_core_block_namespace( $name ) ), PostPrinter::dangerous( $given_up ) ) ) : null;
 	}
 
 	/**
+	 * Notes the posts that have ended PHP when they were printed. From then on nobody knows any more what it was.
+	 */
+	public function retry_unprinted(): void {
+		$post_ids = array_keys( $this->printing->given_up() );
+
+		if ( $post_ids ) {
+			$this->posts( $post_ids, self::low_revision() );
+			$this->printing->try_again( $post_ids );
+		}
+	}
+
+	/**
+	 * @param string $text Only those that have this in their text.
+	 *
 	 * @return list<int> The posts that have this custom field.
 	 */
-	public function posts_with_meta( string $key ): array {
-		return array_map( intval( ... ), $this->db->column( 'SELECT DISTINCT post_id FROM %i WHERE meta_key = %s', array( $this->wpdb->postmeta, $key ) ) );
+	public function posts_with_meta( string $key, string $text = '' ): array {
+		$which = $text === '' ? '' : 'JOIN %i p ON p.ID = m.post_id AND p.post_content LIKE %s ';
+
+		return array_map(
+			intval( ... ),
+			$this->db->column(
+				"SELECT DISTINCT m.post_id FROM %i m {$which}WHERE m.meta_key = %s",
+				array( $this->wpdb->postmeta, ...( $text === '' ? array() : array( $this->wpdb->posts, '%' . $this->wpdb->esc_like( $text ) . '%' ) ), $key )
+			)
+		);
+	}
+
+	/**
+	 * @return array{int, array<int, string>} The post that has this custom field, and the names of all that it has, by their IDs.
+	 */
+	public function names_of_meta( int $meta_id ): array {
+		$rows = $this->db->rows( 'SELECT post_id, meta_id, meta_key FROM %i WHERE post_id = ( SELECT post_id FROM %i WHERE meta_id = %d )', array( $this->wpdb->postmeta, $this->wpdb->postmeta, $meta_id ) );
+
+		return array( (int) ( $rows[0]['post_id'] ?? 0 ), array_map( strval( ... ), array_column( $rows, 'meta_key', 'meta_id' ) ) );
 	}
 
 	public function has_taxonomy( string $taxonomy ): bool {
@@ -262,7 +296,8 @@ final readonly class ChangeNotes {
 	}
 
 	public function has_meta( string $key ): bool {
-		return (bool) array_filter( $this->states->current()->kept(), fn ( Generation $generation ) => in_array( $key, $generation->blueprint->corpus->meta_keys, true ) );
+		// For the database "Color" and "color" are usually the same, so code may change one by the name of the other.
+		return (bool) array_filter( $this->states->current()->kept(), fn ( Generation $generation ) => in_array( strtolower( $key ), array_map( strtolower( ... ), $generation->blueprint->corpus->meta_keys ), true ) );
 	}
 
 	/**
@@ -273,7 +308,7 @@ final readonly class ChangeNotes {
 		foreach ( $this->states->latest()->kept() as $generation ) {
 			$searchable = new SearchablePosts( $generation->blueprint->corpus );
 
-			$this->note( $generation, 'SELECT p.ID, ' . self::SHOWS_A_CHANGE . " FROM %i p $which AND {$searchable->condition}", array( $this->wpdb->posts, ...$args, ...$searchable->values ) );
+			$this->note( $generation, 'SELECT p.ID, ' . self::low_revision() . " FROM %i p $which AND {$searchable->condition}", array( $this->wpdb->posts, ...$args, ...$searchable->values ) );
 		}
 	}
 

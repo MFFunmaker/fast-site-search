@@ -108,10 +108,10 @@ final class PostPrinter {
 	public function prepare( array $posts, bool $one_by_one ): void {
 		$this->quarantine->prepare( $posts, $one_by_one );
 
-		// A post of a page builder can have megabytes in its custom fields, and WordPress would keep those of all posts.
 		WordPressSandbox::flush_post_runtime_cache();
 
-		_prime_post_caches( array_keys( array_filter( $posts ) ), false );
+		// Without their custom fields. A post of a page builder can have megabytes in there, and few blocks ask for any.
+		_prime_post_caches( array_keys( array_filter( $posts ) ), false, false );
 	}
 
 	/**

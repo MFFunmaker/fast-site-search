@@ -52,7 +52,7 @@
 			const input = inputOf( field );
 
 			field.dataset.field = name;
-			input.id = `fss-field-${ name.replace( /\s+/g, '-' ) }`;
+			input.id = `fss-field-${ encodeURIComponent( name ) }`;
 			input.value = weight;
 			find( 'label', field ).htmlFor = input.id;
 			find( 'label', field ).textContent = label;
@@ -150,7 +150,10 @@
 			isChanged();
 		} );
 
-		all().forEach( prepare );
+		all().forEach( ( field ) => {
+			field.dataset.field = decodeURIComponent( field.dataset.field );
+			prepare( field );
+		} );
 		drawAll();
 
 		return {
@@ -199,7 +202,7 @@
 						all()[ others + i ].before( field );
 					}
 				} ) );
-				all().forEach( ( field ) => ( inputOf( field ).value = weights[ field.dataset.field ] ) );
+				all().forEach( ( field ) => ( inputOf( field ).value = weights[ field.dataset.field ] ?? inputOf( field ).value ) );
 				drawAll();
 				reveal( find( '[data-fields-error]' ), '' );
 			},

@@ -18,14 +18,30 @@
 		}
 	};
 
-	/** As the index writes words: small letters without accents. */
-	const plain = ( text ) => text.toLowerCase().normalize( 'NFD' ).replace( /\p{M}/gu, '' );
+	/**
+	 * As the index writes words: small letters without accents, and without the vowel signs of Hebrew and Arabic. In other
+	 * scripts such signs are part of the word, as Tokenizer.php says. Some letters depend on the language, so the server tells.
+	 */
+	const plain = ( text ) => text.toLowerCase()
+		.normalize( 'NFC' ).replace( /\P{ASCII}/gu, ( letter ) => app.start?.letters?.[ letter ] ?? letter )
+		.normalize( 'NFD' ).replace( /([\p{Script=Latin}ا])\p{M}+|(\p{Script=Greek})[\u0301\u0308]+/gu, '$1$2' )
+		.normalize( 'NFC' ).replace( /[\u0300-\u036F\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\u0640\u064B-\u065F\u0670\u00AD\u200C\u200D\u2060\uFEFF]/g, '' );
 
 	app.text = {
 		number: numbers(),
 		tenths: numbers( { minimumFractionDigits: 1, maximumFractionDigits: 1 } ),
 		say,
+
+		/** Between the items of a list. Not every language has the same one. */
+		comma: wp.i18n._x( ', ', 'between the items of a list', 'ikes-fast-site-search' ),
+
 		plain,
+
+		/** A button that can't be used for a moment. If it was disabled, a browser would take the focus away from it. */
+		setWaiting: ( button, isWaiting ) => {
+			button.setAttribute( 'aria-disabled', isWaiting );
+			button.classList.toggle( 'disabled', isWaiting );
+		},
 
 		/** Keeps only http(s) URLs so untrusted data can never inject javascript: links. */
 		safeUrl: ( url ) => {

@@ -43,7 +43,12 @@ it( 'tells which kinds of post meet a condition', function ( string $sql, ?bool 
 ) );
 
 it( 'gives the conditions that are about something else', function ( string $sql, array $others ) {
-	expect( KindCondition::of( $sql, 'wp_posts' )->others() )->toBe( $others );
+	$found = KindCondition::of( $sql, 'wp_posts' )->others();
+	expect( array_values( $found ) )->toBe( $others );
+
+	foreach ( $found as $at => $condition ) {
+		expect( substr( $sql, $at, strlen( $condition ) ) )->toBe( $condition );
+	}
 } )->with( array(
 	'none'                 => array( "1 = 1 AND wp_posts.post_type = 'post'", array() ),
 	'one'                  => array( "1 = 1 AND wp_posts.post_author IN (5) AND wp_posts.post_type = 'post'", array( 'wp_posts.post_author IN (5)' ) ),

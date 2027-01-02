@@ -12,6 +12,11 @@ interface Storage {
 	public function has( Generation $generation ): bool;
 
 	/**
+	 * The highest number of an index that there is anything of, or 0.
+	 */
+	public function highest(): int;
+
+	/**
 	 * Deletes every index that is not one of these.
 	 *
 	 * @param list<Generation> $kept

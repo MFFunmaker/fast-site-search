@@ -4,7 +4,7 @@
  */
 ( function ( quickEdit ) {
 	const NAME = 'ikes_fast_site_search_left_out';
-	const { edit } = quickEdit;
+	const { edit, setBulk } = quickEdit;
 
 	// When somebody hides a column, WordPress keeps the names of all hidden ones with that user, also after this plugin is gone.
 	// It finds them by this ID.
@@ -20,5 +20,16 @@
 		}
 
 		return result;
+	};
+
+	// Bulk edit has one form as well. When somebody cancels, WordPress keeps in it what was chosen for those posts.
+	quickEdit.setBulk = function () {
+		const choice = document.querySelector( `#bulk-edit select[name="${ NAME }"]` );
+
+		if ( choice ) {
+			choice.value = '';
+		}
+
+		return setBulk.apply( this, arguments );
 	};
 }( window.inlineEditPost ) );

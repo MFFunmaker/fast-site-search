@@ -327,10 +327,10 @@ it( 'goes where an owner has put it, and nowhere else', function ( string $templ
 it( 'keeps what an owner has chosen for the block', function () {
 	$page = visited( array( 's' => 'cabnet' ), '<!-- wp:ikes-fast-site-search/notice {"align":"wide","textColor":"accent","className":"quiet"} /-->' . A_BLOCK_THEME );
 
-	expect( $page )->toMatch( '~<p class="[^"]*\bikes-fast-site-search-notice\b[^"]*">Showing~' )
-		->and( $page )->toMatch( '~<p class="[^"]*\balignwide\b[^"]*">Showing~' )
-		->and( $page )->toMatch( '~<p class="[^"]*\bhas-accent-color\b[^"]*">Showing~' )
-		->and( $page )->toMatch( '~<p class="[^"]*\bquiet\b[^"]*">Showing~' );
+	expect( $page )->toMatch( '~<p class="[^"]*\bikes-fast-site-search-notice\b[^"]*"[^>]*>Showing~' )
+		->and( $page )->toMatch( '~<p class="[^"]*\balignwide\b[^"]*"[^>]*>Showing~' )
+		->and( $page )->toMatch( '~<p class="[^"]*\bhas-accent-color\b[^"]*"[^>]*>Showing~' )
+		->and( $page )->toMatch( '~<p class="[^"]*\bquiet\b[^"]*"[^>]*>Showing~' );
 } );
 
 it( 'does nothing for that line of code when nothing was corrected', function () {
@@ -350,7 +350,7 @@ it( 'is as wide as the list, and never at the edge of the window', function ( st
 } )->with( array(
 	'as the text' => array( '', '', '~<div class="wp-block-query[^>]*><p class="ikes-fast-site-search-notice">.*?</p>\s*<ul~s' ),
 	'wide'        => array( ',"align":"wide"', '{"align":"wide","layout":{"type":"grid","columnCount":3}} ', '~<div class="wp-block-query[^>]*><p class="ikes-fast-site-search-notice alignwide">.*?</p>\s*<ul class="[^"]*is-layout-grid~s' ),
-	'full'        => array( ',"align":"full"', '{"align":"full"} ', '~<p class="ikes-fast-site-search-notice">.*?</p>\s*<div class="wp-block-query~s' ),
+	'full'        => array( ',"align":"full"', '{"align":"full"} ', '~<p class="ikes-fast-site-search-notice"[^>]*>.*?</p>\s*<div class="wp-block-query~s' ),
 ) );
 
 it( 'has the class that a theme needs to keep it in line with the posts', function ( string $theme, string $classes ) {
@@ -459,6 +459,9 @@ it( 'says nothing when somebody else has answered', function () {
 	foreach ( array( 5, 99 ) as $priority ) {
 		with_filter( 'posts_pre_query', fn () => array( get_post( $this->couch ), get_post( $this->cabinet ) ), $expect_nothing, $priority );
 	}
+
+	// Also when that happens to be the same posts.
+	with_filter( 'posts_pre_query', fn () => array( get_post( $this->cabinet ), get_post( $this->table ) ), $expect_nothing, 5 );
 
 	with_filter( 'posts_request', fn () => "SELECT * FROM {$GLOBALS['wpdb']->posts} WHERE ID = $this->couch", $expect_nothing );
 	with_filter( 'posts_search', fn () => " AND {$GLOBALS['wpdb']->posts}.ID = $this->couch", $expect_nothing );
@@ -694,3 +697,91 @@ it( 'shows an example in the editor, and nothing in the texts that the REST API 
 	wp_set_current_user( 0 );
 	expect( $ask_for( "/wp/v2/posts/$id", array() )['content']['rendered'] )->toContain( 'Here it is:' )->not->toContain( 'Showing results' );
 } );
+
+it( 'shows the example also as an owner has styled it', function ( array $attributes, string $pattern ) {
+	wp_set_current_user( 1 );
+	new_request();
+	$GLOBALS['wp_rest_server'] = null;
+	$route                     = '/wp/v2/block-renderer/' . CorrectionNotice::BLOCK;
+	$GLOBALS['wp']->query_vars['rest_route'] = $route;
+
+	try {
+		$request = new WP_REST_Request( 'POST', $route );
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_query_params( array( 'context' => 'edit' ) );
+		$request->set_body( wp_json_encode( array( 'attributes' => $attributes ) ) );
+		$response = rest_do_request( $request );
+
+		expect( $response->get_status() )->toBe( 200, (string) wp_json_encode( $response->get_data() ) )
+			->and( $response->get_data()['rendered'] )->toMatch( $pattern );
+	} finally {
+		unset( $GLOBALS['wp']->query_vars['rest_route'] );
+		$GLOBALS['wp_rest_server'] = null;
+		wp_set_current_user( 0 );
+	}
+} )->with( array(
+	'without anything' => array( array(), '/<p class="/' ),
+	'its width'        => array( array( 'align' => 'wide' ), '/alignwide/' ),
+	'its color'        => array( array( 'textColor' => 'contrast' ), '/has-contrast-color/' ),
+	'its size'         => array( array( 'fontSize' => 'small' ), '/has-small-font-size/' ),
+	'its margins'      => array( array( 'style' => array( 'spacing' => array( 'margin' => array( 'top' => '1rem' ) ) ) ), '/margin-top:1rem/' ),
+) );
+
+it( 'finds the word in a title that a theme decorates', function ( string $title ) {
+	wp_delete_post( $this->table, true );
+	end_request();
+
+	with_filter( 'the_title', fn () => $title, fn () => expect( visited( array( 's' => 'cabnet' ) ) )->toContain( '<strong>cabinet</strong>' ) );
+} )->with( array( '<span class="first">C</span>abinet', 'Cab<wbr>inet', '<em>Cabinet</em>', 'Oak<br>Cabinet', 'Cabinet<span hidden>New</span>', '<i class="icon">New</i>Cabinet' ) );
+
+it( 'says nothing, and breaks nothing, when a theme shows no titles at all', function () {
+	$template = str_replace( 'the_title( "<h2>", "</h2>" );', 'the_ID();', A_CLASSIC_THEME );
+	wp_delete_post( $this->table, true );
+	end_request();
+
+	with_filter( 'the_title', '__return_null', fn () => expect( notices( visited( array( 's' => 'cabnet' ), $template ) ) )->toBe( array() ), PHP_INT_MAX );
+} );
+
+it( 'stands above a list that is as wide as the window, also where the block says nothing of its query', function () {
+	$template = str_replace( array( '{"query":{"inherit":true}}', '<!-- wp:post-template -->' ), array( '{"queryId":1}', '<!-- wp:post-template {"align":"full"} -->' ), A_BLOCK_THEME );
+
+	expect( visited( array( 's' => 'cabnet' ), $template ) )->toMatch( '~<p class="ikes-fast-site-search-notice"[^>]*>.*?</p>\s*<div class="wp-block-query~s' );
+} );
+
+it( 'stands above results that are shown without a word', function ( string $shown ) {
+	$template = preg_replace( '~<!-- wp:post-template -->.*<!-- /wp:post-template -->~s', "<!-- wp:post-template --><!-- wp:html --><figure>$shown</figure><!-- /wp:html --><!-- /wp:post-template -->", A_BLOCK_THEME );
+
+	expect( $template )->not->toBe( A_BLOCK_THEME )
+		->and( visited( array( 's' => 'cabnet' ), $template ) )->toMatch( '~<p class="ikes-fast-site-search-notice"[^>]*>.*?</p>\s*<ul~s' );
+} )->with( array( '<img src="a.jpg" alt="">', '<video controls src="a.mp4"></video>', '<svg viewBox="0 0 1 1"><path d="M0 0h1v1z"/></svg>', '<iframe src="https://example.org/"></iframe>' ) );
+
+it( 'does not stand above a block that only says when nothing was found', function () {
+	$nothing_found = '<!-- wp:query {"queryId":1} --><div class="wp-block-query"><!-- wp:query-no-results --><p>Nothing.</p><!-- /wp:query-no-results --></div><!-- /wp:query -->';
+
+	expect( visited( array( 's' => 'cabnet' ), $nothing_found . A_BLOCK_THEME ) )->toMatch( '~<h1[^>]*>.*<p class="ikes-fast-site-search-notice">.*?</p>\s*<ul~s' );
+} );
+
+it( 'is replaced with the results where the next page comes without loading everything', function ( string $template, int $regions ) {
+	$page = visited( array( 's' => 'cabnet' ), $template );
+
+	expect( notices( $page ) )->toHaveCount( 1 )
+		// WordPress turns this off for a list with a block in it that doesn't say that it can do it.
+		->and( wp_interactivity_config( 'core/router' ) )->not->toHaveKey( 'clientNavigationDisabled' )
+		->and( preg_match_all( '~<p class="[^"]*ikes-fast-site-search-notice[^>]* data-wp-interactive="ikes-fast-site-search" data-wp-router-region="ikes-fast-site-search-notice">~', $page ) )->toBe( $regions );
+} )->with( array(
+	'above a list as wide as the window' => array( str_replace( array( '{"query":{"inherit":true}}', '<!-- wp:post-template -->' ), array( '{"queryId":1,"query":{"inherit":true},"enhancedPagination":true}', '<!-- wp:post-template {"align":"full"} -->' ), A_BLOCK_THEME ), 1 ),
+	// What is in the block with the results is replaced with it.
+	'directly above the list'            => array( str_replace( '{"query":{"inherit":true}}', '{"queryId":1,"query":{"inherit":true},"enhancedPagination":true}', A_BLOCK_THEME ), 0 ),
+	'where an owner has put it'          => array( THE_BLOCK . A_BLOCK_THEME, 1 ),
+	'also inside of the results'         => array( str_replace( '<!-- wp:post-template -->', THE_BLOCK . '<!-- wp:post-template -->', str_replace( '{"query":{"inherit":true}}', '{"queryId":1,"query":{"inherit":true},"enhancedPagination":true}', A_BLOCK_THEME ) ), 0 ),
+) );
+
+it( 'lets WordPress bring the next page quickly also where nothing was corrected', function ( array $query ) {
+	$template = str_replace( '<!-- wp:post-template -->', THE_BLOCK . '<!-- wp:post-template -->', str_replace( '{"query":{"inherit":true}}', '{"queryId":1,"query":{"inherit":true},"enhancedPagination":true}', A_BLOCK_THEME ) );
+
+	expect( notices( visited( $query, $template ) ) )->toBe( array() )
+		->and( wp_interactivity_config( 'core/router' ) )->not->toHaveKey( 'clientNavigationDisabled' );
+} )->with( array(
+	'in a search'            => array( array( 's' => 'cabinet' ) ),
+	'on a page with no search' => array( array( 'post_type' => 'post' ) ),
+) );

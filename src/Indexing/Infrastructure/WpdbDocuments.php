@@ -24,8 +24,13 @@ final class WpdbDocuments implements Documents {
 	private const int MAX_CACHED_USERS = 2000;
 	private const int MAX_CACHED_TERMS = 5000;
 
-	/** Maximum inline post_content bytes prefetched directly inside after() to avoid a second wp_posts read. */
+	/** Maximum bytes of content and excerpt prefetched directly inside after() to avoid a second wp_posts read. */
 	private const int INLINE_CONTENT_BYTES = 8192;
+
+	/** So much of a custom field is read. */
+	private const int MOST_OF_FIELD = 2_000_000;
+
+	private const string SIZE = 'LENGTH( p.post_content ) + LENGTH( p.post_excerpt )';
 
 	/** Nobody has written more. But a post with pictures inside of its text can have more than PHP has memory. */
 	private const string CONTENT = 'LEFT( p.post_content, 10000000 ) AS post_content';
@@ -38,7 +43,7 @@ final class WpdbDocuments implements Documents {
 	/** Whether to read all posts as if only members may read them. */
 	private bool $only_open = false;
 
-	/** @var array<int, array<string, string|null>> Prefetched wp_posts rows from after() (post_content is null when > INLINE_CONTENT_BYTES). */
+	/** @var array<int, array<string, string|null>> Prefetched wp_posts rows from after(). Of a long post, content and excerpt are null. */
 	private array $prefetched = array();
 
 	/** @var list<string>|null Meta keys from the corpus that actually exist in postmeta; null until probed. */
@@ -99,11 +104,12 @@ final class WpdbDocuments implements Documents {
 	private function read_as_wanted( array $post_ids ): iterable {
 		$rows     = $this->rows_of( $post_ids );
 		$left_out = $this->left_out_of( $rows );
+		$fields   = count( $rows ) > 1 || $this->bulk_mode ? $this->sizes_of_meta( array_keys( array_diff_key( $rows, $left_out ) ) ) : array();
 		$group    = array();
 		$size     = 0;
 
 		foreach ( $rows as $post_id => $row ) {
-			$bytes = isset( $left_out[ $post_id ] ) ? 0 : (int) $row['size'];
+			$bytes = isset( $left_out[ $post_id ] ) ? 0 : (int) $row['size'] + ( $fields[ $post_id ] ?? 0 );
 			// A new index has the words of many posts in memory. There a long one could end PHP, and nobody would know which it was.
 			$is_postponed = $this->bulk_mode && $bytes > ShownText::LONG;
 
@@ -158,12 +164,13 @@ final class WpdbDocuments implements Documents {
 		$this->prefetched = array();
 
 		$rows = $this->db->rows(
-			'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_excerpt, p.post_author,
-				LENGTH( p.post_content ) AS size,
-				CASE WHEN LENGTH( p.post_content ) <= %d THEN p.post_content ELSE NULL END AS post_content
+			'SELECT p.ID, p.post_type, p.post_status, p.post_modified, p.post_title, p.post_author,
+				' . self::SIZE . ' AS size,
+				CASE WHEN ' . self::SIZE . ' <= %d THEN p.post_content ELSE NULL END AS post_content,
+				CASE WHEN ' . self::SIZE . ' <= %d THEN p.post_excerpt ELSE NULL END AS post_excerpt
 			FROM %i p FORCE INDEX (PRIMARY)
 			WHERE p.ID > %d AND ' . $this->searchable->condition . ' ORDER BY p.ID LIMIT %d',
-			array( self::INLINE_CONTENT_BYTES, $this->wpdb->posts, $post_id, ...$this->searchable->values, $limit )
+			array( self::INLINE_CONTENT_BYTES, self::INLINE_CONTENT_BYTES, $this->wpdb->posts, $post_id, ...$this->searchable->values, $limit )
 		);
 
 		$ids = array();
@@ -201,7 +208,7 @@ final class WpdbDocuments implements Documents {
 
 		return array_column(
 			$this->db->rows(
-				'SELECT p.ID, p.post_type, p.post_status, p.post_modified, LENGTH( p.post_content ) AS size FROM %i p WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
+				'SELECT p.ID, p.post_type, p.post_status, p.post_modified, ' . self::SIZE . ' AS size FROM %i p WHERE p.ID IN (' . Database::marks( $post_ids, '%d' ) . ") AND {$this->searchable->condition} ORDER BY p.ID",
 				array( $this->wpdb->posts, ...$post_ids, ...$this->searchable->values )
 			),
 			null,
@@ -240,11 +247,12 @@ final class WpdbDocuments implements Documents {
 		if ( $need_body ) {
 			foreach (
 				$this->db->rows(
-					'SELECT ID, ' . self::CONTENT . ' FROM %i p WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
+					'SELECT ID, ' . self::CONTENT . ', p.post_excerpt FROM %i p WHERE ID IN (' . Database::marks( $need_body, '%d' ) . ')',
 					array( $this->wpdb->posts, ...$need_body )
 				) as $row
 			) {
 				$posts[ (int) $row['ID'] ]['post_content'] = (string) $row['post_content'];
+				$posts[ (int) $row['ID'] ]['post_excerpt'] = (string) $row['post_excerpt'];
 			}
 		}
 
@@ -353,7 +361,7 @@ final class WpdbDocuments implements Documents {
 		foreach ( $this->text->of( $texts ) as $id => [ $text, $is_complete ] ) {
 			$post = $posts[ $id ];
 
-			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete && ! $this->only_open );
+			yield new Document( $id, (string) $post['post_type'], (string) $post['post_status'], (string) $post['post_modified'], $text, isset( $members_only[ $id ] ), $is_complete && ! $this->only_open, is_kept_out: isset( $left_out[ $id ] ) );
 		}
 	}
 
@@ -435,34 +443,55 @@ final class WpdbDocuments implements Documents {
 	 * @return array<int, array<string, string>> Custom fields by post and field.
 	 */
 	private function meta( array $post_ids ): array {
-		if ( ! $this->corpus->meta_keys ) {
+		$rows = $this->meta_rows( 'post_id, meta_key AS name, LEFT( meta_value, ' . self::MOST_OF_FIELD . ' ) AS text', $post_ids, 'ORDER BY meta_id' );
+
+		// A serialized value is data for a program. Use non-strict check when LEFT() truncated a huge serialized blob.
+		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'], mb_strlen( $row['text'] ) < self::MOST_OF_FIELD ) ), Field::meta( ... ) );
+	}
+
+	/**
+	 * @param list<int> $post_ids
+	 *
+	 * @return array<int, int> About how many bytes of custom fields will be read, by post. Those without any are left out.
+	 */
+	private function sizes_of_meta( array $post_ids ): array {
+		$sizes = array();
+
+		foreach ( $this->meta_rows( 'post_id, SUM( LEAST( LENGTH( meta_value ), ' . self::MOST_OF_FIELD . ' ) ) AS size', $post_ids, 'GROUP BY post_id' ) as $row ) {
+			$sizes[ (int) $row['post_id'] ] = ( $sizes[ (int) $row['post_id'] ] ?? 0 ) + (int) $row['size'];
+		}
+
+		return $sizes;
+	}
+
+	/**
+	 * @param string    $columns Of the custom fields that the index has.
+	 * @param list<int> $post_ids
+	 * @param string    $end     Of the statement.
+	 *
+	 * @return list<array<string, string|null>>
+	 */
+	private function meta_rows( string $columns, array $post_ids, string $end ): array {
+		if ( ! $this->corpus->meta_keys || ! $post_ids ) {
 			return array();
 		}
 
 		$keys = $this->bulk_mode ? $this->existing_meta_keys() : $this->corpus->meta_keys;
-
-		if ( ! $keys ) {
-			return array();
-		}
-
 		$rows = array();
 
-		foreach ( array_chunk( $post_ids, 200 ) as $id_chunk ) {
+		foreach ( $keys ? array_chunk( $post_ids, 200 ) : array() as $id_chunk ) {
 			foreach ( Database::portions( $keys, 12 ) as $portion ) {
 				array_push(
 					$rows,
 					...$this->db->rows(
-						'SELECT post_id, meta_key AS name, LEFT( meta_value, 2000000 ) AS text FROM %i
-						WHERE post_id IN (' . Database::marks( $id_chunk, '%d' ) . ') AND meta_key IN (' . Database::marks( $portion, '%s' ) . ')
-						ORDER BY meta_id',
+						"SELECT $columns FROM %i WHERE post_id IN (" . Database::marks( $id_chunk, '%d' ) . ') AND meta_key IN (' . Database::marks( $portion, '%s' ) . ") $end",
 						array( $this->wpdb->postmeta, ...$id_chunk, ...$portion )
 					)
 				);
 			}
 		}
 
-		// A serialized value is data for a program. Use non-strict check when LEFT() truncated a huge serialized blob.
-		return self::joined( array_filter( $rows, fn ( array $row ) => ! is_serialized( $row['text'], mb_strlen( $row['text'] ) < 2_000_000 ) ), Field::meta( ... ) );
+		return $rows;
 	}
 
 	/**

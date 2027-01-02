@@ -25,12 +25,16 @@ $on = static function ( string $name ) use ( $tab ): void {
  * One field with its slider. An empty one is the template for custom fields that are added on the page.
  */
 $show_field = static function ( array $field ) use ( $settings ): void {
-	$id    = 'fss-field-' . preg_replace( '/\s+/', '-', (string) $field['name'] );
+	// An ID has no spaces, and the names of two custom fields may differ in nothing else. Of "a&amp;b" a browser would make "a&b",
+	// because esc_attr() and esc_html() leave it as it is.
+	$name  = rawurlencode( $field['name'] );
+	$id    = "fss-field-$name";
+	$label = htmlspecialchars( $field['label'] );
 	$value = $field['weight'] > 0 ? (string) $field['weight'] : __( 'Off', 'ikes-fast-site-search' );
 	$style = sprintf( '--at:%s;--usual:%s', $field['weight'] / $settings['most'], $field['usual'] / $settings['most'] );
 	?>
-	<div class="fss-field" data-field="<?php echo esc_attr( $field['name'] ); ?>" data-usual="<?php echo esc_attr( (string) $field['usual'] ); ?>"<?php echo $field['is_custom'] ? ' data-custom' : ''; ?>>
-		<label for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $field['label'] ); ?></label>
+	<div class="fss-field" data-field="<?php echo esc_attr( $name ); ?>" data-usual="<?php echo esc_attr( (string) $field['usual'] ); ?>"<?php echo $field['is_custom'] ? ' data-custom' : ''; ?>>
+		<label for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $label ); ?></label>
 		<span class="fss-slider" style="<?php echo esc_attr( $style ); ?>">
 			<span class="fss-track"><span class="fss-fill"></span></span>
 			<span class="fss-marks"></span>
@@ -84,7 +88,7 @@ $show_rule = static function ( array $rule ): void {
 	<?php
 };
 
-$most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
+$most_posts = max( array( 1, ...array_column( $settings['types'], 'posts' ) ) );
 ?>
 <div class="wrap fss" id="ikes-fast-site-search">
 	<div class="fss-head">
@@ -230,9 +234,11 @@ $most_posts = max( 1, ...array_column( $settings['types'], 'posts' ) );
 					<p role="status" data-bar-text></p>
 					<p class="fss-more" data-bar-more></p>
 				</div>
-				<button type="button" class="fss-quiet" data-undo hidden aria-keyshortcuts="Control+Z Meta+Z"><?php esc_html_e( 'Undo', 'ikes-fast-site-search' ); ?></button>
-				<button type="button" class="button" data-discard><?php esc_html_e( 'Discard', 'ikes-fast-site-search' ); ?></button>
-				<button type="button" class="button button-primary" data-save aria-keyshortcuts="Control+S Meta+S"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" pathLength="1"/></svg><span data-save-text><?php esc_html_e( 'Save changes', 'ikes-fast-site-search' ); ?></span></button>
+				<div class="fss-buttons">
+					<button type="button" class="fss-quiet" data-undo hidden aria-keyshortcuts="Control+Z Meta+Z"><?php esc_html_e( 'Undo', 'ikes-fast-site-search' ); ?></button>
+					<button type="button" class="button" data-discard><?php esc_html_e( 'Discard', 'ikes-fast-site-search' ); ?></button>
+					<button type="button" class="button button-primary" data-save aria-keyshortcuts="Control+S Meta+S"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" pathLength="1"/></svg><span data-save-text><?php esc_html_e( 'Save changes', 'ikes-fast-site-search' ); ?></span></button>
+				</div>
 			</div>
 		</form>
 

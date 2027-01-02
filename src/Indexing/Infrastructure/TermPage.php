@@ -2,7 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use RuntimeException;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 
 /**
  * Some terms that follow each other in the alphabet, as they are stored in one row: about a hundred, in two kilobytes.
@@ -58,13 +58,13 @@ final class TermPage {
 		$length  = strlen( $content );
 
 		if ( $length < 2 ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$count = unpack( 'v', $content )[1];
 
 		if ( $count < 1 || 2 + 2 * $count > $length ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$posts           = array_values( unpack( "C$count", $content, 2 ) );
@@ -74,7 +74,7 @@ final class TermPage {
 		$block_positions = array_keys( $many, self::HAS_BLOCKS, true );
 
 		if ( $at + 8 * count( $block_positions ) > $length ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		foreach ( $block_positions as $i ) {
@@ -85,13 +85,13 @@ final class TermPage {
 		$bytes = PackedEntry::BYTES * ( array_sum( $many ) - self::HAS_BLOCKS * count( $ids ) );
 
 		if ( $bytes < 0 || $at + $bytes > $length ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$terms = explode( "\n", substr( $content, $at + $bytes ), $count + 1 );
 
 		if ( count( $terms ) !== $count + 1 ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$lines = array_pop( $terms );
@@ -120,7 +120,7 @@ final class TermPage {
 		$this->forms ??= explode( "\n", $this->lines );
 
 		if ( ! isset( $this->forms[ $position ] ) ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$forms = $this->forms[ $position ] === '' ? array() : explode( ' ', $this->forms[ $position ] );

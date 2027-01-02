@@ -115,7 +115,10 @@ final class CustomFields {
 		$of_field = array();
 
 		foreach ( $rows as $row ) {
-			$of_field[ $row['meta_key'] ][] = $row;
+			// The choice is kept without the spaces around it, and that can be the name of another field.
+			if ( trim( $row['meta_key'] ) === $row['meta_key'] ) {
+				$of_field[ $row['meta_key'] ][] = $row;
+			}
 		}
 
 		$values = $this->values( array_map( fn ( array $its ) => (int) $its[0]['newest'], $of_field ) );

@@ -19,15 +19,18 @@
 	 * @param {Object}   options.start        What the page came with.
 	 * @param {Function} options.isReady      Whether there is an index to search.
 	 * @param {Function} options.fields       The names of the fields, in the order of their sliders.
+	 * @param {Function} options.labelOf      What a field is called at its slider.
 	 * @param {Function} options.showFieldsOf Shows at the sliders which fields a result owes its place to.
 	 */
-	app.preview = ( { read, ask, start, isReady, fields: fieldNames, showFieldsOf } ) => {
+	app.preview = ( { read, ask, start, isReady, fields: fieldNames, labelOf, showFieldsOf } ) => {
 		const search = find( '#fss-search' );
 		const list = find( '[data-results]' );
 		const gone = find( '[data-gone]' );
 		const heard = find( '[data-heard]' );
-		const { say, show, number, tenths, plain, mark, safeUrl } = app.text;
+		const message = find( '[data-message]' );
+		const { say, show, comma, number, tenths, plain, mark, safeUrl } = app.text;
 		const rows = new Map();
+		// For fields that have no slider
 		const labels = Object.create( null );
 
 		let shown = [];
@@ -101,14 +104,14 @@
 
 				name.dataset.in = field;
 				name.toggleAttribute( 'data-on', field === highlighted );
-				name.textContent = labels[ field ];
+				name.textContent = labelOf( field ) ?? labels[ field ];
 
 				return name;
 			} );
 			/* translators: %s: names of fields, such as "Title, Text" */
 			const [ before, after = '' ] = __( 'Found in: %s', 'ikes-fast-site-search' ).split( '%s' );
 
-			element.replaceChildren( before, ...names.flatMap( ( name, i ) => i ? [ ', ', name ] : [ name ] ), after );
+			element.replaceChildren( before, ...names.flatMap( ( name, i ) => i ? [ comma, name ] : [ name ] ), after );
 		};
 
 		/** The line under a result: as long as its score, with a part for each field that the words are in. */
@@ -265,6 +268,9 @@
 
 		const time = new Spring( 0, ( ms ) => say( find( '.fss-ms' ), ms < 9.95 ? tenths.format( Math.max( 0, ms ) ) : number.format( Math.round( ms ) ) ), { response: 0.4 } );
 
+		/* translators: %s: a word */
+		const quoted = ( word ) => sprintf( __( '“%s”', 'ikes-fast-site-search' ), word );
+
 		const messageFor = ( found, words, problem ) => {
 			if ( problem ) {
 				return problem;
@@ -275,11 +281,20 @@
 			}
 
 			if ( ! words ) {
-				return __( 'Type something that your visitors look for, or try one of these:', 'ikes-fast-site-search' );
+				return start.searches.length
+					? __( 'Type something that your visitors look for, or try one of these:', 'ikes-fast-site-search' )
+					: __( 'Type something that your visitors look for.', 'ikes-fast-site-search' );
 			}
 
 			if ( ! found ) {
-				return __( 'WordPress answers searches with “quotes” or a -minus itself, so these settings don’t change them.', 'ikes-fast-site-search' );
+				if ( /[\p{L}\p{N}]/u.test( words ) && /"|(?:^|[\s,+])-/.test( words ) ) {
+					return __( 'WordPress itself answers searches with “quotes” or a -minus, so you can’t try them here. It doesn’t find what you leave out either.', 'ikes-fast-site-search' );
+				}
+
+				// What is longer than that is no word for the index either.
+				return /(?<![\p{L}\p{N}])[\p{L}\p{N}]{1,64}(?![\p{L}\p{N}])/u.test( words )
+					? __( 'WordPress itself answers this search, so you can’t try it here.', 'ikes-fast-site-search' )
+					: __( 'There is no word in this, so WordPress itself answers it.', 'ikes-fast-site-search' );
 			}
 
 			if ( ! found.total ) {
@@ -289,9 +304,12 @@
 
 			return found.corrections
 				/* translators: 1: misspelled word, 2: other words */
-				.map( ( { typed, meant } ) => sprintf( __( '“%1$s” is nowhere on this site, so this looks for %2$s.', 'ikes-fast-site-search' ), typed, meant.map( ( word ) => `“${ word }”` ).join( ', ' ) ) )
+				.map( ( { typed, meant } ) => sprintf( __( 'Nothing is found for “%1$s”, so this looks for %2$s.', 'ikes-fast-site-search' ), typed, meant.map( quoted ).join( comma ) ) )
 				.join( ' ' );
 		};
+
+		/** Only what is about the words in the field can be seen. Its room stays, so the results below it don't jump while somebody types. */
+		const showMessage = () => ( message.style.visibility = search.value.trim() === shownFor ? '' : 'hidden' );
 
 		const writeTotal = ( total ) => {
 			/* translators: %s: number of results */
@@ -316,7 +334,8 @@
 				writeTotal( found.total );
 			}
 
-			show( find( '[data-message]' ), messageFor( found, words, problem ) );
+			show( message, messageFor( found, words, problem ) );
+			showMessage();
 			find( '[data-speed]' ).hidden = ! found;
 			find( '[data-searches]' ).hidden = Boolean( words ) || ! isReady();
 
@@ -351,7 +370,7 @@
 				writeTotal( ranked.length );
 			}
 
-			show( find( '[data-message]' ), messageFor( { ...found, total: ranked.length }, words ) );
+			show( message, messageFor( { ...found, total: ranked.length }, words ) );
 			drawResults( ranked, found );
 
 			return true;
@@ -362,10 +381,12 @@
 		let timer;
 		let isAsking = false;
 		let isOutdated = false;
+		let isRankedHere = false;
 		let version = 0;
 
 		const askSoon = ( delay = 0 ) => {
 			version++;
+			showMessage();
 			clearTimeout( timer );
 			timer = setTimeout( askNow, delay );
 		};
@@ -395,8 +416,8 @@
 				try {
 					const found = words && isReady() ? await request( words, settings, false ) : null;
 
-					// While somebody goes on, what is ranked here is newer than this.
-					if ( ( ! isOutdated && myVersion === version ) || contenders?.key !== keyOf( words, settings ) ) {
+					// While somebody moves a slider, this is better than nothing, but what is ranked here is newer.
+					if ( myVersion === version || ( words === search.value.trim() && ! isRankedHere ) ) {
 						draw( found, words );
 					}
 				} catch ( error ) {
@@ -416,15 +437,17 @@
 			const settings = read();
 			const key = keyOf( words, settings );
 
-			// If a filter changes the weights as well, only the server knows what they come to.
-			if ( ! answer || contenders?.key === key || start.has_other_weights ) {
+			// If a filter changes the weights as well, only the server knows what they come to. And when it has looked for other
+			// words, another weight may find those that were typed.
+			if ( ! answer || answer.corrections.length || contenders?.key === key || start.has_other_weights ) {
 				return;
 			}
 
 			const mine = contenders = { key: null };
 			const found = await request( words, settings, true ).catch( () => null );
 
-			if ( found && contenders === mine ) {
+			// By now it can be about other words as well, if a slider was moved since the last answer was asked for.
+			if ( found && ! found.corrections.length && contenders === mine ) {
 				learn( found );
 				contenders = { key, found };
 			}
@@ -439,6 +462,10 @@
 		const tell = () => {
 			clearTimeout( hearing );
 			hearing = setTimeout( () => {
+				if ( search.value.trim() !== shownFor ) {
+					return;
+				}
+
 				const now = shown[ 0 ]?.post.title;
 
 				if ( now && now !== first ) {
@@ -504,7 +531,8 @@
 
 			/** After a change of the settings. */
 			update: () => {
-				askSoon( drawAtOnce() ? 160 : 0 );
+				isRankedHere = drawAtOnce();
+				askSoon( isRankedHere ? 160 : 0 );
 				tell();
 			},
 

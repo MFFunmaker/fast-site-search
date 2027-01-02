@@ -2,7 +2,7 @@
 
 namespace IkesFastSiteSearch\Indexing\Infrastructure;
 
-use RuntimeException;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 
 /**
  * Some postings of one term, as they are stored: small, and still read without a loop over them.
@@ -162,18 +162,18 @@ final readonly class PostingBlock {
 		$length = strlen( $block ) - self::CHECKSUM;
 
 		if ( $length < 9 || crc32( substr( $block, 0, $length ) ) !== unpack( 'V', $block, $length )[1] ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$form = ord( $block[0] );
 
 		if ( ( $form & ~31 ) !== 0 ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		if ( $form === self::ONE ) {
 			if ( $length !== 9 ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			[ , $post_id, $code ] = unpack( 'V2', $block, 1 );
@@ -182,7 +182,7 @@ final readonly class PostingBlock {
 		}
 
 		if ( ( $form & self::STEPS ) === 0 || ( ( $form & self::HAS_LARGE ) && ( $form & self::STEPS ) === 3 ) ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		$base                 = unpack( 'V', $block )[1] & 0xFFFFFF00;
@@ -192,13 +192,13 @@ final readonly class PostingBlock {
 
 		if ( $form & self::HAS_LARGE ) {
 			if ( $at >= $length ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			$large = ord( $block[ $at ] );
 
 			if ( $large < 1 || $at + 1 + 4 * $large > $length ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			$places = unpack( "v$large", $block, $at + 1 );
@@ -208,13 +208,13 @@ final readonly class PostingBlock {
 
 		if ( $form & self::GROUPED ) {
 			if ( $at >= $length ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			$groups = ord( $block[ $at++ ] );
 
 			if ( $groups < 1 || $at + 4 * $groups > $length ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			$lengths_at = $at + 4 * $groups;
@@ -224,7 +224,7 @@ final readonly class PostingBlock {
 				$of_group = ord( $block[ $at ] ) + 1;
 
 				if ( $lengths_at + $of_group > $length ) {
-					throw new RuntimeException( 'A part of the index is damaged.' );
+					throw new DamagedIndex( 'A part of the index is damaged.' );
 				}
 
 				// Each length, and after it the frequency, field and kind of the group: that is the code in four bytes.
@@ -240,7 +240,7 @@ final readonly class PostingBlock {
 			$numbers   = unpack( ( $of_number === 1 ? 'C' : 'v' ) . $count, $block, $at + $count * $of_step );
 
 			if ( ! $codes || min( $numbers ) < 1 || max( $numbers ) > count( $codes ) ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 		} else {
 			$count   = self::many( $length - $at, $of_step + 4 );
@@ -251,7 +251,7 @@ final readonly class PostingBlock {
 
 		foreach ( $places as $i => $place ) {
 			if ( $place < 1 || $place > $count ) {
-				throw new RuntimeException( 'A part of the index is damaged.' );
+				throw new DamagedIndex( 'A part of the index is damaged.' );
 			}
 
 			$steps[ $place ] += $above[ $i ] << ( 8 * $of_step );
@@ -262,7 +262,7 @@ final readonly class PostingBlock {
 
 	private static function many( int $bytes, int $of_each ): int {
 		if ( $bytes < $of_each || $bytes % $of_each !== 0 ) {
-			throw new RuntimeException( 'A part of the index is damaged.' );
+			throw new DamagedIndex( 'A part of the index is damaged.' );
 		}
 
 		return intdiv( $bytes, $of_each );

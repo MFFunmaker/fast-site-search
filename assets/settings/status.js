@@ -4,7 +4,7 @@
 ( function ( app ) {
 	const { __, _n, sprintf } = wp.i18n;
 	const { Spring } = app.motion;
-	const { say, number, safeUrl } = app.text;
+	const { say, number, safeUrl, setWaiting } = app.text;
 	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 	const pause = ( ms ) => new Promise( ( done ) => setTimeout( done, ms ) );
@@ -22,6 +22,8 @@
 		const rebuildButton = find( '[data-rebuild]' );
 		const failures = find( '[data-failures]' );
 		const unprinted = find( '[data-unprinted]' );
+		// What is in these two lists
+		const drawn = new Map();
 		// The server tells every two seconds or so how far it is. In between, the line goes on.
 		const done = new Spring( 0, ( value ) => ( progress.value = value ), { response: 2.4, isOwn: true } );
 
@@ -69,6 +71,10 @@
 				return [ __( 'The first index is about to be built.', 'ikes-fast-site-search' ) ];
 			}
 
+			if ( now.outdated ) {
+				return [ __( 'A new index is about to be built.', 'ikes-fast-site-search' ) ];
+			}
+
 			return [
 				now.waiting
 					/* translators: %s: number of posts, pages and so on that have changed */
@@ -81,9 +87,13 @@
 
 		/** Shows some posts, each with a link and a reason, or nothing when there are none. */
 		const drawItems = ( list, summary, items ) => {
+			const key = JSON.stringify( items );
+
 			list.hidden = ! items.length;
 
-			if ( items.length ) {
+			// Somebody may be at one of the links.
+			if ( items.length && drawn.get( list ) !== key ) {
+				drawn.set( list, key );
 				find( 'summary', list ).textContent = summary;
 				find( 'ul', list ).replaceChildren( ...items.map( ( { title, url, reason } ) => {
 					const item = document.createElement( 'li' );
@@ -107,7 +117,8 @@
 			}
 
 			const isBuilding = Boolean( now.stage ) && ! now.held_up;
-			const isNew = now.searchable && ( ! status.searchable || ( status.stage && ! now.stage ) );
+			const isWaiting = now.stage || ! now.searchable || now.outdated;
+			const isNew = now.searchable && ( ! status.searchable || ( status.stage && ! now.stage ) || ( status.outdated && ! now.outdated ) );
 
 			if ( now.stage === 'reading' && since && now.read < since.read ) {
 				since = null;
@@ -115,20 +126,20 @@
 
 			const [ heard, ...seen ] = textsFor( now );
 
-			if ( now.stage || ! now.searchable ) {
+			if ( isWaiting ) {
 				seen.push( now.searchable
 					? __( 'Visitors search the previous one until then.', 'ikes-fast-site-search' )
 					: __( 'WordPress answers searches until then.', 'ikes-fast-site-search' ) );
 			}
 
 			status = now;
-			line.parentElement.dataset.state = now.stage || ! now.searchable ? 'waiting' : 'ready';
+			line.parentElement.dataset.state = isWaiting ? 'waiting' : 'ready';
 			say( line, heard );
 			say( more, seen.filter( Boolean ).join( ' ' ) );
 
 			progress.hidden = ! isBuilding;
 			progress.max = Math.max( 1, now.expected );
-			rebuildButton.disabled = isBuilding;
+			setWaiting( rebuildButton, isBuilding );
 
 			if ( now.stage === 'reading' ) {
 				now.read < done.value ? done.set( now.read ) : done.to( now.read );
@@ -149,10 +160,13 @@
 		 * that is behind a password as a whole answers nothing without them.
 		 */
 		const startCron = async () => {
-			const request = ( credentials ) => fetch( start.cron, { credentials } );
+			const request = ( credentials ) => fetch( status.cron, { credentials } );
 
 			( await request( 'omit' ) ).ok || await request( 'same-origin' );
 		};
+
+		/** What changes while the work goes on. The address of WP-Cron changes on its own. */
+		const howFar = ( { cron, ...now } ) => JSON.stringify( now );
 
 		let isFollowing = false;
 		const MIN_INTERVAL = 600;
@@ -168,7 +182,7 @@
 			isFollowing = true;
 			let retryDelay = BASE_RETRY;
 
-			while ( ! status.held_up && ( status.stage || status.waiting || ! status.searchable ) ) {
+			while ( ! status.held_up && ( status.stage || status.waiting || status.outdated || ! status.searchable ) ) {
 				while ( document.hidden ) {
 					await new Promise( ( seen ) => document.addEventListener( 'visibilitychange', seen, { once: true } ) );
 				}
@@ -177,7 +191,7 @@
 				const started = performance.now();
 
 				try {
-					const before = JSON.stringify( status );
+					const before = howFar( status );
 					const next = await ask( 'index/work', { method: 'POST' } );
 					retryDelay = BASE_RETRY;
 
@@ -193,7 +207,7 @@
 					// If nothing has changed, another process is at it, or has to be: blocks and shortcodes are only read in the
 					// background, as for a visitor. WordPress can't always start that itself. Space out the follow-up requests
 					// so hosts with strict per-second limits (such as Pressable's 2 req/s cap) do not return 429.
-					if ( before === JSON.stringify( status ) ) {
+					if ( before === howFar( status ) ) {
 						if ( elapsed < MIN_INTERVAL ) {
 							await pause( MIN_INTERVAL - elapsed );
 						}
@@ -224,14 +238,18 @@
 		};
 
 		rebuildButton.addEventListener( 'click', async () => {
-			rebuildButton.disabled = true;
+			if ( rebuildButton.getAttribute( 'aria-disabled' ) === 'true' ) {
+				return;
+			}
+
+			setWaiting( rebuildButton, true );
 
 			try {
 				draw( await ask( 'index/rebuild', { method: 'POST' } ) );
 				follow();
 			} catch ( error ) {
 				say( line, error.message );
-				rebuildButton.disabled = false;
+				setWaiting( rebuildButton, false );
 			}
 		} );
 

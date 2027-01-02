@@ -73,9 +73,7 @@ final readonly class Findings {
 	 *     the most likely first, and by field: the posts.
 	 */
 	public function corrections( Ranking $ranking, array $post_ids, Engine $engine ): array {
-		// A word that a post can do without, such as "with", is not one that somebody has misspelled.
-		$needed  = array_column( array_slice( $ranking->clauses, 0, $ranking->needed ), 'word' );
-		$guesses = array_intersect_key( $ranking->corrections(), array_flip( $needed ) );
+		$guesses = $ranking->corrections();
 		$posts   = array_fill_keys( $post_ids, true );
 		$found   = array();
 

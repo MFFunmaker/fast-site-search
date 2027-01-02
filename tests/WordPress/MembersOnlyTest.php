@@ -363,6 +363,31 @@ it( 'follows soon also when WordPress loses the event for that', function () {
 	);
 } );
 
+it( 'compares all posts also when the rule changed while the clock of the server was ahead', function () {
+	$id = a_post( 'Handbook', 'The door code is zanzibar.' );
+
+	while_members_only(
+		array( $id ),
+		function () {
+			do_action( 'activated_plugin', 'members/members.php', false );
+			// The clock is right again.
+			$change = get_option( Worker::UNCOMPARED_OPTION );
+			$ahead  = time() + 30 * DAY_IN_SECONDS;
+			update_option( Worker::UNCOMPARED_OPTION, str_replace( (string) (int) $change, (string) $ahead, $change ) );
+			wp_clear_scheduled_hook( 'ikes_fast_site_search_compare', array( 0 ) );
+			wp_schedule_single_event( $ahead, 'ikes_fast_site_search_compare', array( 0 ) );
+			new_request();
+			open_a_page();
+
+			// The one that is a month away would look like it in a month.
+			expect( wp_next_scheduled( 'ikes_fast_site_search_compare', array( 0 ) ) )->toBeLessThan( time() + 10 )
+				->and( array_column( _get_cron_array(), 'ikes_fast_site_search_compare' ) )->toHaveCount( 1 );
+			compare_in_background();
+			expect( found( 'zanzibar' ) )->toBe( array() );
+		}
+	);
+} );
+
 it( 'compares all posts once more when a rule changes meanwhile', function () {
 	a_post( 'Handbook', 'The door code is zanzibar.' );
 	do_action( 'activated_plugin', 'members/members.php', false );
@@ -615,7 +640,7 @@ it( 'gives nothing away either when there are too many such posts for one statem
 	while_members_only( array( $handbook ), fn () => hourly_check() );
 	$table = $wpdb->get_var( "SHOW TABLES LIKE '{$wpdb->prefix}ikes\\_fast\\_site\\_search\\_%\\_posts'" );
 	$rows  = array_map( fn ( int $id ) => "( $id, 1, '2020-01-01', '', '', 1 )", range( 1_000_000_001, 1_000_025_000 ) );
-	$wpdb->query( "INSERT INTO $table ( post_id, kind_id, modified, fingerprint, entry, members_only ) VALUES " . implode( ',', $rows ) );
+	$wpdb->query( "INSERT INTO $table ( post_id, kind_id, modified, fingerprint, entry, hidden ) VALUES " . implode( ',', $rows ) );
 
 	try {
 		with_filter(
@@ -783,7 +808,7 @@ it( 'treats post_password_required hooks as active membership protection, ignore
 			'wp_doing_ajax',
 			'__return_true',
 			function () {
-				expect( WordPressFallback::is_for_editors() )->toBeTrue()
+				expect( WordPressFallback::is_for_editors( new WP_Query() ) )->toBeTrue()
 					->and( WordPressFallback::can_read_members_only() )->toBeFalse()
 					->and( found( '"passphrase zanzibar"' ) )->toBe( array() );
 			}
@@ -796,5 +821,28 @@ it( 'treats post_password_required hooks as active membership protection, ignore
 		} else {
 			$_SERVER['HTTP_REFERER'] = $before_referer;
 		}
+	}
+} );
+
+it( 'shows WordPress only the title of a post of which nobody has asked who may read it', function () {
+	a_post( 'Cookbook', 'Pepper from the island.' );
+	register_post_type( 'recipe', array( 'public' => true ) );
+
+	try {
+		$id = a_post( 'Handbook', 'The door code is zanzibar.', array( 'post_type' => 'recipe' ) );
+
+		expect( found( 'zanzibar', array( 'post_type' => 'recipe' ) ) )->toBe( array( $id ) );
+
+		while_members_only(
+			array(),
+			function () use ( $id ) {
+				expect( found( 'zanzibar', array( 'post_type' => 'recipe' ) ) )->toBe( array() )
+					->and( found( 'zanzibar', array( 'post_type' => array( 'post', 'recipe' ) ) ) )->toBe( array() )
+					->and( found( 'handbook', array( 'post_type' => 'recipe' ) ) )->toBe( array( $id ) )
+					->and( found( '"pepper from"', array( 'post_type' => array( 'post', 'recipe' ) ) ) )->toHaveCount( 1 );
+			}
+		);
+	} finally {
+		unregister_post_type( 'recipe' );
 	}
 } );

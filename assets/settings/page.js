@@ -6,7 +6,7 @@
 ( function ( app ) {
 	const { __, sprintf } = wp.i18n;
 	const { reveal } = app.motion;
-	const { say } = app.text;
+	const { say, comma, setWaiting } = app.text;
 	const page = document.getElementById( 'ikes-fast-site-search' );
 	const { start } = app;
 
@@ -148,13 +148,20 @@
 	const sorted = ( items ) => [ ...items ].sort();
 	const normalized = ( settings ) => ( {
 		...settings,
+		weights: sorted( Object.entries( settings.weights ) ),
 		left_out_types: sorted( settings.left_out_types ),
 		meta_keys: sorted( settings.meta_keys ),
 		rules: sorted( settings.rules ),
 	} );
-	const isChanged = () => ! isSame( normalized( read() ), normalized( saved ) );
-	const hasOtherRules = ( settings ) => ! isSame( sorted( settings.rules ), sorted( saved.rules ) );
-	const needsIndex = ( settings ) => ! isSame( sorted( settings.left_out_types ), sorted( saved.left_out_types ) ) || ! isSame( sorted( settings.meta_keys ), sorted( saved.meta_keys ) );
+	/** The names of those settings that are not as they are saved. */
+	const changedIn = ( settings ) => {
+		const [ now, before ] = [ settings, saved ].map( normalized );
+
+		return Object.keys( now ).filter( ( name ) => ! isSame( now[ name ], before[ name ] ) );
+	};
+	const isChanged = () => changedIn( read() ).length > 0;
+	const needsIndex = ( settings ) => changedIn( settings ).some( ( name ) => [ 'left_out_types', 'meta_keys' ].includes( name ) );
+	const movedIn = ( { weights } ) => Object.entries( weights ).filter( ( [ name, weight ] ) => weight !== saved.weights[ name ] );
 
 	/** What is different, in a few words each. */
 	const changesIn = ( now ) => {
@@ -175,18 +182,25 @@
 				? sprintf( __( '%s are found', 'ikes-fast-site-search' ), typeLabel( input ) )
 				/* translators: %s: a kind of content, such as "Products" */
 				: sprintf( __( '%s are left out', 'ikes-fast-site-search' ), typeLabel( input ) ) ),
-			...( hasOtherRules( now ) ? [ __( 'What is left out changed', 'ikes-fast-site-search' ) ] : [] ),
-		].join( ', ' );
+			...( changedIn( now ).includes( 'rules' ) ? [ __( 'What is left out changed', 'ikes-fast-site-search' ) ] : [] ),
+		].join( comma );
 	};
 
 	const setMode = ( to, text = '', more = '' ) => {
 		mode = to;
 		bar.dataset.mode = to ?? bar.dataset.mode ?? '';
 		bar.inert = ! to;
-		saveButton.disabled = to === 'saving';
+		// Once a button is hidden, not every browser can tell any more.
+		const focused = document.activeElement;
+		[ discardButton, saveButton ].forEach( ( button ) => setWaiting( button, to === 'saving' ) );
 		undoButton.hidden = at === 0 || to === 'saving' || to === 'saved';
 		discardButton.hidden = saveButton.hidden = to === 'discarded';
 		discardButton.hidden ||= to === 'saved';
+
+		// A button that goes away takes the keyboard with it.
+		if ( [ undoButton, discardButton ].some( ( button ) => button.hidden && button === focused ) ) {
+			saveButton.focus( { preventScroll: true } );
+		}
 
 		if ( to ) {
 			say( find( '[data-bar-text]' ), text );
@@ -244,6 +258,66 @@
 		}
 	};
 
+	// Kinds of content that somebody else has left out, and that are newer than the checkboxes here.
+	let unknownTypes = [];
+
+	/** Only what was changed here, because somebody else may have changed the rest since this page was opened. */
+	const changesOf = ( settings ) => {
+		const changes = Object.fromEntries( changedIn( settings ).map( ( name ) => [ name, settings[ name ] ] ) );
+
+		if ( changes.weights ) {
+			changes.weights = Object.fromEntries( movedIn( settings ) );
+		}
+
+		if ( changes.left_out_types ) {
+			changes.left_out_types = [ ...changes.left_out_types, ...unknownTypes ];
+		}
+
+		return changes;
+	};
+
+	/**
+	 * After this, the page knows what is saved and shows what others have changed, but for what was changed here since.
+	 *
+	 * @param {Object} settings What was on this page when it was saved.
+	 * @param {Object} answer   What is saved now, and what the fields are called.
+	 */
+	const catchUp = async ( settings, { labels: names, ...theirs } ) => {
+		saved = settings;
+		// What has no slider or checkbox here gets one the next time that the page is opened.
+		theirs.weights = Object.fromEntries( Object.entries( theirs.weights ).filter( ( [ name ] ) => Object.hasOwn( settings.weights, name ) || theirs.meta_keys.some( ( key ) => name === `meta:${ key }` ) ) );
+		const isKnown = ( type ) => typeInputs().some( ( input ) => input.value === type );
+		unknownTypes = theirs.left_out_types.filter( ( type ) => ! isKnown( type ) );
+		theirs.left_out_types = theirs.left_out_types.filter( isKnown );
+
+		if ( ! changedIn( theirs ).length ) {
+			return;
+		}
+
+		await rules.learn( theirs.rules );
+
+		const now = read();
+		const newer = changedIn( now );
+		const moved = movedIn( now );
+		// Who moves a field wants it, also when somebody else has just removed it.
+		const wanted = now.meta_keys.filter( ( key ) => ! theirs.meta_keys.includes( key ) && moved.some( ( [ name ] ) => name === `meta:${ key }` ) );
+
+		if ( wanted.length && ! newer.includes( 'meta_keys' ) ) {
+			newer.push( 'meta_keys' );
+			now.meta_keys = [ ...theirs.meta_keys, ...wanted ];
+		}
+
+		const only = ( its ) => Object.fromEntries( newer.map( ( name ) => [ name, its[ name ] ] ) );
+
+		Object.assign( labels, names );
+		write( { ...theirs, ...only( now ), weights: { ...theirs.weights, ...Object.fromEntries( moved ) } } );
+		saved = { ...read(), ...only( theirs ) };
+		// Undo would take away what they have done.
+		past.splice( 0, Infinity, saved, ...( isChanged() ? [ read() ] : [] ) );
+		at = past.length - 1;
+		recorded = 0;
+	};
+
 	const save = async () => {
 		if ( mode === 'saving' ) {
 			return;
@@ -267,14 +341,15 @@
 		}
 
 		const settings = read();
+		// Everything else counts at once.
+		const isAboutIndex = needsIndex( settings );
 
 		setMode( 'saving', __( 'Saving…', 'ikes-fast-site-search' ), changesIn( settings ) );
 
 		try {
-			// Somebody else may have left more out since this page was opened. That stays as long as nobody changes the rules here.
-			const now = await ask( 'settings', { method: 'POST', data: { ...settings, rules: hasOtherRules( settings ) ? settings.rules : undefined } } );
+			const { saved: theirs, ...now } = await ask( 'settings', { method: 'POST', data: changesOf( settings ) } );
 
-			saved = settings;
+			await catchUp( settings, theirs );
 			status.draw( now );
 			preview.startOver();
 			status.follow();
@@ -286,8 +361,13 @@
 				return;
 			}
 
-			setMode( 'saved', __( 'Saved. Visitors get these results from now on.', 'ikes-fast-site-search' ) );
-			letStay( 1400, 'saved' );
+			if ( ! now.searchable || ( now.outdated && isAboutIndex ) ) {
+				setMode( 'saved', __( 'Saved. Visitors get these results as soon as the new index is ready.', 'ikes-fast-site-search' ) );
+				letStay( 3000, 'saved' );
+			} else {
+				setMode( 'saved', __( 'Saved. Visitors get these results from now on.', 'ikes-fast-site-search' ) );
+				letStay( 1400, 'saved' );
+			}
 		} catch ( error ) {
 			mode = null;
 			drawBar();
@@ -307,7 +387,12 @@
 	};
 
 	const discard = () => {
+		if ( mode === 'saving' ) {
+			return;
+		}
+
 		gesture++;
+		words.forget();
 		write( saved );
 		record();
 		leaveBar();
@@ -358,8 +443,15 @@
 		}
 	} );
 
+	/** The index has a field until there is a new one, so without one that was removed, the preview has to hear that it counts nothing. */
+	const readToTry = () => {
+		const settings = read();
+
+		return { ...settings, weights: { ...Object.fromEntries( Object.keys( labels ).map( ( name ) => [ name, 0 ] ) ), ...settings.weights } };
+	};
+
 	status.draw( status.now() );
-	preview = app.preview( { read, ask, start, isReady: () => status.now().searchable, fields: fields.names, showFieldsOf: fields.showOnly } );
+	preview = app.preview( { read: readToTry, ask, start, isReady: () => status.now().searchable, fields: fields.names, labelOf: ( name ) => labels[ name ], showFieldsOf: fields.showOnly } );
 	setMode( null );
 	status.follow();
 

@@ -81,10 +81,10 @@ final class SiteEngine {
 	 * @return list<string>
 	 */
 	private function stopwords( Analysis $analysis ): array {
-		static $cached    = array();
-		static $extractor = null;
+		static $cached = array();
 
-		$extractor ??= new class() extends WP_Query {
+		// A new one each time: it remembers what it has found, and another site of a network has other words.
+		$extractor = new class() extends WP_Query {
 
 			/**
 			 * @return array<mixed>

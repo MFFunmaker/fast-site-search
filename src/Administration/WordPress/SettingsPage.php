@@ -79,13 +79,12 @@ final readonly class SettingsPage {
 	}
 
 	private function show(): void {
-		$site     = ( $this->settings )();
-		$settings = $site->all();
+		$settings = ( $this->settings )()->all();
 		$tabs     = self::tabs();
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- It only says what to show.
 		$asked   = sanitize_key( wp_unslash( $_GET['tab'] ?? '' ) );
 		$tab     = isset( $tabs[ $asked ] ) ? $asked : array_key_first( $tabs );
-		$encoded = wp_json_encode( $settings + array( 'cron' => $site->cron_url() ), JSON_HEX_TAG | JSON_HEX_AMP );
+		$encoded = wp_json_encode( $settings, JSON_HEX_TAG | JSON_HEX_AMP );
 
 		wp_add_inline_script( self::SLUG . '-page', 'window.ikesFastSiteSearch.start = ' . ( is_string( $encoded ) ? $encoded : 'null' ) . ';', 'before' );
 

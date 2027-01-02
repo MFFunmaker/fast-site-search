@@ -9,6 +9,18 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 final readonly class WpdbIndex implements Index {
 
+	/** So many bytes of what the index has of posts are read at once, however small they are packed. */
+	private const int MOST_BYTES = 200_000;
+
+	/**
+	 * With more changes than this, one for each term of each post, the other posts wait for the next transaction. Posts that come in
+	 * with new texts seldom have as many together, see IndexChanges.
+	 */
+	private const int MOST_TERMS = 20_000;
+
+	/** So many terms are written at once. Each needs about a kilobyte of memory, and a single post can have very many. */
+	private const int WRITTEN = 5000;
+
 	public function __construct(
 		private Database $db,
 		private Tables $tables,
@@ -17,21 +29,66 @@ final readonly class WpdbIndex implements Index {
 	) {}
 
 	public function apply( array $changes, array $entries ): void {
-		if ( ! $changes ) {
-			return;
+		$entries = array_column( $entries, null, 'post_id' );
+
+		foreach ( $this->portions( $changes ) as $portion ) {
+			while ( $portion ) {
+				$done = 0;
+				( $this->transaction )(
+					function () use ( $portion, $entries, &$done ): void {
+						$done = $this->replace( array_keys( $portion ), array_intersect_key( $entries, $portion ) );
+					}
+				);
+
+				// Not in the transaction. Newer versions of MariaDB end one that comes upon a row which another request has changed since
+				// it began, and somebody may have saved one of these posts again. If this process ends before it gets here, the posts are
+				// read once more, and the index has them already.
+				foreach ( array_chunk( array_slice( $portion, 0, $done, true ), 200, true ) as $chunk ) {
+					$this->db->run(
+						'DELETE FROM %i WHERE ' . implode( ' OR ', array_fill( 0, count( $chunk ), '(post_id = %d AND revision = %d)' ) ),
+						array( $this->tables->changes, ...array_merge( ...array_map( null, array_keys( $chunk ), $chunk ) ) )
+					);
+				}
+
+				$portion = array_slice( $portion, $done, null, true );
+			}
+		}
+	}
+
+	/**
+	 * What the index has of some posts may be too much for the memory, for example when many long ones are deleted at once.
+	 *
+	 * @param array<int, int> $changes
+	 *
+	 * @return list<non-empty-array<int, int>>
+	 */
+	private function portions( array $changes ): array {
+		if ( count( $changes ) < 2 ) {
+			return $changes ? array( $changes ) : array();
 		}
 
-		( $this->transaction )( fn () => $this->replace( array_keys( $changes ), array_column( $entries, null, 'post_id' ) ) );
+		$sizes    = array_column(
+			$this->db->rows( 'SELECT post_id, LENGTH( entry ) AS size FROM %i WHERE post_id IN (' . Database::marks( $changes, '%d' ) . ')', array( $this->tables->posts, ...array_keys( $changes ) ) ),
+			'size',
+			'post_id'
+		);
+		$portions = array( array() );
+		$size     = 0;
 
-		// Not in the transaction. Newer versions of MariaDB end one that comes upon a row which another request has changed since
-		// it began, and somebody may have saved one of these posts again. If this process ends before it gets here, the posts are
-		// read once more, and the index has them already.
-		foreach ( array_chunk( $changes, 200, true ) as $chunk ) {
-			$this->db->run(
-				'DELETE FROM %i WHERE ' . implode( ' OR ', array_fill( 0, count( $chunk ), '(post_id = %d AND revision = %d)' ) ),
-				array( $this->tables->changes, ...array_merge( ...array_map( null, array_keys( $chunk ), $chunk ) ) )
-			);
+		foreach ( $changes as $post_id => $revision ) {
+			$bytes = (int) ( $sizes[ $post_id ] ?? 0 );
+
+			if ( $size > 0 && $size + $bytes > self::MOST_BYTES ) {
+				$portions[] = array();
+				$size       = 0;
+			}
+
+			$portions[ array_key_last( $portions ) ][ $post_id ] = $revision;
+
+			$size += $bytes;
 		}
+
+		return $portions;
 	}
 
 	public function posts(): int {
@@ -41,8 +98,10 @@ final readonly class WpdbIndex implements Index {
 	/**
 	 * @param non-empty-list<int> $post_ids
 	 * @param array<int, Entry>   $entries  By post.
+	 *
+	 * @return positive-int How many of the posts are done, beginning with the first one.
 	 */
-	private function replace( array $post_ids, array $entries ): void {
+	private function replace( array $post_ids, array $entries ): int {
 		$catalog       = new Catalog( $this->db, $this->tables );
 		$words         = new WordLists( $this->db, $this->tables->words );
 		$common        = null;
@@ -52,6 +111,8 @@ final readonly class WpdbIndex implements Index {
 		$postings      = array();
 		$counts        = array();
 		$modified_only = array();
+		$done          = 0;
+		$size          = 0;
 
 		foreach ( $post_ids as $post_id ) {
 			$before = $stored[ $post_id ] ?? null;
@@ -62,54 +123,76 @@ final readonly class WpdbIndex implements Index {
 					$modified_only[ $post_id ] = $after->modified;
 				}
 
+				++$done;
 				continue;
 			}
 
 			if ( ! $before && ! $after ) {
+				++$done;
 				continue;
 			}
 
 			$common ??= $words->common() ?? CommonWords::of( array() );
-			$old      = array();
-			$entry    = null;
+
+			[ $lengths, $old ] = $before ? PackedEntry::unpack( $before['entry'], (int) $before['kind_id'], $common ) : array( array(), array() );
+
+			$entry = $after ? PackedEntry::of( $after, $catalog ) : null;
+			$lost  = array_diff_key( $old, $entry->codes ?? array() );
+			$new   = array_diff_key( $entry->postings ?? array(), $old );
+
+			if ( $size > 0 && $size + count( $lost ) + count( $new ) > self::MOST_TERMS ) {
+				break;
+			}
+
+			++$done;
 
 			if ( $before ) {
-				[ $lengths, $old ] = PackedEntry::unpack( $before['entry'], (int) $before['kind_id'], $common );
 				$catalog->count( (int) $before['kind_id'], $lengths, -1 );
 			}
 
-			if ( $after ) {
-				$entry  = PackedEntry::of( $after, $catalog );
+			if ( $entry ) {
 				$rows[] = $entry->row( $common );
 				$catalog->count( $entry->kind, $entry->lengths, 1 );
 			} else {
 				$gone[] = $post_id;
 			}
 
-			// Most words of a post stay as they are. Nothing is read or written for them.
-			foreach ( $old as $term => $codes ) {
-				if ( ! isset( $entry->codes[ $term ] ) ) {
-					$postings[ $term ][ $post_id ] = '';
-					$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) - 1;
-				} elseif ( $entry->codes[ $term ] !== $codes ) {
-					$postings[ $term ][ $post_id ] = $entry->postings[ $term ];
-				}
+			foreach ( $lost as $term => $codes ) {
+				$postings[ $term ][ $post_id ] = '';
+				$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) - 1;
 			}
 
-			foreach ( array_diff_key( $entry->postings ?? array(), $old ) as $term => $of_post ) {
+			foreach ( $new as $term => $of_post ) {
 				$postings[ $term ][ $post_id ] = $of_post;
 				$counts[ $term ]               = ( $counts[ $term ] ?? 0 ) + 1;
+			}
+
+			$size += count( $lost ) + count( $new );
+
+			// Most words of a post stay as they are. Nothing is read or written for them.
+			foreach ( array_diff_key( $old, $lost ) as $term => $codes ) {
+				if ( $entry->codes[ $term ] !== $codes ) {
+					$postings[ $term ][ $post_id ] = $entry->postings[ $term ];
+					++$size;
+				}
 			}
 		}
 
 		$this->update_modified_dates( $modified_only );
 
 		if ( ! $postings && ! $rows && ! $gone ) {
-			return;
+			return $done;
 		}
 
-		if ( $postings ) {
-			$this->write( $postings, $counts, $catalog, $words );
+		unset( $stored, $before, $old, $entry, $lost, $new );
+
+		if ( count( $postings ) > self::WRITTEN ) {
+			// Those that are next to each other in the alphabet are stored together.
+			ksort( $postings, SORT_STRING );
+		}
+
+		foreach ( array_chunk( $postings, self::WRITTEN, true ) as $some ) {
+			$this->write( $some, $counts, $catalog, $words );
 		}
 
 		PackedEntry::save( $rows, $this->db, $this->tables->posts );
@@ -119,6 +202,8 @@ final readonly class WpdbIndex implements Index {
 		}
 
 		$catalog->save();
+
+		return $done;
 	}
 
 	/**

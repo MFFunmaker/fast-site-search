@@ -20,7 +20,7 @@ final class KindCondition {
 	/**
 	 * @param array<mixed>      $tree       Of these: array( 'and', list of trees ), array( 'or', list of trees ), array( 'not', tree ),
 	 *     array( 'is', column, list of texts ) or array( 'known', bool|null ).
-	 * @param list<string>      $others
+	 * @param array<int, string> $others    By where each begins.
 	 * @param list<string>|null $kinds_sql  Top-level SQL parts that depend only on post_type and post_status; null until computed lazily.
 	 * @param string            $source_sql Original SQL string for lazy kinds_sql() extraction.
 	 * @param string            $posts      The posts table name for lazy kinds_sql() extraction.
@@ -75,7 +75,8 @@ final class KindCondition {
 	/**
 	 * @param list<array{string, int}> $found Each token and where it is.
 	 *
-	 * @return array{list<string>, list<string>} Unknown conditions, and understood post_type/post_status conditions.
+	 * @return array{array<int, string>, list<string>} Unknown conditions by where each begins, and understood post_type/post_status
+	 *     conditions.
 	 */
 	private static function split_parts( string $sql, array $found, string $posts ): array {
 		$tokens    = array_column( $found, 0 );
@@ -96,7 +97,7 @@ final class KindCondition {
 			$part = str_starts_with( $tokens[ $at - 1 ], '--' ) || str_starts_with( $tokens[ $at - 1 ], '#' ) ? "$part\n" : $part;
 
 			if ( ! self::is_understood( $node ) ) {
-				$others[] = $part;
+				$others[ $found[ $start ][1] ] = $part;
 			} elseif ( self::is_kind_only( $node ) ) {
 				$kinds_sql[] = $part;
 			}
@@ -123,7 +124,7 @@ final class KindCondition {
 	}
 
 	/**
-	 * @return list<string> What it asks beside that: conditions that all have to be met.
+	 * @return array<int, string> What it asks beside that: conditions that all have to be met, by where each begins.
 	 */
 	public function others(): array {
 		return $this->others;

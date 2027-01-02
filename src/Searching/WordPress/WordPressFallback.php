@@ -6,6 +6,7 @@ use Closure;
 use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use Throwable;
+use WP_Post_Type;
 use WP_Query;
 
 /**
@@ -51,15 +52,25 @@ final readonly class WordPressFallback {
 
 		if ( $search && ! self::can_read_members_only() ) {
 			try {
-				if ( $site !== null ) {
-					$ids = implode( ',', $site->members_only() );
+				$has_protection = $this->has_membership_protection !== null && ( $this->has_membership_protection )();
 
-					if ( $ids !== '' ) {
-						$limited = $search->on_titles( $clauses, "$posts.ID IN ($ids)" );
+				if ( $site !== null ) {
+					$ids   = implode( ',', $site->members_only() );
+					$which = $ids === '' ? array() : array( "$posts.ID IN ($ids)" );
+
+					// Nobody has asked the membership plugin about posts of the types that are not in the index. Media are never there, and
+					// who writes for the site looks for their own by what they have written about them.
+					if ( $has_protection ) {
+						$known   = array_map( esc_sql( ... ), array( ...$site->indexed_types(), ...self::is_for_editors( $query ) ? array( 'attachment' ) : array() ) );
+						$which[] = "$posts.post_type NOT IN ('" . implode( "','", $known ) . "')";
+					}
+
+					if ( $which ) {
+						$limited = $search->on_titles( $clauses, '( ' . implode( ' OR ', $which ) . ' )' );
 						// If these are too many for one statement, WordPress only gets to see the titles of all posts.
 						$clauses = ( $this->database )()->accepts( implode( $limited ) ) ? $limited : $search->on_titles( $clauses, '1 = 1' );
 					}
-				} elseif ( $this->has_membership_protection !== null && ( $this->has_membership_protection )() ) {
+				} elseif ( $has_protection ) {
 					// Fail closed when membership protection is active but no searchable index exists yet.
 					$clauses = $search->on_titles( $clauses, '1 = 1' );
 				}
@@ -75,7 +86,7 @@ final readonly class WordPressFallback {
 			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " ) AND $posts.post_password = ''";
 		}
 
-		$left_out = self::is_for_editors() || self::is_for_known_app( $search ) ? '' : $this->left_out( $query, $site, $search );
+		$left_out = self::is_for_editors( $query ) || self::is_for_known_app( $query, $search ) ? '' : $this->left_out( $query, $site, $search );
 
 		if ( $left_out !== '' ) {
 			$clauses['where'] = ' AND ( 1 = 1 ' . ( $clauses['where'] ?? '' ) . " )$left_out";
@@ -98,14 +109,25 @@ final readonly class WordPressFallback {
 			$conditions = $types ? " AND $posts.post_type NOT IN ('" . implode( "','", array_map( esc_sql( ... ), $types ) ) . "')" : '';
 		}
 
-		try {
-			$kept_out    = $search?->is_for_wordpress ? null : $site?->kept_out();
-			$conditions .= $kept_out === null ? '' : " AND $posts.ID NOT IN ( $kept_out )";
-			$by_owner    = ( $this->left_out )()->condition();
-			// It is only long for a category with thousands of others below it. Some hosts would throw the whole search away.
-			$conditions .= ( $this->database )()->accepts( $by_owner ) ? $by_owner : '';
-		} catch ( Throwable $error ) {
-			wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+		$by_plugins = function () use ( $site, $search, $posts ): string {
+			$kept_out = $search?->is_for_wordpress ? null : $site?->kept_out();
+
+			return $kept_out === null ? '' : " AND $posts.ID NOT IN ( $kept_out )";
+		};
+		$by_owner   = function (): string {
+			$condition = ( $this->left_out )()->condition();
+
+			// It is only long for very many rules. Some hosts would throw the whole search away.
+			return ( $this->database )()->accepts( $condition ) ? $condition : '';
+		};
+
+		// A part of the index may be gone. What the owner has chosen is not in there, and still counts.
+		foreach ( array( $by_plugins, $by_owner ) as $condition ) {
+			try {
+				$conditions .= $condition();
+			} catch ( Throwable $error ) {
+				wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+			}
 		}
 
 		return $conditions;
@@ -132,34 +154,44 @@ final readonly class WordPressFallback {
 	 * page of the site, for example for results while somebody types, though WordPress counts Ajax requests as the admin too.
 	 * There who works on the site finds what visitors find.
 	 */
-	public static function is_for_editors(): bool {
-		if ( wp_doing_ajax() || wp_is_serving_rest_request() ) {
-			if ( ! is_user_logged_in() || ! current_user_can( 'edit_posts' ) ) {
-				return false;
-			}
+	public static function is_for_editors( WP_Query $query ): bool {
+		// Anybody can call an address of the admin, and other plugins may search there before WordPress asks who it is, or in
+		// admin-post.php, where it never does.
+		if ( ! self::can_edit_these( $query ) ) {
+			return false;
+		}
 
+		if ( wp_doing_ajax() || wp_is_serving_rest_request() ) {
 			$referer = (string) wp_get_raw_referer();
 			$admin   = rtrim( admin_url(), '/' );
 
-			if ( $referer === '' || $referer === $admin || str_starts_with( $referer, "$admin/" ) ) {
-				return true;
-			}
-
 			// When Referrer-Policy strips paths, the block editor still sends context=edit on REST requests.
-			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only check; capability already verified above.
-			return wp_is_serving_rest_request() && sanitize_key( wp_unslash( $_GET['context'] ?? '' ) ) === 'edit';
+			return $referer === '' || $referer === $admin || str_starts_with( $referer, "$admin/" )
+				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only check of who it is for.
+				|| ( wp_is_serving_rest_request() && sanitize_key( wp_unslash( $_GET['context'] ?? '' ) ) === 'edit' );
 		}
 
-		// Anybody can call an address of the admin, and other plugins may search there before WordPress asks who it is, or in
-		// admin-post.php, where it never does.
-		return is_admin() && current_user_can( 'edit_posts' );
+		return is_admin();
+	}
+
+	/**
+	 * Some only work on pages, products or another type of their own, and may not edit posts.
+	 */
+	private static function can_edit_these( WP_Query $query ): bool {
+		if ( ! is_user_logged_in() || current_user_can( 'edit_posts' ) ) {
+			return is_user_logged_in();
+		}
+
+		$types = array_filter( array_map( get_post_type_object( ... ), (array) $query->get( 'post_type' ) ) );
+
+		return (bool) array_filter( $types, fn ( WP_Post_Type $type ) => current_user_can( $type->cap->edit_posts ) );
 	}
 
 	/**
 	 * An app can also name a page of its own. Then a plugin may know its addresses and have WordPress answer.
 	 */
-	private static function is_for_known_app( ?WordPressSearch $search ): bool {
-		return $search?->is_for_wordpress && ( wp_doing_ajax() || wp_is_serving_rest_request() ) && current_user_can( 'edit_posts' );
+	private static function is_for_known_app( WP_Query $query, ?WordPressSearch $search ): bool {
+		return $search?->is_for_wordpress && ( wp_doing_ajax() || wp_is_serving_rest_request() ) && self::can_edit_these( $query );
 	}
 
 	/**

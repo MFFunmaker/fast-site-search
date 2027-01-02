@@ -265,6 +265,7 @@ it( 'shows WPGraphQL only the title of a post for members when it works out a pa
 	with_filter( 'ikes_fast_site_search_members_only', fn () => array( $hidden ), fn () => hourly_check() );
 
 	$shown = function ( int $id ): array {
+		new_request();
 		$cursor = new PostObjectCursor( array( 'search_terms_count' => 2, 'graphql_after_cursor' => $id ), 'after' );
 		$post   = apply_filters( 'graphql_pre_post_cursor_node', null, $id, $cursor );
 
@@ -273,6 +274,18 @@ it( 'shows WPGraphQL only the title of a post for members when it works out a pa
 
 	expect( $shown( $hidden ) )->toBe( array( 'Handbook', '', '' ) )
 		->and( $shown( $open ) )->toBe( array( 'Advert', 'A thousand.', '' ) );
+
+	// The index doesn't have this kind, so nobody has asked yet who may read it.
+	register_post_type( 'recipe', array( 'public' => true ) );
+
+	try {
+		$recipe = a_post( 'Cookbook', 'Ninety thousand.', array( 'post_type' => 'recipe' ) );
+		end_request();
+		expect( $shown( $recipe ) )->toBe( array( 'Cookbook', 'Ninety thousand.', '' ) );
+		with_filter( 'ikes_fast_site_search_members_only', fn () => array( $recipe ), fn () => expect( $shown( $recipe ) )->toBe( array( 'Cookbook', '', '' ) ) );
+	} finally {
+		unregister_post_type( 'recipe' );
+	}
 } );
 
 it( 'says the same about the place of a post for members, whatever is in its text', function ( string $content ) {

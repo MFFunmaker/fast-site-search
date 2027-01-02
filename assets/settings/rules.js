@@ -6,7 +6,7 @@
 ( function ( app ) {
 	const { __, _n, sprintf } = wp.i18n;
 	const { open, close, toggle, isLeaving } = app.motion;
-	const { say, number, safeUrl } = app.text;
+	const { say, comma, number, safeUrl } = app.text;
 	const page = document.getElementById( 'ikes-fast-site-search' );
 	const find = ( selector, within = page ) => within.querySelector( selector );
 
@@ -19,15 +19,18 @@
 	app.rules = ( { ask, start, changed } ) => {
 		const list = find( '[data-rules]' );
 		const single = find( '[data-single]', list );
-		// What the server has said about rules
+		// What the server has said about rules, and what it is asked just now
 		const known = new Map( start.rules.map( ( rule ) => [ rule.rule, rule ] ) );
+		const asked = new Map();
 		const allLines = () => [ ...list.querySelectorAll( '[data-rule]' ) ];
 		const lines = () => allLines().filter( ( line ) => ! isLeaving( line ) );
 		const read = () => lines().map( ( line ) => line.dataset.rule );
 
 		const learn = async ( rule ) => {
 			if ( ! known.has( rule ) ) {
-				known.set( rule, await ask( `left-out?rule=${ encodeURIComponent( rule ) }` ) );
+				// Once, however often somebody comes back to it. Of two answers the older one could be the last.
+				asked.has( rule ) || asked.set( rule, ask( `left-out?rule=${ encodeURIComponent( rule ) }` ).finally( () => asked.delete( rule ) ) );
+				known.set( rule, await asked.get( rule ) );
 			}
 
 			return known.get( rule );
@@ -37,11 +40,12 @@
 
 		const makeLine = ( rule ) => {
 			const line = find( '[data-rule-template]' ).content.firstElementChild.cloneNode( true );
-			const { label, posts } = known.get( rule );
+			/* translators: %s: a rule in the database, such as "term:12" */
+			const { label, posts } = known.get( rule ) ?? { label: sprintf( __( 'Somebody else has added this (%s). Reload the page to see its name.', 'ikes-fast-site-search' ), rule ) };
 
 			line.dataset.rule = rule;
 			find( '.fss-label', line ).textContent = label;
-			find( '.fss-count', line ).textContent = number.format( posts );
+			find( '.fss-count', line ).textContent = posts === undefined ? '' : number.format( posts );
 			/* translators: %s: a rule, such as "Everything in Reports" */
 			find( '[data-remove-rule]', line ).setAttribute( 'aria-label', sprintf( __( 'Don’t leave out any more: %s', 'ikes-fast-site-search' ), label ) );
 
@@ -61,6 +65,7 @@
 
 				isNew && open( line );
 			} );
+			describe();
 		};
 
 		list.addEventListener( 'click', ( event ) => {
@@ -86,28 +91,39 @@
 			button.disabled = true;
 
 			try {
-				const items = await ask( 'left-out/single' );
+				const { items, total } = await ask( 'left-out/single' );
 				const links = items.map( ( { title, url } ) => {
-					const link = document.createElement( 'a' );
+					const href = safeUrl( url );
+					const link = document.createElement( href ? 'a' : 'span' );
 
 					link.textContent = title;
-					link.href = safeUrl( url );
+					if ( href ) {
+						link.href = href;
+					}
 
 					return link;
 				} );
 
-				names.append( ...links.flatMap( ( link, i ) => i ? [ ', ', link ] : [ link ] ) );
+				names.append( ...links.flatMap( ( link, i ) => i ? [ comma, link ] : [ link ] ) );
 
-				if ( start.single > items.length ) {
+				if ( total > items.length ) {
 					/* translators: %s: number of posts, after a list of other ones */
-					names.append( ' ', sprintf( __( 'and %s more', 'ikes-fast-site-search' ), number.format( start.single - items.length ) ) );
+					names.append( ' ', sprintf( __( 'and %s more', 'ikes-fast-site-search' ), number.format( total - items.length ) ) );
 				}
+
+				// Somebody may have changed some since the page was loaded.
+				find( '.fss-count', single ).textContent = number.format( total );
+				total || names.append( __( 'Each one has a checkbox for it where you edit it.', 'ikes-fast-site-search' ) );
 			} catch ( error ) {
 				names.textContent = error.message;
 			}
 
+			// The button has lost the focus by now, because it is disabled. But somebody may also have gone on to something else.
+			const isWaiting = [ button, document.body, null ].includes( document.activeElement );
+
+			names.tabIndex = -1;
 			button.replaceWith( names );
-			names.querySelector( 'a' )?.focus( { preventScroll: true } );
+			isWaiting && ( names.querySelector( 'a' ) ?? names ).focus( { preventScroll: true } );
 		} );
 
 		/* The sentence */
@@ -118,24 +134,35 @@
 		const would = find( '[data-would]', builder );
 		const taking = find( '[data-take-rule]', builder );
 		const partOf = ( kind, name ) => find( `[data-for="${ kind }"][data-${ name }]`, builder );
-		// The lists that have been asked for, each with what there is to say when nothing is in it
+		// The lists that have been asked for, each with what there is to say when nothing is in it, once that is known
 		const lists = new Map();
 
-		/** The rule that it makes now. Empty as long as nothing can be chosen. */
-		const chosen = () => about.value === 'age'
-			? `older:${ partOf( 'age', 'years' ).value }:${ partOf( 'age', 'type' ).value }`
-			: partOf( about.value, 'choices' ).value;
+		/** The rule that it makes now. Empty as long as nothing can be chosen, also while another list is on its way. */
+		const chosen = () => {
+			if ( about.value === 'age' ) {
+				return `older:${ partOf( 'age', 'years' ).value }:${ partOf( 'age', 'type' ).value }`;
+			}
 
-		/** Says what the rule would do. */
+			const choices = partOf( about.value, 'choices' );
+
+			return choices.disabled ? '' : choices.value;
+		};
+
+		/** Says what the rule would do. Only then can it be taken, so nothing is left to wait for, and Cancel cancels. */
 		const describe = async () => {
+			if ( ! adding.hidden ) {
+				return;
+			}
+
 			const rule = chosen();
 			const isThere = read().includes( rule );
+			const why = isThere ? __( 'This is left out already.', 'ikes-fast-site-search' ) : lists.get( about.value )?.why;
 
-			taking.disabled = ! rule || isThere;
-			would.toggleAttribute( 'data-old', ! taking.disabled && ! known.has( rule ) );
+			taking.disabled = isThere || ! known.has( rule );
+			would.toggleAttribute( 'data-old', ! why && ! known.has( rule ) );
+			why && say( would, why );
 
-			if ( taking.disabled ) {
-				say( would, isThere ? __( 'This is left out already.', 'ikes-fast-site-search' ) : lists.get( about.value )?.why ?? '' );
+			if ( isThere || ! rule ) {
 				return;
 			}
 
@@ -147,6 +174,7 @@
 
 			// Somebody may have gone on in the meantime.
 			if ( chosen() === rule && ! read().includes( rule ) ) {
+				taking.disabled = ! known.has( rule );
 				would.removeAttribute( 'data-old' );
 				say( would, text );
 			}
@@ -164,17 +192,24 @@
 		};
 
 		/** Gets what there is to choose. If that is too much for one list, a part of the name is asked for as well. */
-		const load = async ( kind, search = '' ) => {
+		const load = async ( kind, wait = 0 ) => {
 			const select = partOf( kind, 'choices' );
-			const list = { why: '' };
+			const list = {};
 			let groups = [];
 
 			lists.set( kind, list );
 			select.disabled = true;
 			select.options.length || select.append( new Option( __( 'Loading…', 'ikes-fast-site-search' ), '' ) );
 
+			wait && await new Promise( ( done ) => setTimeout( done, wait ) );
+
+			// Somebody may have typed more in the meantime, here and below.
+			if ( lists.get( kind ) !== list ) {
+				return;
+			}
+
 			try {
-				const answer = await ask( `left-out/choices?about=${ kind }&search=${ encodeURIComponent( search ) }` );
+				const answer = await ask( `left-out/choices?about=${ kind }&search=${ encodeURIComponent( partOf( kind, 'narrow' ).value.trim() ) }` );
 
 				groups = answer.groups;
 				list.why = groups.length ? '' : __( 'None found', 'ikes-fast-site-search' );
@@ -187,7 +222,6 @@
 				list.hasFailed = true;
 			}
 
-			// Somebody may have typed more in the meantime.
 			if ( lists.get( kind ) === list ) {
 				select.replaceChildren( ...( groups.length > 1 ? groups.map( makeGroup ) : groups.flatMap( ( { choices } ) => choices.map( makeOption ) ) ) );
 				select.disabled = false;
@@ -221,34 +255,29 @@
 			}
 		};
 
-		let narrowing;
-
 		builder.addEventListener( 'change', ( { target } ) => target.matches( 'select' ) && draw() );
 		builder.addEventListener( 'input', ( { target } ) => {
 			if ( target.matches( '[data-narrow]' ) ) {
-				clearTimeout( narrowing );
-				narrowing = setTimeout( () => load( target.dataset.for, target.value.trim() ), 200 );
+				load( target.dataset.for, 200 );
+				describe();
 			}
 		} );
 		adding.addEventListener( 'click', () => show( true ) );
 		find( '[data-cancel-rule]', builder ).addEventListener( 'click', () => show( false ) );
-		taking.addEventListener( 'click', async () => {
-			const rule = chosen();
+		taking.addEventListener( 'click', () => {
+			const rules = [ ...read(), chosen() ];
 
-			try {
-				await learn( rule );
-			} catch ( error ) {
-				say( would, error.message );
-				return;
-			}
-
-			if ( ! read().includes( rule ) ) {
-				write( [ ...read(), rule ] );
-				show( false );
-				changed();
-			}
+			show( false );
+			write( rules );
+			changed();
 		} );
 
-		return { read, write };
+		return {
+			read,
+			write,
+
+			/** Gets the names of rules, as far as the server gives them. */
+			learn: ( rules ) => Promise.allSettled( rules.map( learn ) ),
+		};
 	};
 }( window.ikesFastSiteSearch ??= {} ) );

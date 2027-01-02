@@ -3,6 +3,8 @@
 namespace IkesFastSiteSearch\Searching\WordPress;
 
 use IkesFastSiteSearch\Searching\Domain\CorrectedSearch;
+use WP_Block;
+use WP_Block_Supports;
 use WP_Block_Type_Registry;
 use WP_Query;
 
@@ -17,6 +19,12 @@ final class CorrectionNotice {
 	public const string BLOCK = 'ikes-fast-site-search/notice';
 
 	private const string HTML_CLASS = 'ikes-fast-site-search-notice';
+
+	/**
+	 * Where the next page of the results comes without loading everything again, WordPress replaces what has this. The block with the
+	 * results has it too, so what stands in there doesn't need it.
+	 */
+	private const string REGION = ' data-wp-interactive="ikes-fast-site-search" data-wp-router-region="' . self::HTML_CLASS . '"';
 
 	/** The blocks that are a list of posts. */
 	private const array LISTS = array( 'core/post-template', 'woocommerce/product-template' );
@@ -61,12 +69,10 @@ final class CorrectionNotice {
 	 * @param string $template The file that WordPress is about to load for the page.
 	 */
 	public function boot( string $template ): void {
-		self::register_block( fn (): string => $this->html( get_block_wrapper_attributes( array( 'class' => self::HTML_CLASS ) ) ) );
+		self::register_block( fn ( array $attributes, string $content, WP_Block $block ): string => $this->html( get_block_wrapper_attributes( array( 'class' => self::HTML_CLASS ) ) . ( isset( $block->context['queryId'] ) ? '' : self::REGION ) ) );
 		add_action( 'ikes_fast_site_search_show_notice', fn () => $this->show() );
 
-		$is_of_blocks = basename( $template ) === 'template-canvas.php';
-
-		if ( $is_of_blocks && has_block( self::BLOCK, (string) ( $GLOBALS['_wp_current_template_content'] ?? '' ) ) ) {
+		if ( self::is_in( $template ) ) {
 			return;
 		}
 
@@ -75,7 +81,7 @@ final class CorrectionNotice {
 			add_action( 'woocommerce_before_shop_loop', $this->show_above_products( ... ), 1 );
 		}
 
-		if ( $is_of_blocks ) {
+		if ( self::is_of_blocks( $template ) ) {
 			// Here nothing can be printed in between: all blocks are rendered before the page begins. The last one to change a block,
 			// because WordPress gives the classes for its layout to whatever comes first in it.
 			add_filter( 'render_block', $this->add_to_block( ... ), PHP_INT_MAX, 3 );
@@ -99,6 +105,27 @@ final class CorrectionNotice {
 	}
 
 	/**
+	 * For a page where nothing was corrected. If WordPress didn't know a block in a list of posts, the next page of that list would
+	 * never come without loading everything again.
+	 */
+	public static function leave_empty( string $template ): void {
+		if ( self::is_in( $template ) ) {
+			self::register_block( fn (): string => '' );
+		}
+	}
+
+	private static function is_of_blocks( string $template ): bool {
+		return basename( $template ) === 'template-canvas.php';
+	}
+
+	/**
+	 * Whether an owner has put the block somewhere in the template.
+	 */
+	private static function is_in( string $template ): bool {
+		return self::is_of_blocks( $template ) && has_block( self::BLOCK, (string) ( $GLOBALS['_wp_current_template_content'] ?? '' ) );
+	}
+
+	/**
 	 * Lets the editor offer the block and show an example of it. Before WordPress 7.0 that takes a script, and we have none.
 	 */
 	public static function register_example(): void {
@@ -114,6 +141,10 @@ final class CorrectionNotice {
 				self::sentence( '<strong>' . esc_html_x( 'cabinet', 'example of a word that was misspelled', 'ikes-fast-site-search' ) . '</strong>' )
 			)
 		);
+
+		// WordPress has given all blocks their attributes for colors, sizes and the like already. Without them the editor would get
+		// an error instead of a picture as soon as an owner changes one of these.
+		WP_Block_Supports::init();
 	}
 
 	private static function register_block( callable $render ): void {
@@ -127,20 +158,23 @@ final class CorrectionNotice {
 				'icon'            => 'search',
 				'keywords'        => array( __( 'search', 'ikes-fast-site-search' ), __( 'typo', 'ikes-fast-site-search' ), __( 'spelling', 'ikes-fast-site-search' ) ),
 				'supports'        => array(
-					'autoRegister' => true,
-					'html'         => false,
-					'multiple'     => false,
-					'align'        => array( 'wide', 'full' ),
-					'color'        => array( 'text' => true ),
-					'spacing'      => array(
+					'autoRegister'  => true,
+					'html'          => false,
+					'multiple'      => false,
+					'align'         => array( 'wide', 'full' ),
+					// Inside of a list whose next page comes without loading everything, WordPress would load everything.
+					'interactivity' => array( 'clientNavigation' => true ),
+					'color'         => array( 'text' => true ),
+					'spacing'       => array(
 						'margin'  => true,
 						'padding' => true,
 					),
-					'typography'   => array(
+					'typography'    => array(
 						'fontSize'  => true,
 						'textAlign' => true,
 					),
 				),
+				'uses_context'    => array( 'queryId' ),
 				'render_callback' => $render,
 			)
 		);
@@ -181,14 +215,22 @@ final class CorrectionNotice {
 	 */
 	private function add_to_block( mixed $html, mixed $block = null, mixed $instance = null ): mixed {
 		$is_list = in_array( $block['blockName'] ?? '', self::LISTS, true );
-		$query   = $is_list ? $instance->context['query'] ?? array() : $block['attrs']['query'] ?? array();
-		$align   = $block['attrs']['align'] ?? '';
+		// What is as usual, the block doesn't say itself.
+		$query = ( $is_list ? $instance->context['query'] ?? null : $instance->attributes['query'] ?? null ) ?? $block['attrs']['query'] ?? array();
+		$align = $block['attrs']['align'] ?? '';
 
-		if ( empty( $query['inherit'] ) || ( $is_list && $align === 'full' ) || in_the_loop() || trim( (string) $html ) === '' ) {
+		if ( empty( $query['inherit'] ) || ( $is_list && $align === 'full' ) || in_the_loop() || self::is_empty( (string) $html ) ) {
 			return $html;
 		}
 
-		return $this->html( self::classes( $align === 'wide' ? 'alignwide' : '' ) ) . $html;
+		return $this->html( self::classes( $align === 'wide' ? 'alignwide' : '' ) . ( $is_list ? '' : self::REGION ) ) . $html;
+	}
+
+	/**
+	 * Whether there is nothing to see, as in a block that only says when nothing was found.
+	 */
+	private static function is_empty( string $html ): bool {
+		return trim( strip_tags( $html, array( 'a', 'audio', 'canvas', 'embed', 'iframe', 'img', 'input', 'object', 'svg', 'video' ) ) ) === ''; // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- It is only looked at, and the other function can't keep these.
 	}
 
 	private static function classes( string $more ): string {

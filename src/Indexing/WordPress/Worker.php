@@ -55,8 +55,20 @@ final readonly class Worker {
 	/** Seconds in the background. */
 	private const float AT_ONCE = 50;
 
+	/** Seconds of reading after which a new index is saved. */
+	private const float TO_SAVE = 5;
+
+	/** An event that is so many seconds away, or a time that is so far ahead, was noted while the server's clock was wrong. */
+	private const int IMPOSSIBLE = DAY_IN_SECONDS;
+
+	/** Says that a search has found the index damaged. */
+	private const string DAMAGED_TRANSIENT = 'ikes_fast_site_search_damaged';
+
+	/** What the event for that is given first. The number of the index comes next. */
+	private const string AFTER_DAMAGE = 'damaged';
+
 	/** So many seconds later another process goes on if this one was killed. By then its lock has expired. */
-	private const int KILLED = 150;
+	public const int KILLED = 150;
 
 	/** What only that event is given, so that it is another one than those that somebody asks for meanwhile. */
 	private const array AFTER_KILLED = array( 'killed' );
@@ -93,7 +105,7 @@ final readonly class Worker {
 	) {}
 
 	public function boot(): void {
-		add_action( self::WORK, fn () => $this->work() );
+		add_action( self::WORK, fn ( string $why = '', int $number = 0 ) => $why === self::AFTER_DAMAGE ? $this->replace_damaged( $number ) : $this->work(), 10, 2 );
 		add_action( self::CHECK, fn () => $this->attempt( $this->check( ... ) ) );
 		add_action(
 			self::COMPARE,
@@ -145,7 +157,8 @@ final readonly class Worker {
 	public static function cron_token( ?int $now = null ): string {
 		$bucket = intdiv( $now ?? time(), self::CRON_TOKEN_WINDOW );
 
-		return hash_hmac( 'sha256', self::WORK . ':' . $bucket, wp_salt( 'nonce' ) );
+		// The sites of a network have the same salt.
+		return hash_hmac( 'sha256', self::WORK . ':' . get_current_blog_id() . ':' . $bucket, wp_salt( 'nonce' ) );
 	}
 
 	/**
@@ -166,9 +179,40 @@ final readonly class Worker {
 	 * Has the index brought up to date in the background, soon.
 	 */
 	public function continue_later( int $seconds = 0 ): void {
-		if ( ! wp_next_scheduled( self::WORK ) ) {
+		if ( ! self::is_scheduled( self::WORK ) ) {
+			// One from a time when the clock was wrong would be in the way later, when it is less than a day away.
+			wp_clear_scheduled_hook( self::WORK );
 			wp_schedule_single_event( time() + $seconds, self::WORK );
 		}
+	}
+
+	private static function is_scheduled( string $hook ): bool {
+		$next = wp_next_scheduled( $hook );
+
+		return $next !== false && $next <= time() + self::IMPOSSIBLE;
+	}
+
+	/**
+	 * Has a new index made in the background, because the one in use is damaged. Tools that copy a site may do that to it.
+	 *
+	 * @param int $number The number of the damaged one.
+	 */
+	public function replace_damaged_later( int $number ): void {
+		// Once a day is enough. If the new one is no better, yet another one won't be either.
+		if ( get_transient( self::DAMAGED_TRANSIENT ) === false ) {
+			set_transient( self::DAMAGED_TRANSIENT, 1, DAY_IN_SECONDS );
+			wp_schedule_single_event( time(), self::WORK, array( self::AFTER_DAMAGE, $number ) );
+		}
+	}
+
+	private function replace_damaged( int $number ): void {
+		$this->attempt(
+			function () use ( $number ): void {
+				( $this->rebuild_index )()( ( $this->wanted )(), only_if_none: true, instead_of: $number );
+				$this->keep( $this->for_some_time() );
+			},
+			fn ( int $seconds ) => wp_schedule_single_event( time() + $seconds, self::WORK, array( self::AFTER_DAMAGE, $number ) )
+		);
 	}
 
 	/**
@@ -211,7 +255,15 @@ final readonly class Worker {
 						return;
 					}
 
-					$index_changes( $chunk, $only_open );
+					try {
+						$index_changes( $chunk, $only_open );
+					} catch ( DamagedIndex $error ) {
+						// Every post that somebody saves until then would have it begun again.
+						( $this->rebuild_index )()( ( $this->wanted )(), only_if_none: true );
+						$this->continue_later();
+						wp_trigger_error( __CLASS__, $error->getMessage(), E_USER_WARNING );
+						return;
+					}
 				}
 
 				if ( $index_changes->has_left_some() ) {
@@ -277,6 +329,7 @@ final readonly class Worker {
 
 	public function unschedule(): void {
 		array_map( wp_unschedule_hook( ... ), array( self::WORK, self::CHECK, self::COMPARE, self::FIND ) );
+		delete_transient( self::DAMAGED_TRANSIENT );
 	}
 
 	/**
@@ -343,40 +396,95 @@ final readonly class Worker {
 
 		// Otherwise WordPress does this right after it has loaded.
 		wp_raise_memory_limit( 'cron' );
+		$has_begun = false;
+		$has_time  = $this->for_some_time();
+		// Where WordPress itself takes long to start, there would never be time for anything.
+		$may_go_on = function () use ( &$has_begun, $has_time ): bool {
+			return $has_time() || ! $has_begun;
+		};
 
 		foreach ( $ready as $time => $events ) {
-			foreach ( array( self::COMPARE, self::FIND ) as $hook ) {
+			foreach ( array( self::COMPARE, self::FIND, self::WORK ) as $hook ) {
 				foreach ( $events[ $hook ] ?? array() as $event ) {
-					wp_unschedule_event( $time, $hook, $event['args'] );
-					do_action_ref_array( $hook, $event['args'] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- Both have the prefix.
+					// The usual work comes once, after all others.
+					if ( $may_go_on() && ( $hook !== self::WORK || ( $event['args'][0] ?? '' ) === self::AFTER_DAMAGE ) ) {
+						$has_begun = true;
+						wp_unschedule_event( $time, $hook, $event['args'] );
+						do_action_ref_array( $hook, $event['args'] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- All have the prefix.
+					}
 				}
 			}
 		}
 
-		$this->work();
+		if ( $may_go_on() ) {
+			// Somebody may have asked for it since this request began.
+			foreach ( wp_get_ready_cron_jobs() as $time => $events ) {
+				foreach ( $events[ self::WORK ] ?? array() as $event ) {
+					if ( ( $event['args'][0] ?? '' ) !== self::AFTER_DAMAGE ) {
+						wp_unschedule_event( $time, self::WORK, $event['args'] );
+					}
+				}
+			}
+
+			$this->work();
+		}
+
+		// WordPress runs its events next, in this same request. What is left of ours is for another one and stays on the list.
+		add_filter( 'pre_get_ready_cron_jobs', self::without_ours( ... ) );
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>>|null $ready By time and hook. Null when no other plugin keeps a list of its own.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function without_ours( ?array $ready ): array {
+		$ready ??= array_filter( _get_cron_array(), fn ( int $time ) => $time <= time(), ARRAY_FILTER_USE_KEY );
+
+		return array_filter( array_map( fn ( array $events ) => array_diff_key( $events, array_flip( array( self::COMPARE, self::FIND, self::WORK ) ) ), $ready ) );
 	}
 
 	private function schedule_checks(): void {
-		if ( ! wp_next_scheduled( self::CHECK ) ) {
+		if ( ! self::is_scheduled( self::CHECK ) ) {
+			wp_clear_scheduled_hook( self::CHECK );
 			wp_schedule_event( time(), 'hourly', self::CHECK );
 		}
 
 		// WordPress has loaded all of these options already, so this doesn't ask the database.
 		$change = (int) ( wp_load_alloptions()[ self::UNCOMPARED_OPTION ] ?? 0 );
 
-		// While the event runs it isn't on the list either.
-		if ( $change && $change < time() - MINUTE_IN_SECONDS && ! array_column( _get_cron_array(), self::COMPARE ) ) {
-			$this->compare_later();
+		if ( $change && ! self::is_recent( $change, MINUTE_IN_SECONDS ) ) {
+			$soon = array_filter( _get_cron_array(), fn ( int $time ) => $time <= time() + self::IMPOSSIBLE, ARRAY_FILTER_USE_KEY );
+
+			// While the event runs it isn't on the list either.
+			if ( ! array_column( $soon, self::COMPARE ) ) {
+				wp_unschedule_hook( self::COMPARE );
+				$this->compare_later();
+			}
 		}
+	}
+
+	/**
+	 * Whether something was at most so many seconds ago, and not in a future that comes from a wrong clock.
+	 */
+	private static function is_recent( int $time, int $seconds ): bool {
+		return $time >= time() - $seconds && $time <= time() + self::IMPOSSIBLE;
 	}
 
 	/**
 	 * @return Closure(): bool Whether there still is time. It is asked after each step.
 	 */
 	private function for_some_time( float $seconds = self::AT_ONCE ): Closure {
-		// Servers often stop PHP after 30 seconds. This clock goes on evenly, also when somebody sets the other one.
-		$limit  = (int) ini_get( 'max_execution_time' );
-		$end    = hrtime( true ) / 1e9 + ( $limit > 0 ? min( $seconds, $limit / 2 ) : $seconds );
+		$seconds = self::at_most( $seconds, 1 / 2 );
+
+		// WP-Cron runs all events in one request, and the server has the same patience with all of them together.
+		if ( wp_doing_cron() && (int) ini_get( 'max_execution_time' ) > 0 ) {
+			// Somebody may have set the server's clock back since the request began.
+			$seconds -= max( 0.0, timer_float() );
+		}
+
+		// This clock goes on evenly, also when somebody sets the other one.
+		$end    = hrtime( true ) / 1e9 + $seconds;
 		$memory = self::most_memory();
 
 		return function () use ( $end, $memory ): bool {
@@ -384,6 +492,22 @@ final readonly class Worker {
 
 			return hrtime( true ) / 1e9 < $end && memory_get_usage() < $memory;
 		};
+	}
+
+	/**
+	 * After how many seconds of reading this process has to save a new index.
+	 */
+	public static function seconds_at_once(): float {
+		return self::at_most( self::TO_SAVE, 1 / 4 );
+	}
+
+	/**
+	 * @param float $part Of the time after which the server stops PHP. Often that is 30 seconds, and sometimes much less.
+	 */
+	private static function at_most( float $seconds, float $part ): float {
+		$limit = (int) ini_get( 'max_execution_time' );
+
+		return $limit > 0 ? min( $seconds, $limit * $part ) : $seconds;
 	}
 
 	/**
@@ -403,7 +527,8 @@ final readonly class Worker {
 	}
 
 	private function check(): void {
-		$is_thorough = (int) get_option( self::CHECKED_OPTION ) < time() - DAY_IN_SECONDS;
+		$may_go_on   = $this->for_some_time();
+		$is_thorough = ! self::is_recent( (int) get_option( self::CHECKED_OPTION ), DAY_IN_SECONDS );
 
 		( $this->check_index )()( $is_thorough );
 
@@ -411,7 +536,7 @@ final readonly class Worker {
 			update_option( self::CHECKED_OPTION, time(), false );
 		}
 
-		$this->compare( 0, '', $this->for_some_time() );
+		$this->compare( 0, '', $may_go_on );
 	}
 
 	/**
@@ -526,14 +651,16 @@ final readonly class Worker {
 	public static function memory_left(): int {
 		$limit = self::memory_limit();
 
-		return $limit > 0 ? max( 0, $limit - memory_get_usage( true ) ) : PHP_INT_MAX;
+		// PHP takes memory from the server in large pieces, and what is free inside of these can still be used.
+		return $limit > 0 ? max( 0, $limit - memory_get_usage() ) : PHP_INT_MAX;
 	}
 
 	/**
 	 * @return int In bytes. Not above zero when there is none.
 	 */
 	private static function memory_limit(): int {
-		return (int) wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
+		// WordPress has a function for this too, but it takes "0x40000000" for 0.
+		return ini_parse_quantity( (string) ini_get( 'memory_limit' ) );
 	}
 
 	/**

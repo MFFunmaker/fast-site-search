@@ -88,6 +88,13 @@ final readonly class SiteSearch {
 	}
 
 	/**
+	 * @return list<string>
+	 */
+	public function indexed_types(): array {
+		return $this->index->post_types();
+	}
+
+	/**
 	 * @return list<int> The posts that only members may read.
 	 */
 	public function members_only(): array {
@@ -243,10 +250,7 @@ final readonly class SiteSearch {
 	}
 
 	private function engine( WP_Query $query, WordPressSearch $search ): Engine {
-		$engine = $this->engine->for( $query, $this->analysis );
-		$fields = $search->fields();
-
-		return $fields === null ? $engine : $engine->only( $fields );
+		return $search->limit( $this->engine->for( $query, $this->analysis ) );
 	}
 
 	/**

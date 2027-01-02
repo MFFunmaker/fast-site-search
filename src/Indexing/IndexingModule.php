@@ -13,6 +13,7 @@ use IkesFastSiteSearch\Indexing\Application\KeepIndex;
 use IkesFastSiteSearch\Indexing\Application\RebuildIndex;
 use IkesFastSiteSearch\Indexing\Application\SelectContent;
 use IkesFastSiteSearch\Indexing\Domain\Blueprint;
+use IkesFastSiteSearch\Indexing\Domain\DamagedIndex;
 use IkesFastSiteSearch\Indexing\Domain\Generation;
 use IkesFastSiteSearch\Indexing\Domain\IndexStates;
 use IkesFastSiteSearch\Indexing\Domain\Storage;
@@ -39,6 +40,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use IkesFastSiteSearch\Shared\Infrastructure\DatabaseError;
 use IkesFastSiteSearch\Shared\Infrastructure\Lock;
 use IkesFastSiteSearch\Shared\Infrastructure\RiskyWork;
+use Throwable;
 use WeakMap;
 use wpdb;
 
@@ -60,6 +62,9 @@ final class IndexingModule {
 
 	/** @var array<string, WpdbIndexReader> The last ones of this request, by what they read. */
 	private array $readers = array();
+
+	/** @var array<string, int> By the prefix of a site's tables: the number of the index that was last read. */
+	private array $read = array();
 
 	/** @var WeakMap<wpdb, Database> One write wrapper per connection so locks and transactions share transaction state. */
 	private WeakMap $write_databases;
@@ -131,6 +136,8 @@ final class IndexingModule {
 			return null;
 		}
 
+		$this->read[ $GLOBALS['wpdb']->prefix ] = $live->number;
+
 		$reader = new WpdbIndexReader( $db, new Tables( $db, $GLOBALS['wpdb']->prefix, $live->number ), $live->blueprint, $retain_postings );
 		// This asks the database, so a reader that has read something before is used again only as long as the index is the same.
 		$key = $reader->revision() . ':' . $live->blueprint->analysis . ':' . ( $retain_postings ? '1' : '0' );
@@ -178,6 +185,27 @@ final class IndexingModule {
 	}
 
 	/**
+	 * Has a new index made if this is what a search failed for. Until then WordPress answers.
+	 */
+	public function notice( Throwable $error ): void {
+		if ( ! $error instanceof DamagedIndex ) {
+			return;
+		}
+
+		try {
+			$live = $this->states()->latest()->live();
+		} catch ( DatabaseError ) {
+			// Whoever searches gets an answer of WordPress all the same, and the next search notices it again.
+			return;
+		}
+
+		// The search may still have read the one before, and another process has replaced that in the meantime.
+		if ( $live && $live->number === ( $this->read[ $GLOBALS['wpdb']->prefix ] ?? 0 ) ) {
+			$this->worker()->replace_damaged_later( $live->number );
+		}
+	}
+
+	/**
 	 * What the owner of the current site looks after its index with.
 	 */
 	public function management(): IndexManagement {
@@ -207,7 +235,7 @@ final class IndexingModule {
 		return new Worker(
 			fn () => $this->lock(),
 			fn () => $this->wanted( $this->printed_names() ),
-			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? fn () => $this->worker()->recover_after_crash() : null ), $this->tokenizer( ... ), 500, memory: Worker::memory_left() ),
+			fn () => new KeepIndex( $this->states(), $this->storage( $this->is_for_visitors() ? fn () => $this->worker()->recover_after_crash() : null ), $this->tokenizer( ... ), 500, Worker::seconds_at_once(), Worker::memory_left() ),
 			fn () => new CheckIndex( $this->states(), $this->storage() ),
 			fn () => new RebuildIndex( $this->states(), $this->storage() ),
 			$this->index_changes( ... ),
@@ -234,6 +262,8 @@ final class IndexingModule {
 			new OptionIndexStates( $db, $GLOBALS['wpdb']->options ),
 			new WpdbStorage( $db, $GLOBALS['wpdb'], $this->lock(), $this->stemmer( ... ) ),
 			SharedTextWatcher::waiting(),
+			( new WordPressCorpus( ( new OptionSelections() )->current() ) )->current(),
+			fn ( Generation $generation ) => $this->matches_analysis( $generation->blueprint ),
 		);
 	}
 
