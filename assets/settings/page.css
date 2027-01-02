@@ -163,6 +163,48 @@ html:has(.fss) {
 	overflow-wrap: anywhere;
 }
 
+/* Tabs */
+
+.fss-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 24px;
+	margin-block: -8px 24px;
+	box-shadow: inset 0 -1px var(--fss-track);
+}
+
+.fss-tabs a {
+	display: grid;
+	align-content: center;
+	min-height: 44px;
+	color: var(--fss-soft);
+	font-size: 14px;
+	text-decoration: none;
+	touch-action: manipulation;
+	transition: color 150ms ease;
+}
+
+.fss-tabs a[aria-current] {
+	box-shadow: inset 0 -3px var(--fss-accent);
+	color: var(--fss-ink);
+	font-weight: 600;
+}
+
+/* Room for the bold label, so that the other tabs stay where they are. */
+.fss-tabs a::after {
+	height: 0;
+	overflow: hidden;
+	visibility: hidden;
+	font-weight: 600;
+	content: attr(data-label) / "";
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.fss-tabs a:hover {
+		color: var(--fss-ink);
+	}
+}
+
 /* Two columns: what can be set, and what it does */
 
 .fss-columns {
@@ -172,9 +214,12 @@ html:has(.fss) {
 	align-items: start;
 }
 
+/* On a tab that is lower than the preview, the bar is at the bottom of the window too. */
 .fss-settings {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	gap: 24px;
+	align-content: start;
 }
 
 .fss-settings section,
@@ -1008,6 +1053,100 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	mask-position: 0 0;
 }
 
+/* What is left out */
+
+.fss-rules {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	margin: 8px 0 0;
+}
+
+.fss-rules li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content 24px;
+	gap: 16px;
+	align-items: center;
+	min-height: 40px;
+	margin: 0;
+}
+
+.fss-rules li:not(:last-child) {
+	border-block-end: 1px solid var(--fss-line);
+}
+
+.fss-rules li > span:first-child {
+	padding-block: 8px;
+	overflow-wrap: anywhere;
+}
+
+.fss-rules :is(.fss-quiet, .fss-more) {
+	margin-inline-start: 8px;
+}
+
+.fss-rules .fss-quiet {
+	padding: 0;
+	font-weight: 400;
+}
+
+.fss-rules .fss-more {
+	color: var(--fss-soft);
+}
+
+.fss-rules .fss-more a {
+	color: inherit;
+}
+
+.fss-builder {
+	padding: 16px;
+	border-radius: 6px;
+	background: var(--fss-active);
+}
+
+.fss-sentence {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.fss .fss-sentence :is(select, input) {
+	min-height: 36px;
+	max-width: 100%;
+	margin: 0;
+	border-color: var(--fss-edge);
+	border-radius: 6px;
+}
+
+.fss .fss-sentence input {
+	width: 160px;
+}
+
+.fss-ends {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	margin-top: 16px;
+}
+
+.fss .fss-ends p {
+	flex: 1 0 auto;
+	max-width: none;
+	min-height: 1.5em;
+	font-variant-numeric: tabular-nums;
+	transition: opacity 150ms ease;
+}
+
+/* While the server counts. Usually that is over before anybody sees it. */
+.fss .fss-ends p[data-old] {
+	opacity: 0.5;
+	transition-delay: 150ms;
+}
+
+.fss-ends .fss-quiet {
+	margin-inline-end: 12px;
+}
+
 /* Preview */
 
 .fss-preview {
@@ -1178,6 +1317,11 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 }
 
 /* The whole row leads to the post. */
+/* Behind a title that is cut off it would make the page wider. */
+.fss-result .screen-reader-text {
+	inset-inline-start: 0;
+}
+
 .fss-result a::after {
 	position: absolute;
 	z-index: 1;
@@ -1427,6 +1571,11 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 }
 
 @media (max-width: 782px) {
+	.fss-tabs {
+		column-gap: 20px;
+		margin-bottom: 12px;
+	}
+
 	.fss-settings,
 	.fss-columns {
 		gap: 12px;
@@ -1497,7 +1646,7 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 		inset: -10px;
 	}
 
-	.fss-title .fss-quiet::before {
+	:is(.fss-title, .fss-rules) .fss-quiet::before {
 		inset: -13px;
 	}
 
@@ -1509,12 +1658,15 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 		inset-block-end: -8px;
 	}
 
-	.fss input:is([type="text"], [type="search"]) {
+	.fss input:is([type="text"], [type="search"]),
+	.fss select {
 		font-size: 16px;
 	}
 
 	.fss .button,
 	.fss-types label,
+	.fss-rules li,
+	.fss .fss-sentence :is(select, input),
 	.fss .fss-picker input,
 	.fss .fss-preview input {
 		min-height: 44px;
@@ -1542,9 +1694,14 @@ html:not([data-fss-keyboard]) :is(.fss-fields, .fss-synonyms) {
 	.fss-preview,
 	.fss-picker,
 	.fss-bar,
+	.fss-builder,
 	.fss-word,
 	.fss-searches button {
 		border: 1px solid;
+	}
+
+	.fss-tabs a[aria-current] {
+		border-block-end: 3px solid;
 	}
 
 	.fss-status::before,

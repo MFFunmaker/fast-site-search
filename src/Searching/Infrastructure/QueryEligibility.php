@@ -8,7 +8,7 @@ use IkesFastSiteSearch\Shared\Infrastructure\Database;
 
 /**
  * Lets a search find the posts that a query of WordPress would, apart from the words: whatever it asks about types,
- * categories, dates or anything that another plugin adds.
+ * categories, dates or anything that another plugin adds. And none that the owner has left out.
  */
 final class QueryEligibility implements Eligibility {
 
@@ -30,11 +30,12 @@ final class QueryEligibility implements Eligibility {
 	private array $only_tables_cache = array();
 
 	/**
-	 * @param Database     $db
-	 * @param string       $posts            The posts table.
-	 * @param string       $join             Other tables of the query, as WP_Query has them.
-	 * @param string       $where            Its conditions without those on the words, starting with "AND".
-	 * @param list<string> $cacheable_tables Tables whose changes are tracked by cache invalidation salts.
+	 * @param Database          $db
+	 * @param string            $posts            The posts table.
+	 * @param string            $join             Other tables of the query, as WP_Query has them.
+	 * @param string            $where            Its conditions without those on the words, starting with "AND".
+	 * @param list<string>      $cacheable_tables Tables whose changes are tracked by cache invalidation salts.
+	 * @param PostsLeftOut|null $left_out         The posts that nobody finds, whatever the query asks.
 	 */
 	public function __construct(
 		private readonly Database $db,
@@ -42,6 +43,7 @@ final class QueryEligibility implements Eligibility {
 		private readonly string $join,
 		private readonly string $where,
 		array $cacheable_tables = array(),
+		private readonly ?PostsLeftOut $left_out = null,
 	) {
 		$this->kinds = KindCondition::of( "1 = 1 $where", $posts );
 		$lists       = array();
@@ -86,7 +88,18 @@ final class QueryEligibility implements Eligibility {
 			$scores = $is_left_out ? array_diff_key( $scores, $post_ids ) : array_intersect_key( $scores, $post_ids );
 		}
 
-		return $this->others ? $this->others->keep( $scores ) : $scores;
+		return $this->without_left_out( $this->others ? $this->others->keep( $scores ) : $scores );
+	}
+
+	/**
+	 * @template T
+	 *
+	 * @param array<int, T> $posts By ID.
+	 *
+	 * @return array<int, T>
+	 */
+	private function without_left_out( array $posts ): array {
+		return $this->left_out && $posts ? $this->left_out->without( $posts ) : $posts;
 	}
 
 	/**
@@ -104,13 +117,13 @@ final class QueryEligibility implements Eligibility {
 			$kept = array();
 
 			foreach ( array_chunk( $post_ids, 1000 ) as $chunk ) {
-				array_push( $kept, ...array_keys( $this->everything->keep( array_fill_keys( $chunk, true ) ) ) );
+				$kept += $this->everything->keep( array_fill_keys( $chunk, true ) );
 			}
 
-			return $kept;
+			return array_keys( $this->without_left_out( $kept ) );
 		}
 
-		return array_keys( $this->everything->keep( array_fill_keys( $post_ids, true ) ) );
+		return array_keys( $this->without_left_out( $this->everything->keep( array_fill_keys( $post_ids, true ) ) ) );
 	}
 
 	/**
@@ -155,7 +168,7 @@ final class QueryEligibility implements Eligibility {
 			}
 		}
 
-		return $ordered;
+		return $this->without_left_out( $ordered );
 	}
 
 	/**
@@ -246,6 +259,6 @@ final class QueryEligibility implements Eligibility {
 	 * The conditions, to tell one query from another.
 	 */
 	public function sql(): string {
-		return "{$this->join} WHERE {$this->where}";
+		return "{$this->join} WHERE {$this->where}" . $this->left_out?->signature();
 	}
 }

@@ -112,6 +112,13 @@ final class WpdbIndexReader implements IndexReader {
 			|| ( MembersOnly::is_active() && $this->db->value( 'SELECT post_id FROM %i WHERE post_id = %d', array( $this->tables->changes, $post_id ) ) );
 	}
 
+	public function kept_out(): ?string {
+		$kept_out = "SELECT post_id FROM {$this->tables->posts} WHERE entry = ''";
+
+		// WordPress keeps what a statement has found until a post changes. With this it also notices when the index changes.
+		return $this->db->value( "$kept_out LIMIT 1" ) === null ? null : "$kept_out /* {$this->revision()} */";
+	}
+
 	public function fields(): array {
 		if ( $this->fields === null ) {
 			$this->load_catalog();

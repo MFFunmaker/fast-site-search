@@ -22,6 +22,7 @@
 	/* The parts. They only talk to one another through here. */
 
 	let preview = null;
+	const tabs = app.tabs();
 	const form = find( '[data-settings]' );
 	const typesList = find( '[data-types]' );
 	const typeInputs = () => [ ...typesList.querySelectorAll( 'input' ) ];
@@ -35,6 +36,7 @@
 
 	const fields = app.fields( { changed: () => changed(), highlight: ( name ) => preview?.highlight( name ) } );
 	const words = app.words( { ask, start, changed: () => changed() } );
+	const rules = app.rules( { ask, start, changed: () => changed() } );
 	const status = app.status( {
 		ask,
 		start,
@@ -49,6 +51,7 @@
 		synonyms: words.read(),
 		left_out_types: typeInputs().filter( ( input ) => ! input.checked ).map( ( input ) => input.value ),
 		meta_keys: fields.custom(),
+		rules: rules.read(),
 	} );
 
 	app.picker( {
@@ -111,11 +114,17 @@
 		fields.write( settings.weights, settings.meta_keys, labels );
 		words.write( settings.synonyms );
 		typeInputs().forEach( ( input ) => ( input.checked = ! settings.left_out_types.includes( input.value ) ) );
+		rules.write( settings.rules );
 		reveal( find( '[data-types-error]' ), '' );
 	};
 
+	/** Where each of the settings is on the page. */
+	const places = { weights: '[data-fields]', meta_keys: '[data-fields]', synonyms: '[data-synonyms]', left_out_types: '[data-types]', rules: '[data-rules]' };
+
 	const goTo = ( place ) => {
 		if ( past[ place ] ) {
+			// Nobody should undo something without seeing it.
+			tabs.open( find( places[ Object.keys( places ).find( ( name ) => ! isSame( past[ place ][ name ], past[ at ][ name ] ) ) ] ) );
 			at = place;
 			recorded = 0;
 			write( past[ at ] );
@@ -141,8 +150,10 @@
 		...settings,
 		left_out_types: sorted( settings.left_out_types ),
 		meta_keys: sorted( settings.meta_keys ),
+		rules: sorted( settings.rules ),
 	} );
 	const isChanged = () => ! isSame( normalized( read() ), normalized( saved ) );
+	const hasOtherRules = ( settings ) => ! isSame( sorted( settings.rules ), sorted( saved.rules ) );
 	const needsIndex = ( settings ) => ! isSame( sorted( settings.left_out_types ), sorted( saved.left_out_types ) ) || ! isSame( sorted( settings.meta_keys ), sorted( saved.meta_keys ) );
 
 	/** What is different, in a few words each. */
@@ -164,6 +175,7 @@
 				? sprintf( __( '%s are found', 'ikes-fast-site-search' ), typeLabel( input ) )
 				/* translators: %s: a kind of content, such as "Products" */
 				: sprintf( __( '%s are left out', 'ikes-fast-site-search' ), typeLabel( input ) ) ),
+			...( hasOtherRules( now ) ? [ __( 'What is left out changed', 'ikes-fast-site-search' ) ] : [] ),
 		].join( ', ' );
 	};
 
@@ -199,10 +211,10 @@
 		}
 	};
 
-	/** The bar goes away, and the keyboard shouldn't be left with nothing. */
+	/** The bar goes away, and the keyboard shouldn't be left with nothing. What was used last can be on another tab by now. */
 	const leaveBar = () => {
 		if ( bar.contains( document.activeElement ) ) {
-			( lastControl?.isConnected ? lastControl : find( 'input', form ) ).focus( { preventScroll: true } );
+			( lastControl?.getClientRects().length ? lastControl : find( '[data-tab][aria-current]' ) ).focus( { preventScroll: true } );
 		}
 	};
 
@@ -225,6 +237,13 @@
 		preview.update();
 	};
 
+	const goToWrong = ( control ) => {
+		if ( control ) {
+			tabs.open( control );
+			control.focus();
+		}
+	};
+
 	const save = async () => {
 		if ( mode === 'saving' ) {
 			return;
@@ -234,7 +253,7 @@
 
 		if ( ! isChanged() ) {
 			if ( words.isTyping() ) {
-				words.check()?.focus();
+				goToWrong( words.check() );
 			}
 
 			return;
@@ -243,7 +262,7 @@
 		const wrong = [ fields.check(), words.check(), checkTypes() ].find( Boolean );
 
 		if ( wrong ) {
-			wrong.focus();
+			goToWrong( wrong );
 			return;
 		}
 
@@ -252,7 +271,8 @@
 		setMode( 'saving', __( 'Saving…', 'ikes-fast-site-search' ), changesIn( settings ) );
 
 		try {
-			const now = await ask( 'settings', { method: 'POST', data: settings } );
+			// Somebody else may have left more out since this page was opened. That stays as long as nobody changes the rules here.
+			const now = await ask( 'settings', { method: 'POST', data: { ...settings, rules: hasOtherRules( settings ) ? settings.rules : undefined } } );
 
 			saved = settings;
 			status.draw( now );
@@ -281,7 +301,7 @@
 			}
 
 			if ( error.data?.words ) {
-				words.check( error.data.words )?.focus();
+				goToWrong( words.check( error.data.words ) );
 			}
 		}
 	};

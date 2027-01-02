@@ -2,16 +2,20 @@
 
 namespace IkesFastSiteSearch\Searching\Domain;
 
+use Closure;
+
 /**
- * All posts of some types.
+ * All posts of some types, but those that the owner has left out.
  */
 final readonly class PostsOfTypes implements Eligibility {
 
 	/**
-	 * @param list<string> $types
+	 * @param list<string>                                       $types
+	 * @param Closure( array<int, float> ): array<int, float>|null $without Takes those that are left out from posts with scores.
 	 */
 	public function __construct(
 		private array $types,
+		private ?Closure $without = null,
 	) {}
 
 	public function allows( string $type, string $status ): bool {
@@ -19,6 +23,6 @@ final readonly class PostsOfTypes implements Eligibility {
 	}
 
 	public function filter( array $scores ): array {
-		return $scores;
+		return $this->without ? ( $this->without )( $scores ) : $scores;
 	}
 }

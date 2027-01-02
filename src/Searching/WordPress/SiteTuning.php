@@ -11,9 +11,11 @@ use IkesFastSiteSearch\Searching\Application\PreviewSearch;
 use IkesFastSiteSearch\Searching\Application\TuneSearch;
 use IkesFastSiteSearch\Searching\Domain\Engine;
 use IkesFastSiteSearch\Searching\Domain\PostsOfTypes;
+use IkesFastSiteSearch\Searching\Domain\Rule;
 use IkesFastSiteSearch\Searching\Domain\Synonyms;
 use IkesFastSiteSearch\Searching\Domain\Tuning;
 use IkesFastSiteSearch\Searching\Domain\Tunings;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use WP_Query;
 
 /**
@@ -25,12 +27,13 @@ final readonly class SiteTuning implements SearchTuning {
 	private const int PREVIEWED = 8;
 
 	/**
-	 * @param Closure(): Analysis       $analysis
-	 * @param Closure(): TuneSearch     $tune_search
-	 * @param Closure(): ?PreviewSearch $preview_search Gives null as long as the site has no index.
-	 * @param Closure(): ?CountPosts    $count_posts    The same.
-	 * @param Closure(): list<string>   $types          The post types that visitors can find now.
-	 * @param list<string>              $code_fields    Those with product numbers.
+	 * @param Closure(): Analysis                 $analysis
+	 * @param Closure(): TuneSearch               $tune_search
+	 * @param Closure(): ?PreviewSearch           $preview_search Gives null as long as the site has no index.
+	 * @param Closure(): ?CountPosts              $count_posts    The same.
+	 * @param Closure(): list<string>             $types          The post types that visitors can find now.
+	 * @param Closure( list<Rule> ): PostsLeftOut $left_out       What is left out by these rules, and one by one.
+	 * @param list<string>                        $code_fields    Those with product numbers.
 	 */
 	public function __construct(
 		private Tunings $tunings,
@@ -39,6 +42,7 @@ final readonly class SiteTuning implements SearchTuning {
 		private Closure $preview_search,
 		private Closure $count_posts,
 		private Closure $types,
+		private Closure $left_out,
 		private array $code_fields,
 	) {}
 
@@ -58,15 +62,19 @@ final readonly class SiteTuning implements SearchTuning {
 		return $this->tunings->current()->synonyms;
 	}
 
+	public function rules(): array {
+		return array_column( $this->tunings->current()->rules, 'written' );
+	}
+
 	public function has_other_influence(): bool {
 		return has_filter( 'ikes_fast_site_search_weights' ) || has_filter( 'ikes_fast_site_search_synonyms' );
 	}
 
-	public function save( array $weights, array $synonyms ): array {
-		return ( $this->tune_search )()( $this->tunings->current()->with( $weights, $synonyms ) );
+	public function save( array $weights, array $synonyms, array $rules ): array {
+		return ( $this->tune_search )()( $this->tunings->current()->with( $weights, $synonyms, Rule::all( $rules ) ) );
 	}
 
-	public function preview( string $search, array $weights, array $synonyms, array $types, bool $is_thorough = false ): ?Preview {
+	public function preview( string $search, array $weights, array $synonyms, array $types, array $rules, bool $is_thorough = false ): ?Preview {
 		$preview_search = ( $this->preview_search )();
 		$query          = $preview_search ? $this->query( $search ) : null;
 
@@ -76,10 +84,19 @@ final readonly class SiteTuning implements SearchTuning {
 
 		$analysis = ( $this->analysis )();
 		$current  = $this->tunings->current();
-		$tried    = ( new SiteEngine( $current->with( $weights, $synonyms ), $this->code_fields ) )->for( $query, $analysis );
+		$changed  = $current->with( $weights, $synonyms, Rule::all( $rules ) );
+		$tried    = ( new SiteEngine( $changed, $this->code_fields ) )->for( $query, $analysis );
 		$live     = ( new SiteEngine( $current, $this->code_fields ) )->for( $query, $analysis );
 
-		return $preview_search( $search, $tried, $live, new PostsOfTypes( $types ), new PostsOfTypes( ( $this->types )() ), self::PREVIEWED, $is_thorough ? array_map( strval( ... ), array_keys( $weights ) ) : null );
+		return $preview_search(
+			$search,
+			$tried,
+			$live,
+			new PostsOfTypes( $types, ( $this->left_out )( $changed->rules )->without( ... ) ),
+			new PostsOfTypes( ( $this->types )(), ( $this->left_out )( $current->rules )->without( ... ) ),
+			self::PREVIEWED,
+			$is_thorough ? array_map( strval( ... ), array_keys( $weights ) ) : null
+		);
 	}
 
 	public function posts_with( array $words ): ?array {

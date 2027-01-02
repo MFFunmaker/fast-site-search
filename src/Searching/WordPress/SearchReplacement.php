@@ -4,6 +4,7 @@ namespace IkesFastSiteSearch\Searching\WordPress;
 
 use Closure;
 use IkesFastSiteSearch\Searching\Infrastructure\PostOrder;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Searching\Infrastructure\QueryEligibility;
 use IkesFastSiteSearch\Shared\Infrastructure\Database;
 use Throwable;
@@ -28,16 +29,18 @@ final class SearchReplacement {
 	 * @param Closure(): ?SiteSearch $site                      The current site's index, if it has one.
 	 * @param Closure(): Database    $database
 	 * @param TablePressSearch       $tables                    What is missing in the searches that WordPress answers.
+	 * @param Closure(): PostsLeftOut $left_out                 What the owner has left out of the current site's search.
 	 * @param Closure(): bool|null   $has_membership_protection Whether membership protection is active on this site.
 	 */
 	public function __construct(
 		private readonly Closure $site,
 		private readonly Closure $database,
 		private readonly TablePressSearch $tables,
+		private readonly Closure $left_out,
 		private readonly ?Closure $has_membership_protection = null,
 	) {
 		$this->searches = new WeakMap();
-		$this->fallback = new WordPressFallback( $site, $database, $has_membership_protection );
+		$this->fallback = new WordPressFallback( $site, $database, $left_out, $has_membership_protection );
 	}
 
 	public function boot(): void {
@@ -98,7 +101,7 @@ final class SearchReplacement {
 		$search = $this->searches[ $query ] ?? null;
 
 		if ( ! $search ) {
-			return $clauses;
+			return self::is_for_nothing( $query ) ? $this->fallback->apply( $clauses, $query, null ) : $clauses;
 		}
 
 		try {
@@ -130,7 +133,15 @@ final class SearchReplacement {
 	private function limit_comments( mixed $where, WP_Query $query ): mixed {
 		$search = $this->searches[ $query ] ?? null;
 
-		return $search ? $this->fallback->limit_comments( $where, $query, $search ) : $where;
+		return $search || self::is_for_nothing( $query ) ? $this->fallback->limit_comments( $where, $query, $search ) : $where;
+	}
+
+	/**
+	 * Who searches for nothing gets a page of results with everything, and so does who types more than WordPress takes. But a list
+	 * that hands over what was typed is no search as long as that is nothing.
+	 */
+	private static function is_for_nothing( WP_Query $query ): bool {
+		return $query->is_search() && $query->get( 's' ) === '' && ( $query->is_main_query() || ! empty( $query->query['s'] ) );
 	}
 
 	/**
@@ -163,7 +174,8 @@ final class SearchReplacement {
 			$wpdb->posts,
 			$clauses['join'],
 			$for_all,
-			array( $wpdb->posts, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms )
+			array( $wpdb->posts, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms ),
+			( $this->left_out )()
 		);
 
 		if ( ! $this->answers( $query, $search, $site, $eligibility ) ) {
@@ -261,13 +273,24 @@ final class SearchReplacement {
 	private function answers( WP_Query $query, WordPressSearch $search, SiteSearch $site, QueryEligibility $eligibility ): bool {
 		$answers = ! WordPressFallback::is_for_editors() && ! $search->needs_exact_text( $query ) && $site->covers( $query, $eligibility );
 
+		// When the index can't answer, nobody has to say no to it. Whether somebody would have said no is asked first, so that whoever
+		// listens hears the true answer last.
+		$may_answer = $answers ? null : (bool) apply_filters( 'ikes_fast_site_search_answers', true, $query );
+
 		/**
-		 * Filters whether the index answers a search. Otherwise WordPress does.
+		 * Filters whether the index answers a search. Otherwise WordPress does. Say no, and it also finds the posts that
+		 * ikes_fast_site_search_post_ids keeps out of the index. What the owner has left out is then only found by who works on
+		 * the site.
+		 *
+		 * When the index can't answer a search, this runs twice: with true, to learn whether you would say no, and then with false.
 		 *
 		 * @param bool     $answers Whether it does.
 		 * @param WP_Query $query   The search.
 		 */
-		return (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
+		$is_answered              = (bool) apply_filters( 'ikes_fast_site_search_answers', $answers, $query );
+		$search->is_for_wordpress = ! ( $may_answer ?? $is_answered );
+
+		return $is_answered;
 	}
 
 	private static function has_balanced_parens( string $sql ): bool {

@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
         with:
           persist-credentials: false
-      - run: for script in assets/settings/*.js; do node --check "$script" || exit 1; done
+      - run: for script in assets/*/*.js; do node --check "$script" || exit 1; done
       - run: node --test tests/scripts/*.test.js
 
   wordpress:
