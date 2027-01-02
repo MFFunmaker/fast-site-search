@@ -138,8 +138,9 @@ final class SmallIndex implements Changes, Draft, Index {
 		$this->unsaved[ $entry->post_id ] = $entry;
 	}
 
-	public function is_full(): bool {
-		return count( $this->unsaved ) >= 70;
+	/** As if 70 posts took as much as is saved at once. */
+	public function size(): int {
+		return count( $this->unsaved ) * 230_000;
 	}
 
 	public function save( int $expected, int $last_post = 0 ): void {

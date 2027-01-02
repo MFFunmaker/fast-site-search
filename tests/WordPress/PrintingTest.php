@@ -874,9 +874,28 @@ describe( 'a shortcode that ends PHP', function () {
 	} )->with( array(
 		'there is not enough for all changed posts'  => array( false, 300_000, 'ini_set( "memory_limit", (string) ( memory_get_usage( true ) + 48_000_000 ) );', false ),
 		'there is not enough for all of a new index' => array( true, 1_000_000, 'ini_set( "memory_limit", (string) ( memory_get_usage( true ) + 150_000_000 ) );', false ),
+		'there is little for a new index'            => array( true, 300_000, 'ini_set( "memory_limit", (string) ( memory_get_usage( true ) + 48_000_000 ) );', false ),
 		'PHP has no limit'                           => array( true, 300_000, 'ini_set( "memory_limit", "-1" );', true ),
 		'most of it is in use from the start'        => array( false, 10, 'ini_set( "memory_limit", "-1" ); $GLOBALS["full"] = str_repeat( "x", 120_000_000 ); ini_set( "memory_limit", (string) ( memory_get_usage( true ) + 40_000_000 ) );', true ),
 	) );
+
+	it( 'is not to blame when many long posts are read with little memory', function () {
+		global $wpdb;
+
+		// Three thousand words in each of 300 posts.
+		$text = fn ( int $post ): string => implode( ' ', array_map( fn ( int $word ) => 'w' . base_convert( (string) ( 1000 + ( $word * 7919 + $post * 104729 ) % 60000 ), 10, 26 ), range( 1, 3000 ) ) );
+
+		foreach ( array_chunk( range( 1, 300 ), 50 ) as $posts ) {
+			$wpdb->query( "INSERT INTO $wpdb->posts (post_content, post_title, post_excerpt, to_ping, pinged, post_content_filtered) VALUES " . implode( ', ', array_map( fn ( int $post ) => "('{$text( $post )}', 'Bench', '', '', '', '')", $posts ) ) );
+		}
+
+		for ( $processes = 0; $processes === 0 || index()->stage; $processes++ ) {
+			expect( another_process( 'return "";', 'ini_set( "memory_limit", (string) ( memory_get_usage( true ) + 32_000_000 ) );' ) )->toBeTrue()
+				->and( $processes )->toBeLessThan( 7 );
+		}
+
+		expect( found( 'bench', array( 'posts_per_page' => -1 ) ) )->toHaveCount( 300 );
+	} );
 
 	it( 'is printed everywhere again when it may be repaired', function ( string $name, Closure $content ) {
 		add_shortcode( 'bad', fn () => 'Walnut' );
