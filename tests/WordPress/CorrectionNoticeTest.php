@@ -5,6 +5,8 @@
  */
 
 use IkesFastSiteSearch\Searching\Domain\CorrectedSearch;
+use IkesFastSiteSearch\Searching\Infrastructure\OptionTunings;
+use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
 use IkesFastSiteSearch\Searching\WordPress\CorrectionNotice;
 use IkesFastSiteSearch\Searching\WordPress\Corrections;
 
@@ -511,6 +513,37 @@ it( 'names only a word that the visitor can find when another plugin keeps some 
 		}
 	);
 } );
+
+it( 'names no word that only those posts have which the owner has left out', function ( Closure $leave_out ) {
+	// The word that only these have is as near and more common.
+	$left_out = array( a_post( 'Zebrastripe' ), a_post( 'Zebrastripe', 'zebrastripe' ), a_post( 'Zebrastripe' ) );
+
+	foreach ( array( 'oak zebrastrihe', 'zebrastrihe' ) as $search ) {
+		expect( visited( array( 's' => $search ) ) )->toContain( '<strong>zebrastripe</strong>' );
+	}
+
+	$leave_out( $left_out );
+	end_request();
+
+	in_every_order( 'oak zebrastrihe', fn ( string $page, string $words ) => expect( $page )->toContain( 'Oak cabinet' )->not->toContain( 'Showing results' )->and( $words )->toBe( '[]' ) );
+	in_every_order( 'zebrastrihe', fn ( string $page, string $words ) => expect( $page )->not->toContain( 'ebrastripe' )->not->toContain( 'Showing results' )->and( $words )->toBe( '[]' ) );
+
+	// Another word that is as near is looked for instead, if visitors can find it.
+	a_post( 'Zebrastrike' );
+	end_request();
+
+	in_every_order( 'oak zebrastrihe', fn ( string $page ) => expect( notices( $page ) )->toBe( array( 'Showing results for <bdi>oak <strong>zebrastrike</strong></bdi>' ) ) );
+	in_every_order( 'zebrastrihe', fn ( string $page ) => expect( notices( $page ) )->toBe( array( 'Showing results for <bdi><strong>zebrastrike</strong></bdi>' ) ) );
+} )->with( array(
+	'one by one'    => array( fn ( array $posts ) => array_map( fn ( int $id ) => update_post_meta( $id, PostsLeftOut::SINGLE, '1' ), $posts ) ),
+	'by a category' => array(
+		function ( array $posts ) {
+			$term = wp_insert_term( 'Animals', 'category' )['term_id'];
+			array_map( fn ( int $id ) => wp_set_post_categories( $id, array( $term ) ), $posts );
+			update_option( OptionTunings::OPTION, array( 'rules' => array( "term:$term" ) ) );
+		},
+	),
+) );
 
 /**
  * The same search in every way in which its posts can get onto the page.
