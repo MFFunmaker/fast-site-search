@@ -28,6 +28,9 @@ final class PrintedNames {
 		. 'ajax-load-more|ajaxsearch(?:lite|pro)|bbp|catlist|cfdb|download-history|ess-grid|facetwp|fibosearch|formidable|maxmegamenu|pt-view|rpwe|searchandfilter|slimstat|starbox|starrater|the-grid|'
 		. 'ultimatemember|vc-(?:basic|masonry)-grid|watupro|woof|wpp|wpstatistics|wpv-view';
 
+	/** Our own blocks show nothing of a post, and some requests don't have them. So none of them is a change of the site. */
+	private const string OURS = 'ikes-fast-site-search/';
+
 	/** These plugins change how a block looks, but not whether it is there. */
 	private const array HARMLESS = array( 'advanced-custom-fields', 'learnpress', 'polylang', 'tutor', 'woocommerce', 'wordpress-seo', 'wp-seopress' );
 
@@ -54,7 +57,7 @@ final class PrintedNames {
 	 */
 	public function __construct() {
 		$shortcodes = array_diff( array_map( strval( ... ), array_keys( $GLOBALS['shortcode_tags'] ?? array() ) ), self::STORED );
-		$blocks     = array_keys( array_filter( WP_Block_Type_Registry::get_instance()->get_all_registered(), fn ( WP_Block_Type $type ) => $type->is_dynamic() ) );
+		$blocks     = array_keys( array_filter( WP_Block_Type_Registry::get_instance()->get_all_registered(), fn ( WP_Block_Type $type ) => $type->is_dynamic() && ! str_starts_with( $type->name, self::OURS ) ) );
 		sort( $shortcodes );
 		sort( $blocks );
 
@@ -107,7 +110,7 @@ final class PrintedNames {
 		preg_match_all( '~<!-- wp:([a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*)\s~', $html, $blocks );
 
 		return array_filter( $shortcodes[1], fn ( string $name ) => ! shortcode_exists( $name ) )
-			|| array_filter( $blocks[1], fn ( string $name ) => ! WP_Block_Type_Registry::get_instance()->is_registered( $name ) );
+			|| array_filter( $blocks[1], fn ( string $name ) => ! str_starts_with( $name, self::OURS ) && ! WP_Block_Type_Registry::get_instance()->is_registered( $name ) );
 	}
 
 	/**

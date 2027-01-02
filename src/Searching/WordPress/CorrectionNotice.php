@@ -3,6 +3,7 @@
 namespace IkesFastSiteSearch\Searching\WordPress;
 
 use IkesFastSiteSearch\Searching\Domain\CorrectedSearch;
+use WP_Block_Type_Registry;
 use WP_Query;
 
 /**
@@ -101,6 +102,11 @@ final class CorrectionNotice {
 	 * Lets the editor offer the block and show an example of it. Before WordPress 7.0 that takes a script, and we have none.
 	 */
 	public static function register_example(): void {
+		// Some plugins set the screen of an admin page once more.
+		if ( WP_Block_Type_Registry::get_instance()->is_registered( self::BLOCK ) ) {
+			return;
+		}
+
 		self::register_block(
 			fn (): string => sprintf(
 				'<p %1$s>%2$s</p>',

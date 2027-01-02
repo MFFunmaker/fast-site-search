@@ -4,6 +4,7 @@
  * "Showing results for oak cabinet", above the results when somebody has typed "oak cabnet".
  */
 
+use IkesFastSiteSearch\Indexing\Infrastructure\PrintedNames;
 use IkesFastSiteSearch\Searching\Domain\CorrectedSearch;
 use IkesFastSiteSearch\Searching\Infrastructure\OptionTunings;
 use IkesFastSiteSearch\Searching\Infrastructure\PostsLeftOut;
@@ -642,6 +643,32 @@ it( 'offers the block in the editor, and nowhere else', function () {
 	} finally {
 		unset( $GLOBALS['current_screen'] );
 	}
+} );
+
+it( 'offers the block once when a plugin sets the screen again', function () {
+	$told = array();
+	add_action( 'doing_it_wrong_run', $note = function ( string $function_name, string $message ) use ( &$told ) {
+		$told[] = $message;
+	}, 10, 2 );
+
+	try {
+		new_request();
+		set_current_screen( 'post' );
+		set_current_screen( 'post' );
+		expect( $told )->toBe( array() );
+	} finally {
+		remove_action( 'doing_it_wrong_run', $note );
+		unset( $GLOBALS['current_screen'] );
+	}
+} );
+
+it( 'is no reason to read all posts again, though not every request has the block', function () {
+	$names   = fn (): array => ( new PrintedNames() )->influences( array() );
+	$without = $names();
+
+	expect( ( new PrintedNames() )->are_missing_in( THE_BLOCK ) )->toBeFalse();
+	CorrectionNotice::register_example();
+	expect( $names() )->toBe( $without )->and( ( new PrintedNames() )->are_in( THE_BLOCK ) )->toBeFalse();
 } );
 
 it( 'shows an example in the editor, and nothing in the texts that the REST API gives out', function () {
